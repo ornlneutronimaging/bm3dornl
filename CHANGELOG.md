@@ -4,14 +4,15 @@
 
 ### Added
 
-- GUI: TIFF stacks and TIFF sequences with 16-bit float pixels load.
+- GUI: TIFF stacks and TIFF sequences with 16-bit float pixels load (#185).
 
 ### Changed
 
 - GUI: the window draws through wgpu, which uses Metal on macOS and Vulkan or
   OpenGL on Linux, instead of OpenGL on every platform. If the window fails
   to open on a Linux display, `WGPU_BACKEND=opengl bm3dornl-gui` forces
-  OpenGL. Mouse-wheel zoom in the single view is smoothed over a few frames.
+  OpenGL. Mouse-wheel zoom in the single view is smoothed over a few frames
+  (#185).
 
 ### Documentation
 
@@ -26,7 +27,7 @@
   (`hdf5-metno-sys` 0.10 to 0.12). The GUI bundles HDF5 2.2 in place of
   1.14; h5py with HDF5 1.14 reads its exports. Building the GUI from source
   needs CMake 3.26 or newer. A unit test round-trips an HDF5 export through
-  the loader.
+  the loader (#185).
 
 ## 0.12.1 - 2026-10-23
 
