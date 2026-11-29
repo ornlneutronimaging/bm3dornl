@@ -1,9 +1,3 @@
-// Allow dead code and unused imports
-#![allow(dead_code)]
-#![allow(unused_imports)]
-#![allow(unused_variables)]
-#![allow(clippy::too_many_arguments)]
-
 mod data;
 mod processing;
 mod ui;
@@ -14,8 +8,8 @@ use processing::{ProcessingManager, ProcessingState};
 use std::path::PathBuf;
 use ui::{
     AxisMappingWidget, Bm3dParameters, ColormapSelector, CompareView, CompareViewHistogram,
-    Hdf5TreeBrowser, SaveDataType, SaveDialog, SaveFormat, SaveRequest, SingleViewHistogram,
-    SliceViewer, WindowLevel, compute_difference, save_volume,
+    ErrorNotice, Hdf5TreeBrowser, SaveDataType, SaveDialog, SaveFormat, SaveRequest,
+    SingleViewHistogram, SliceViewer, WindowLevel, colors, compute_difference, save_volume,
 };
 
 /// Load application icon from embedded PNG (256x256)
@@ -51,6 +45,15 @@ OPTIONS:
                              dataset /data) and closes the tool
   -h, --help                 Show this help
 ";
+
+const OPEN_SHORTCUT: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
+const SAVE_SHORTCUT: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
+const PROCESS_SHORTCUT: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Enter);
+const CANCEL_SHORTCUT: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Escape);
 
 /// `(file, dataset, return path)` from the command line; exits on `--help`
 /// or bad args.
@@ -167,8 +170,7 @@ struct App {
     // Display options
     keep_aspect_ratio: bool,
 
-    // Error handling
-    error_message: Option<String>,
+    error: Option<ErrorNotice>,
 
     // A volume load in progress (background thread + progress bar).
     loading: Option<LoadingJob>,
@@ -199,7 +201,7 @@ impl Default for App {
             display_mode: DisplayMode::default(),
             save_dialog: SaveDialog::default(),
             keep_aspect_ratio: true, // Default to maintaining aspect ratio
-            error_message: None,
+            error: None,
             loading: None,
             return_path: None,
         }
@@ -229,7 +231,7 @@ impl App {
 
     /// Clear every piece of state tied to the loaded volume.
     fn reset_for_load(&mut self) {
-        self.error_message = None;
+        self.error = None;
         self.volume = None;
         self.processed_volume = None;
         self.hdf5_tree = None;
@@ -297,14 +299,23 @@ impl App {
                     self.file_path = Some(path);
                 }
                 Err(e) => {
-                    self.error_message = Some(format!("Failed to open HDF5: {}", e));
+                    self.error = Some(
+                        ErrorNotice::new(
+                            "Could not open the HDF5 file.",
+                            "Check that the file is complete and readable.",
+                        )
+                        .with_details(e),
+                    );
                 }
             },
             "tif" | "tiff" => {
                 self.loading = Some(LoadingJob::start_tiff_stack(path));
             }
             _ => {
-                self.error_message = Some(format!("Unsupported file type: {}", extension));
+                self.error = Some(ErrorNotice::new(
+                    format!("Cannot open .{} files.", extension),
+                    "Open an HDF5 (.h5, .hdf5, .nxs) or TIFF (.tif, .tiff) file.",
+                ));
             }
         }
     }
@@ -454,7 +465,27 @@ impl App {
         }
     }
 
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.loading.is_none() && ctx.input_mut(|i| i.consume_shortcut(&OPEN_SHORTCUT)) {
+            self.open_file_dialog();
+        }
+        if self.volume.is_none() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&SAVE_SHORTCUT)) {
+            self.save_dialog.open();
+        }
+        if self.processing_manager.is_processing() {
+            if ctx.input_mut(|i| i.consume_shortcut(&CANCEL_SHORTCUT)) {
+                self.processing_manager.cancel();
+            }
+        } else if ctx.input_mut(|i| i.consume_shortcut(&PROCESS_SHORTCUT)) {
+            self.start_processing();
+        }
+    }
+
     fn show_processing_panel(&mut self, ui: &mut egui::Ui) {
+        let process_hint = ui.ctx().format_shortcut(&PROCESS_SHORTCUT);
         ui.heading("Processing");
         ui.separator();
 
@@ -472,7 +503,9 @@ impl App {
                 ui.add_enabled_ui(can_process, |ui| {
                     if ui
                         .button("▶ Process")
-                        .on_hover_text("Run BM3D denoising with current parameters")
+                        .on_hover_text(format!(
+                            "Run BM3D denoising with current parameters ({process_hint})"
+                        ))
                         .clicked()
                     {
                         self.start_processing();
@@ -497,40 +530,45 @@ impl App {
 
                 if ui
                     .button("⏹ Cancel")
-                    .on_hover_text("Stop processing")
+                    .on_hover_text("Stop processing (Esc)")
                     .clicked()
                 {
                     self.processing_manager.cancel();
                 }
             }
             ProcessingState::Completed => {
-                ui.colored_label(egui::Color32::GREEN, "✓ Processing complete");
+                ui.colored_label(colors::success(ui), "✓ Processing complete");
 
                 if ui
                     .button("▶ Process Again")
-                    .on_hover_text("Re-run BM3D processing with current parameters")
+                    .on_hover_text(format!(
+                        "Re-run BM3D processing with current parameters ({process_hint})"
+                    ))
                     .clicked()
                 {
                     self.start_processing();
                 }
             }
             ProcessingState::Cancelled => {
-                ui.colored_label(egui::Color32::YELLOW, "⚠ Processing cancelled");
+                ui.colored_label(colors::warning(ui), "⚠ Processing cancelled");
 
                 if ui
                     .button("▶ Process")
-                    .on_hover_text("Run BM3D denoising with current parameters")
+                    .on_hover_text(format!(
+                        "Run BM3D denoising with current parameters ({process_hint})"
+                    ))
                     .clicked()
                 {
                     self.start_processing();
                 }
             }
             ProcessingState::Error(msg) => {
-                ui.colored_label(egui::Color32::RED, format!("✗ Error: {}", msg));
+                ui.colored_label(colors::error(ui), format!("✗ Error: {}", msg));
+                ui.label("Change the parameters or the processing axis, then retry.");
 
                 if ui
                     .button("▶ Retry")
-                    .on_hover_text("Retry BM3D processing")
+                    .on_hover_text(format!("Retry BM3D processing ({process_hint})"))
                     .clicked()
                 {
                     self.start_processing();
@@ -611,7 +649,10 @@ impl App {
         ui.heading("Export");
         if ui
             .button("💾 Save...")
-            .on_hover_text("Save processed data to file")
+            .on_hover_text(format!(
+                "Save processed data to file ({})",
+                ui.ctx().format_shortcut(&SAVE_SHORTCUT)
+            ))
             .clicked()
         {
             self.save_dialog.open();
@@ -655,7 +696,13 @@ impl App {
         match save_volume(processed.raw_data(), &request) {
             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
-                self.error_message = Some(format!("Failed to return the data: {}", e));
+                self.error = Some(
+                    ErrorNotice::new(
+                        "Could not return the data to the main application.",
+                        "Check that the output folder exists and is writable, then try again.",
+                    )
+                    .with_details(e),
+                );
             }
         }
     }
@@ -664,6 +711,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
+        self.handle_shortcuts(ctx);
 
         // A volume load in progress: fold the result in when done, show a
         // progress bar meanwhile.
@@ -676,7 +724,13 @@ impl eframe::App for App {
                     self.file_path = Some(source);
                 }
                 Some(Err(e)) => {
-                    self.error_message = Some(format!("Failed to load: {}", e));
+                    self.error = Some(
+                        ErrorNotice::new(
+                            "Could not load the data.",
+                            "Check that the file is complete, or choose another dataset.",
+                        )
+                        .with_details(e),
+                    );
                     self.loading = None;
                 }
                 None => {
@@ -748,7 +802,10 @@ impl eframe::App for App {
                 // Dropdown menu for file opening options
                 ui.menu_button("📂 Open ▾", |ui| {
                     if ui
-                        .button("Open File...")
+                        .add(
+                            egui::Button::new("Open File...")
+                                .shortcut_text(ui.ctx().format_shortcut(&OPEN_SHORTCUT)),
+                        )
                         .on_hover_text("Load a single TIFF stack or HDF5 file")
                         .clicked()
                     {
@@ -786,13 +843,9 @@ impl eframe::App for App {
                 match self.display_mode {
                     DisplayMode::Single => match self.view_mode {
                         ViewMode::Original => ui.label("Viewing: Original"),
-                        ViewMode::Processed => {
-                            ui.colored_label(egui::Color32::LIGHT_GREEN, "Viewing: Processed")
-                        }
+                        ViewMode::Processed => ui.label("Viewing: Processed"),
                     },
-                    DisplayMode::Compare => {
-                        ui.colored_label(egui::Color32::LIGHT_BLUE, "Viewing: Compare")
-                    }
+                    DisplayMode::Compare => ui.label("Viewing: Compare"),
                 };
 
                 // Version display (right-aligned)
@@ -802,8 +855,10 @@ impl eframe::App for App {
                 });
             });
 
-            if let Some(error) = &self.error_message {
-                ui.colored_label(egui::Color32::RED, format!("⚠ {}", error));
+            if let Some(error) = &mut self.error
+                && error.show(ui)
+            {
+                self.error = None;
             }
         });
 
@@ -827,9 +882,9 @@ impl eframe::App for App {
                         if selection.shape.len() == 3 {
                             dataset_to_load = Some(selection.dataset_path);
                         } else {
-                            self.error_message = Some(format!(
-                                "Dataset must be 3D, got {}D",
-                                selection.shape.len()
+                            self.error = Some(ErrorNotice::new(
+                                format!("This dataset is {}D.", selection.shape.len()),
+                                "Choose a 3D dataset.",
                             ));
                         }
                     }

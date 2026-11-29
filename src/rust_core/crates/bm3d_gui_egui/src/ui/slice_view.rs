@@ -38,11 +38,6 @@ impl ImageRoi {
         self.max_y.saturating_sub(self.min_y) + 1
     }
 
-    /// Get the total number of pixels in the ROI.
-    pub fn pixel_count(&self) -> usize {
-        self.width() * self.height()
-    }
-
     /// Check if the ROI is valid (non-zero area).
     pub fn is_valid(&self) -> bool {
         self.width() > 1 && self.height() > 1
@@ -324,24 +319,8 @@ impl SliceViewer {
         self.roi_state.clear();
     }
 
-    pub fn view_transform(&self) -> &ViewTransform {
-        &self.view_transform
-    }
-
     pub fn reset_view(&mut self) {
         self.view_transform.reset();
-    }
-
-    /// Show slice viewer with navigation. Returns true if slice changed.
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        volume: &Volume3D,
-        colormap: Colormap,
-        window_level: &WindowLevel,
-        keep_aspect_ratio: bool,
-    ) -> bool {
-        self.show_with_slice_data(ui, volume, None, colormap, window_level, keep_aspect_ratio)
     }
 
     /// Show slice viewer with navigation and optional slice data for cursor tracking.
@@ -367,7 +346,9 @@ impl SliceViewer {
         // Navigation controls
         ui.horizontal(|ui| {
             // Step backward button
-            if ui.button("◄").on_hover_text("Previous slice").clicked() && self.current_slice > 0
+            let (prev_key, next_key) = slice_keys(ui);
+            if (ui.button("◄").on_hover_text("Previous slice (←)").clicked() || prev_key)
+                && self.current_slice > 0
             {
                 self.current_slice -= 1;
                 slice_changed = true;
@@ -386,8 +367,8 @@ impl SliceViewer {
             }
 
             // Step forward button
-            if ui.button("►").on_hover_text("Next slice").clicked()
-                && self.current_slice < num_slices - 1
+            if (ui.button("►").on_hover_text("Next slice (→)").clicked() || next_key)
+                && self.current_slice + 1 < num_slices
             {
                 self.current_slice += 1;
                 slice_changed = true;
@@ -932,4 +913,17 @@ fn wheel_delta_y(input: &egui::InputState, line_height: f32) -> f32 {
             _ => None,
         })
         .sum()
+}
+
+/// Left and right arrow presses, consumed when no widget holds keyboard focus.
+pub(crate) fn slice_keys(ui: &egui::Ui) -> (bool, bool) {
+    if ui.memory(|m| m.focused().is_some()) {
+        return (false, false);
+    }
+    ui.input_mut(|i| {
+        (
+            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+        )
+    })
 }

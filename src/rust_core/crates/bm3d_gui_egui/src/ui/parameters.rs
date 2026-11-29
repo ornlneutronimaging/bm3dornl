@@ -62,10 +62,6 @@ impl Default for Bm3dParameters {
 }
 
 impl Bm3dParameters {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Convert to bm3d_core config.
     pub fn to_config(&self) -> Bm3dConfig<f32> {
         let default = Bm3dConfig::<f32>::default();
@@ -521,8 +517,10 @@ mod tests {
     /// unaltered, with the stride derived as half the patch size.
     #[test]
     fn arbitrary_patch_size_maps_to_config() {
-        let mut params = Bm3dParameters::new();
-        params.patch_size = 7;
+        let params = Bm3dParameters {
+            patch_size: 7,
+            ..Default::default()
+        };
         let config = params.to_config();
         assert_eq!(config.patch_size, 7);
         assert_eq!(config.step_size, 3); // patch_size / 2, integer division
@@ -532,7 +530,7 @@ mod tests {
     /// the per-mode default of bm3d_core.
     #[test]
     fn search_step_is_left_to_core_default() {
-        let mut params = Bm3dParameters::new();
+        let mut params = Bm3dParameters::default();
         for patch_size in [params.patch_size, 7] {
             params.patch_size = patch_size;
             assert_eq!(params.to_config().search_step, None);
@@ -542,7 +540,7 @@ mod tests {
 
     #[test]
     fn default_patch_size_matches_core_default() {
-        let params = Bm3dParameters::new();
+        let params = Bm3dParameters::default();
         assert_eq!(params.patch_size, Bm3dConfig::<f32>::default().patch_size);
     }
 
@@ -550,7 +548,7 @@ mod tests {
     /// default must track the core default.
     #[test]
     fn log_domain_toggle_maps_to_multiscale_config() {
-        let mut params = Bm3dParameters::new();
+        let mut params = Bm3dParameters::default();
         assert_eq!(
             params.log_domain_input,
             MultiscaleConfig::<f32>::default().log_domain_input

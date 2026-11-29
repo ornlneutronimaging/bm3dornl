@@ -62,11 +62,7 @@ impl Hdf5TreeBrowser {
             ui.add_space(indent);
 
             match entry {
-                Hdf5Entry::Group {
-                    name,
-                    path,
-                    children,
-                } => {
+                Hdf5Entry::Group { name, path, .. } => {
                     let is_expanded = self.expanded.contains(path);
                     let icon = if is_expanded { "▼" } else { "▶" };
 
@@ -106,9 +102,9 @@ impl Hdf5TreeBrowser {
                     };
 
                     let tooltip = if is_3d {
-                        "Click to select this 3D dataset for loading"
+                        format!("{dtype}. Click to select this 3D dataset for loading")
                     } else {
-                        "Only 3D datasets can be loaded"
+                        format!("{dtype}. Only 3D datasets can be loaded")
                     };
                     let response = ui
                         .selectable_label(is_selected, label)
