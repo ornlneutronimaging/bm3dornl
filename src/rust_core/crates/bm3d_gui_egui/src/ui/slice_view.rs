@@ -499,6 +499,7 @@ impl SliceViewer {
                 clip_rect,
                 0.0,
                 egui::Stroke::new(1.0_f32, egui::Color32::GRAY),
+                egui::StrokeKind::Middle,
             );
         }
 
@@ -638,7 +639,12 @@ impl SliceViewer {
             }
 
             // Border
-            painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32, egui::Color32::GRAY));
+            painter.rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0_f32, egui::Color32::GRAY),
+                egui::StrokeKind::Middle,
+            );
 
             // Labels row
             ui.horizontal(|ui| {
@@ -711,7 +717,7 @@ impl SliceViewer {
 
         // Handle scroll wheel for zoom (always active)
         if response.hovered() {
-            let scroll_delta = response.ctx.input(|i| i.raw_scroll_delta.y);
+            let scroll_delta = response.ctx.input(|i| i.smooth_scroll_delta().y);
             if scroll_delta != 0.0 {
                 let zoom_factor = 1.0 + scroll_delta * 0.001;
                 let new_zoom = (self.view_transform.zoom * zoom_factor).clamp(0.1, 10.0);
@@ -861,6 +867,7 @@ impl SliceViewer {
                 screen_rect,
                 0.0,
                 egui::Stroke::new(stroke_width, stroke_color),
+                egui::StrokeKind::Middle,
             );
         }
     }

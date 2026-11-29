@@ -552,6 +552,7 @@ impl CompareView {
             response.rect,
             0.0,
             egui::Stroke::new(1.0_f32, egui::Color32::GRAY),
+            egui::StrokeKind::Middle,
         );
 
         (response, computed_image_rect, painter)
@@ -587,7 +588,12 @@ impl CompareView {
             }
 
             // Border
-            painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32, egui::Color32::GRAY));
+            painter.rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0_f32, egui::Color32::GRAY),
+                egui::StrokeKind::Middle,
+            );
 
             // Labels row
             ui.horizontal(|ui| {
@@ -623,7 +629,12 @@ impl CompareView {
             }
 
             // Border
-            painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32, egui::Color32::GRAY));
+            painter.rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0_f32, egui::Color32::GRAY),
+                egui::StrokeKind::Middle,
+            );
 
             // Labels row: -max | 0 | +max
             ui.horizontal(|ui| {
@@ -908,6 +919,7 @@ impl CompareView {
                 screen_rect,
                 0.0,
                 egui::Stroke::new(stroke_width, stroke_color),
+                egui::StrokeKind::Middle,
             );
         }
     }
