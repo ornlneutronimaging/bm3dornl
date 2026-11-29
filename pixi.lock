@@ -2,13 +2,13 @@ version: 7
 platforms:
 - name: linux-64
   virtual-packages:
-  - __unix=0=0
+  - __unix=0
   - __linux=4.18
   - __glibc=2.28
   - __archspec=0=x86_64
 - name: osx-arm64
   virtual-packages:
-  - __unix=0=0
+  - __unix=0
   - __osx=13.0
   - __archspec=0=m1
 environments:
@@ -5471,7 +5471,7 @@ packages:
   - numpy
   - scipy
   - scikit-image
-  - bm3dornl-gui==0.11.0 ; extra == 'gui'
+  - bm3dornl-gui==0.12.1 ; extra == 'gui'
   - tqdm ; extra == 'progress'
   requires_python: '>=3.12'
 - pypi: https://files.pythonhosted.org/packages/83/60/d497a310bde3f01cb805196ac61b7ad6dc5dcf8dce66634dc34364b20b4f/lazy_loader-0.4-py3-none-any.whl

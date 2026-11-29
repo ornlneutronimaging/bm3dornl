@@ -17,6 +17,9 @@
 
 ### Changed
 
+- **Breaking for Rust users:** `bm3d_core` uses `ndarray` 0.17. Crates that
+  pass arrays to it need `ndarray` 0.17 as well. Python and GUI output are
+  unchanged (#188).
 - GUI: the window draws through wgpu, which uses Metal on macOS and Vulkan or
   OpenGL on Linux, instead of OpenGL on every platform. If the window fails
   to open on a Linux display, `WGPU_BACKEND=opengl bm3dornl-gui` forces
@@ -33,6 +36,8 @@
 
 ### Internal
 
+- Python bindings: `pyo3` and `numpy` 0.29 to 0.30. The GUI uses the
+  workspace `ndarray` version (#188).
 - GUI: unused code is removed, and the crate builds without blanket
   `#[allow]` attributes (#186).
 - GUI dependencies: `eframe` 0.29 to 0.37, `egui_plot` 0.29 to 0.38, `rfd`
