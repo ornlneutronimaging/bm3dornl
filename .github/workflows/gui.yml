@@ -84,6 +84,7 @@ jobs:
           # Get version from tag or use default
           VERSION=${GITHUB_REF_NAME:-dev}
           VERSION=${VERSION#v}  # Remove 'v' prefix if present
+          VERSION=${VERSION//\//-}
 
           # Create DMG from the app bundle
           hdiutil create -volname "bm3dornl ${VERSION}" \

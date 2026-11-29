@@ -30,6 +30,9 @@ jobs:
         with:
           workspaces: src/rust_core
 
+      - name: Check core dependencies
+        run: python3 scripts/check_core_deps.py
+
       - name: Run Rust tests (excluding GUI)
         working-directory: src/rust_core
         run: |

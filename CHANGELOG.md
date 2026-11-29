@@ -36,6 +36,12 @@
 
 ### Internal
 
+- CI and `pixi run lint` fail when `bm3d_core` gains a dependency outside
+  the allowlist in `scripts/check_core_deps.py`.
+- `pixi run test-rust` clears `HDF5_DIR`, so the GUI tests link the bundled
+  HDF5 and pass on macOS.
+- The GUI workflow names the macOS disk image correctly when it runs on a
+  branch whose name contains `/`.
 - Python bindings: `pyo3` and `numpy` 0.29 to 0.30. The GUI uses the
   workspace `ndarray` version (#188).
 - GUI: unused code is removed, and the crate builds without blanket
