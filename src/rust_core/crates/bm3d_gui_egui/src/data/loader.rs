@@ -525,22 +525,6 @@ pub enum Hdf5Entry {
     },
 }
 
-impl Hdf5Entry {
-    pub fn name(&self) -> &str {
-        match self {
-            Self::Group { name, .. } => name,
-            Self::Dataset { name, .. } => name,
-        }
-    }
-
-    pub fn path(&self) -> &str {
-        match self {
-            Self::Group { path, .. } => path,
-            Self::Dataset { path, .. } => path,
-        }
-    }
-}
-
 /// Build a tree structure of an HDF5 file.
 pub fn build_hdf5_tree(path: &Path) -> Result<Vec<Hdf5Entry>, DataLoadError> {
     let file = H5File::open(path).map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
@@ -575,8 +559,9 @@ fn build_group_tree(
             let shape: Vec<usize> = dataset.shape().to_vec();
             let dtype = dataset
                 .dtype()
-                .map(|d| format!("{:?}", d))
-                .unwrap_or_else(|_| "unknown".to_string());
+                .and_then(|d| d.to_descriptor())
+                .map(|d| d.to_string())
+                .unwrap_or_else(|_| "unknown type".to_string());
             entries.push(Hdf5Entry::Dataset {
                 name: name.clone(),
                 path: full_path,

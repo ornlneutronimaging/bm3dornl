@@ -1,7 +1,7 @@
 use bm3d_core::orchestration::bm3d_ring_artifact_removal_with_plans;
 use bm3d_core::{
-    Bm3dConfig, Bm3dPlans, MultiscaleConfig, RingRemovalMode, bm3d_ring_artifact_removal,
-    estimate_noise_sigma, fourier_svd::fourier_svd_removal, multiscale_bm3d_streak_removal,
+    Bm3dPlans, MultiscaleConfig, RingRemovalMode, bm3d_ring_artifact_removal, estimate_noise_sigma,
+    fourier_svd::fourier_svd_removal, multiscale_bm3d_streak_removal,
     multiscale_bm3d_streak_removal_with_plans,
 };
 use ndarray::{Array2, Array3, Axis};
@@ -94,10 +94,6 @@ impl ProcessingManager {
 
     pub fn is_processing(&self) -> bool {
         matches!(self.state, ProcessingState::Processing { .. })
-    }
-
-    pub fn processed_result(&self) -> Option<&Array3<f32>> {
-        self.processed_result.as_ref()
     }
 
     pub fn take_processed_result(&mut self) -> Option<Array3<f32>> {
@@ -446,7 +442,7 @@ mod tests {
         }
         manager.cancel();
         assert!(matches!(manager.state(), ProcessingState::Completed));
-        assert!(manager.processed_result().is_some());
+        assert!(manager.take_processed_result().is_some());
     }
 
     /// The normal completion path through poll_progress works.

@@ -131,37 +131,4 @@ impl Volume3D {
             Some(slice_owned)
         }
     }
-
-    /// Convert a slice to grayscale u8 pixels, auto-scaled to min/max.
-    pub fn slice_to_grayscale(&self, slice_index: usize) -> Option<(Vec<u8>, usize, usize)> {
-        let slice = self.get_slice(slice_index)?;
-        let (height, width) = (slice.nrows(), slice.ncols());
-
-        // Find min/max for auto-scaling
-        let mut min_val = f32::INFINITY;
-        let mut max_val = f32::NEG_INFINITY;
-        for &val in slice.iter() {
-            if val.is_finite() {
-                min_val = min_val.min(val);
-                max_val = max_val.max(val);
-            }
-        }
-
-        let range = if (max_val - min_val).abs() < f32::EPSILON {
-            1.0
-        } else {
-            max_val - min_val
-        };
-
-        // Convert to u8 grayscale
-        let pixels: Vec<u8> = slice
-            .iter()
-            .map(|&val| {
-                let normalized = (val - min_val) / range;
-                (normalized.clamp(0.0, 1.0) * 255.0) as u8
-            })
-            .collect();
-
-        Some((pixels, width, height))
-    }
 }

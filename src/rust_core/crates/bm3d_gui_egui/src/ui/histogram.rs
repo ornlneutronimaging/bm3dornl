@@ -1,85 +1,8 @@
+use crate::ui::colors;
 use crate::ui::slice_view::ImageRoi;
 use eframe::egui;
 use egui_plot::{Bar, BarChart, Corner, Legend, Plot};
 use ndarray::Array2;
-
-/// Theme-aware color palette for consistent visibility in light and dark modes.
-/// Returns appropriate colors based on the current UI theme.
-pub mod colors {
-    use eframe::egui;
-
-    /// Get ROI indicator color (for text labels showing ROI coordinates).
-    /// Uses amber/gold tones that work in both themes.
-    pub fn roi_label(ui: &egui::Ui, hovering: bool) -> egui::Color32 {
-        let dark_mode = ui.visuals().dark_mode;
-        if hovering {
-            // Hovering: brighter/more saturated
-            if dark_mode {
-                egui::Color32::from_rgb(255, 180, 50) // Bright gold
-            } else {
-                egui::Color32::from_rgb(180, 100, 0) // Dark amber (readable on white)
-            }
-        } else {
-            // Normal: slightly muted
-            if dark_mode {
-                egui::Color32::from_rgb(230, 160, 40) // Gold
-            } else {
-                egui::Color32::from_rgb(160, 90, 0) // Brown/amber (readable on white)
-            }
-        }
-    }
-
-    /// Get original data color (for histograms, labels).
-    pub fn original(ui: &egui::Ui) -> egui::Color32 {
-        if ui.visuals().dark_mode {
-            egui::Color32::from_rgb(100, 149, 237) // Cornflower blue
-        } else {
-            egui::Color32::from_rgb(30, 80, 180) // Darker blue for light mode
-        }
-    }
-
-    /// Get processed data color (for histograms, labels).
-    pub fn processed(ui: &egui::Ui) -> egui::Color32 {
-        if ui.visuals().dark_mode {
-            egui::Color32::from_rgb(255, 140, 0) // Dark orange
-        } else {
-            egui::Color32::from_rgb(200, 80, 0) // Darker orange for light mode
-        }
-    }
-
-    /// Get difference data color (for histograms, labels).
-    pub fn difference(ui: &egui::Ui) -> egui::Color32 {
-        if ui.visuals().dark_mode {
-            egui::Color32::from_rgb(220, 80, 80) // Lighter crimson
-        } else {
-            egui::Color32::from_rgb(180, 20, 40) // Darker crimson for light mode
-        }
-    }
-
-    /// Get histogram bar color with transparency.
-    pub fn histogram_bar(ui: &egui::Ui, alpha: u8) -> egui::Color32 {
-        let base = original(ui);
-        egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha)
-    }
-
-    /// Get original histogram bar color with transparency.
-    pub fn original_bar(ui: &egui::Ui, alpha: u8) -> egui::Color32 {
-        let base = original(ui);
-        egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha)
-    }
-
-    /// Get processed histogram bar color with transparency.
-    pub fn processed_bar(ui: &egui::Ui, alpha: u8) -> egui::Color32 {
-        let base = processed(ui);
-        egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha)
-    }
-
-    /// Get difference histogram bar color with transparency.
-    pub fn difference_bar(ui: &egui::Ui, alpha: u8) -> egui::Color32 {
-        let base = difference(ui);
-        egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha)
-    }
-}
 
 /// Statistics computed from image data.
 #[derive(Debug, Clone, Copy, Default)]
@@ -92,10 +15,6 @@ pub struct ImageStats {
 }
 
 impl ImageStats {
-    pub fn compute(data: &Array2<f32>) -> Self {
-        Self::compute_with_roi(data, None)
-    }
-
     /// Compute statistics for the full image or an ROI subset.
     pub fn compute_with_roi(data: &Array2<f32>, roi: Option<&ImageRoi>) -> Self {
         let mut min = f32::INFINITY;
@@ -171,11 +90,6 @@ pub struct HistogramData {
 }
 
 impl HistogramData {
-    /// Compute histogram from image data with specified number of bins.
-    pub fn compute(data: &Array2<f32>, num_bins: usize) -> Self {
-        Self::compute_with_roi(data, num_bins, None)
-    }
-
     /// Compute histogram from image data with specified number of bins, optionally limited to an ROI.
     pub fn compute_with_roi(data: &Array2<f32>, num_bins: usize, roi: Option<&ImageRoi>) -> Self {
         let stats = ImageStats::compute_with_roi(data, roi);
@@ -255,24 +169,6 @@ impl SingleViewHistogram {
         self.cached_slice_index = None;
         self.cached_roi = None;
         self.cached_histogram = None;
-    }
-
-    /// Show histogram panel. Returns the height used.
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        slice_data: Option<&Array2<f32>>,
-        slice_index: usize,
-    ) -> f32 {
-        self.show_with_roi(
-            ui,
-            slice_data,
-            slice_index,
-            None,
-            &mut false,
-            &mut false,
-            false,
-        )
     }
 
     /// Show histogram panel with optional ROI. Returns the height used.
@@ -456,26 +352,6 @@ impl CompareViewHistogram {
         self.cached_original = None;
         self.cached_processed = None;
         self.cached_difference = None;
-    }
-
-    /// Show histogram panel for comparison view.
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        original_slice: Option<&Array2<f32>>,
-        processed_slice: Option<&Array2<f32>>,
-        slice_index: usize,
-    ) -> f32 {
-        self.show_with_roi(
-            ui,
-            original_slice,
-            processed_slice,
-            slice_index,
-            None,
-            &mut false,
-            &mut false,
-            false,
-        )
     }
 
     /// Show histogram panel for comparison view with optional ROI.

@@ -1,3 +1,4 @@
+use crate::ui::colors;
 use eframe::egui;
 use ndarray::Array3;
 use std::path::PathBuf;
@@ -122,7 +123,7 @@ impl SaveDialog {
                     }
                     SaveState::Completed { path } => {
                         ui.colored_label(
-                            egui::Color32::GREEN,
+                            colors::success(ui),
                             format!("✓ Saved to: {}", path.display()),
                         );
                         ui.add_space(10.0);
@@ -131,7 +132,8 @@ impl SaveDialog {
                         }
                     }
                     SaveState::Error(msg) => {
-                        ui.colored_label(egui::Color32::RED, format!("✗ Error: {}", msg));
+                        ui.colored_label(colors::error(ui), format!("✗ Error: {}", msg));
+                        ui.label("Check that the folder exists and is writable, then save again.");
                         ui.add_space(10.0);
                         if ui.button("Close").clicked() {
                             should_close = true;

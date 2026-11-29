@@ -1,7 +1,7 @@
 use crate::data::Volume3D;
 use crate::ui::colormap::{Colormap, DivergingColormap};
-use crate::ui::histogram::colors;
-use crate::ui::slice_view::{ImageRoi, RoiState};
+use crate::ui::colors;
+use crate::ui::slice_view::{ImageRoi, RoiState, slice_keys};
 use crate::ui::window_level::WindowLevel;
 use eframe::egui;
 use ndarray::Array2;
@@ -139,28 +139,6 @@ impl CompareView {
         self.roi_state.clear();
     }
 
-    /// Show comparison view. Returns true if slice changed.
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        original: &Volume3D,
-        processed: &Volume3D,
-        colormap: Colormap,
-        window_level: &WindowLevel,
-        keep_aspect_ratio: bool,
-    ) -> bool {
-        self.show_with_slice_data(
-            ui,
-            original,
-            processed,
-            None,
-            None,
-            colormap,
-            window_level,
-            keep_aspect_ratio,
-        )
-    }
-
     /// Show comparison view with optional slice data for cursor tracking.
     /// Returns true if slice changed.
     pub fn show_with_slice_data(
@@ -184,7 +162,9 @@ impl CompareView {
 
         // Navigation controls (shared for all panels)
         ui.horizontal(|ui| {
-            if ui.button("◄").on_hover_text("Previous slice").clicked() && self.current_slice > 0
+            let (prev_key, next_key) = slice_keys(ui);
+            if (ui.button("◄").on_hover_text("Previous slice (←)").clicked() || prev_key)
+                && self.current_slice > 0
             {
                 self.current_slice -= 1;
                 slice_changed = true;
@@ -201,8 +181,8 @@ impl CompareView {
                 slice_changed = true;
             }
 
-            if ui.button("►").on_hover_text("Next slice").clicked()
-                && self.current_slice < num_slices - 1
+            if (ui.button("►").on_hover_text("Next slice (→)").clicked() || next_key)
+                && self.current_slice + 1 < num_slices
             {
                 self.current_slice += 1;
                 slice_changed = true;

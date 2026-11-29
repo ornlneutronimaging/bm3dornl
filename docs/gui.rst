@@ -77,6 +77,16 @@ Keyboard Shortcuts
 
    * - Shortcut
      - Action
+   * - Cmd+O (Ctrl+O on Linux)
+     - Open a file
+   * - Cmd+S (Ctrl+S on Linux)
+     - Save
+   * - Cmd+Enter (Ctrl+Enter on Linux)
+     - Process with the current parameters
+   * - Esc
+     - Cancel processing
+   * - Left / Right arrow
+     - Previous / next slice
    * - Scroll wheel
      - Zoom in and out
    * - Drag
