@@ -20,7 +20,7 @@ NOT add `sys.path` hacks (`bm3dornl` is installed editable).
 | All tests | `pixi run test` (→ `test-rust` + `test-python`) |
 | Rust tests only | `pixi run test-rust` (`cargo test --workspace`) |
 | Python tests only | `pixi run test-python` (`pytest`) |
-| Lint | `pixi run lint` (→ `lint-fmt` + `lint-clippy`) |
+| Lint | `pixi run lint` (→ `lint-fmt` + `lint-clippy` + `lint-docs` + `lint-core-deps`) |
 | Run / debug the GUI | `pixi run gui` / `pixi run gui-debug` |
 | Benchmarks | `pixi run bench` / `pixi run bench-rust` |
 | Version | `pixi run version-show` / `version-{patch,minor,major}` |
@@ -28,7 +28,7 @@ NOT add `sys.path` hacks (`bm3dornl` is installed editable).
 ## Pre-commit checklist (run before every commit)
 
 ```
-pixi run lint     # cargo fmt --check + clippy -D warnings (warnings fail the build)
+pixi run lint     # fmt, clippy -D warnings, doc wording, core dependency allowlist
 pixi run test     # cargo test --workspace + pytest
 pixi run build    # confirm the extension still compiles
 ```
@@ -55,6 +55,8 @@ skip tests.
 
 - **f32/f64 parity**: `bm3d_core` is generic over `Bm3dFloat` and `bm3d_python` exposes both
   precisions. When you change a kernel or a binding, keep both paths in sync.
+- **Core stays pure computation**: `bm3d_core` may depend only on the crates listed in
+  `scripts/check_core_deps.py` (no IO, UI or Python). CI and `pixi run lint` enforce it.
 - **Defaults are shared**: the canonical BM3D defaults live in the Rust
   `Bm3dConfig`/`MultiscaleConfig` `Default` impls; the Python wrapper and GUI derive from /
   mirror them. Guard tests (`tests/test_defaults.py` and
