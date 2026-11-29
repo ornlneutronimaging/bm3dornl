@@ -4,15 +4,15 @@
 
 ### Added
 
-- GUI: TIFF stacks and TIFF sequences with 16-bit float pixels load (#185).
+- GUI: TIFF stacks and TIFF sequences with 16-bit float pixels load, in the
+  usual BlackIsZero layout (#185).
 
 ### Changed
 
 - GUI: the window draws through wgpu, which uses Metal on macOS and Vulkan or
   OpenGL on Linux, instead of OpenGL on every platform. If the window fails
   to open on a Linux display, `WGPU_BACKEND=opengl bm3dornl-gui` forces
-  OpenGL. Mouse-wheel zoom in the single view is smoothed over a few frames
-  (#185).
+  OpenGL (#185).
 
 ### Documentation
 
