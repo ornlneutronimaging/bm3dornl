@@ -101,6 +101,7 @@ fn run_bm3d_step_compat<F: Bm3dFloat>(
         max_matches,
         search_step: kernel_search_step(step_size, search_step)?,
         use_hadamard_fast_path: None,
+        tuning: Default::default(),
     };
     run_bm3d_step(
         input_noisy,
@@ -138,6 +139,7 @@ fn run_bm3d_step_stack_compat<F: Bm3dFloat>(
         max_matches,
         search_step: kernel_search_step(step_size, search_step)?,
         use_hadamard_fast_path: None,
+        tuning: Default::default(),
     };
     run_bm3d_step_stack(
         input_noisy,

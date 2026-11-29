@@ -1,7 +1,6 @@
 use crate::float_trait::Bm3dFloat;
 use ndarray::{Array2, ArrayView2};
 use rayon::prelude::*;
-use std::env;
 
 /// Daubechies-3 wavelet high-pass decomposition filter coefficients.
 /// These coefficients correspond to the decomposition high-pass filter (dec_hi).
@@ -16,19 +15,8 @@ const DB3_DEC_HI: [f64; 6] = [
 ];
 
 /// Default cap for columns used in automatic sigma estimation.
-const DEFAULT_SIGMA_EST_MAX_COLUMNS: usize = 1024;
-const SIGMA_EST_MAX_COLUMNS_ENV: &str = "BM3D_SIGMA_EST_MAX_COLUMNS";
-
-fn resolve_sigma_est_max_columns() -> Option<usize> {
-    match env::var(SIGMA_EST_MAX_COLUMNS_ENV)
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-    {
-        Some(0) => None,
-        Some(v) => Some(v),
-        None => Some(DEFAULT_SIGMA_EST_MAX_COLUMNS),
-    }
-}
+pub(crate) const DEFAULT_SIGMA_EST_MAX_COLUMNS: usize = 1024;
+pub(crate) const SIGMA_EST_MAX_COLUMNS_ENV: &str = "BM3D_SIGMA_EST_MAX_COLUMNS";
 
 fn sample_columns_evenly<F: Bm3dFloat>(data: ArrayView2<F>, sample_cols: usize) -> Array2<F> {
     let (rows, cols) = data.dim();
@@ -58,11 +46,30 @@ fn sample_columns_evenly<F: Bm3dFloat>(data: ArrayView2<F>, sample_cols: usize) 
 /// The result is the vertical-streak amplitude — the sinogram signature of
 /// ring artifacts. The pipeline uses it to fill in `sigma_random` when the
 /// caller sets it to 0.0 (the default is 0.1).
+///
+/// Wide images are sampled at 1024 evenly spaced columns, or at the count in
+/// `BM3D_SIGMA_EST_MAX_COLUMNS` when set (0 uses every column).
 pub fn estimate_noise_sigma<F: Bm3dFloat>(sinogram: ArrayView2<F>) -> F {
+    let max_columns = crate::pipeline::Bm3dTuning::default().resolved_sigma_estimate_max_columns();
+    estimate_noise_sigma_with_max_columns(sinogram, max_columns)
+}
+
+/// [`estimate_noise_sigma`] with an explicit column cap.
+///
+/// # Arguments
+///
+/// * `sinogram` - Input image (H × W).
+/// * `max_columns` - Evenly spaced columns sampled when W exceeds it; 0 uses
+///   every column.
+pub fn estimate_noise_sigma_with_max_columns<F: Bm3dFloat>(
+    sinogram: ArrayView2<F>,
+    max_columns: usize,
+) -> F {
     let (_rows, cols) = sinogram.dim();
-    let sampled_storage = match resolve_sigma_est_max_columns() {
-        Some(max_cols) if cols > max_cols => Some(sample_columns_evenly(sinogram, max_cols)),
-        _ => None,
+    let sampled_storage = if max_columns > 0 && cols > max_columns {
+        Some(sample_columns_evenly(sinogram, max_columns))
+    } else {
+        None
     };
     let (rows, _cols) = if let Some(sampled) = sampled_storage.as_ref() {
         sampled.dim()
@@ -427,5 +434,16 @@ mod tests {
         let img = Array2::<f32>::zeros((8, 0));
         let sigma_est = estimate_noise_sigma(img.view());
         assert_eq!(sigma_est, 0.0);
+    }
+
+    #[test]
+    fn column_cap_zero_uses_every_column() {
+        let img = Array2::from_shape_fn((32, 300), |(r, c)| ((r * 7 + c * 13) % 11) as f32);
+        let every = estimate_noise_sigma_with_max_columns(img.view(), 0);
+        assert_eq!(
+            every,
+            estimate_noise_sigma_with_max_columns(img.view(), 300)
+        );
+        assert_ne!(every, estimate_noise_sigma_with_max_columns(img.view(), 40));
     }
 }

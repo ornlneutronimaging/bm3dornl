@@ -16,9 +16,9 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use std::time::Instant;
 
 use crate::float_trait::Bm3dFloat;
-use crate::noise_estimation::estimate_noise_sigma;
+use crate::noise_estimation::estimate_noise_sigma_with_max_columns;
 use crate::pipeline::{
-    Bm3dKernelConfig, Bm3dMode, check_image_size, check_step_size, run_bm3d_step,
+    Bm3dKernelConfig, Bm3dMode, Bm3dTuning, check_image_size, check_step_size, run_bm3d_step,
 };
 use crate::streak::{estimate_streak_profile_impl, gaussian_blur_1d};
 
@@ -76,7 +76,6 @@ const DEFAULT_NOTCH_WIDTH: f64 = 2.0;
 
 /// Small epsilon to avoid division by zero during normalization
 const NORMALIZATION_EPSILON: f64 = 1e-10;
-const PROFILE_TIMING_ENV: &str = "BM3D_PROFILE_TIMING";
 
 // =============================================================================
 // Types
@@ -140,6 +139,8 @@ pub struct Bm3dConfig<F: Bm3dFloat> {
     /// Optional per-call override for 8x8 Hadamard fast path.
     /// `Some(true/false)` takes precedence over env/global defaults.
     pub use_hadamard_fast_path: Option<bool>,
+    /// Performance and diagnostic settings.
+    pub tuning: Bm3dTuning,
 }
 
 impl<F: Bm3dFloat> Default for Bm3dConfig<F> {
@@ -161,6 +162,7 @@ impl<F: Bm3dFloat> Default for Bm3dConfig<F> {
             fft_alpha: F::from_f64_c(DEFAULT_FFT_ALPHA),
             notch_width: F::from_f64_c(DEFAULT_NOTCH_WIDTH),
             use_hadamard_fast_path: None,
+            tuning: Bm3dTuning::default(),
         }
     }
 }
@@ -222,19 +224,6 @@ impl<F: Bm3dFloat> Bm3dConfig<F> {
 // =============================================================================
 // Helper Functions
 // =============================================================================
-
-fn profile_timing_enabled() -> bool {
-    std::env::var(PROFILE_TIMING_ENV)
-        .ok()
-        .map(|value| {
-            let v = value.trim();
-            v == "1"
-                || v.eq_ignore_ascii_case("true")
-                || v.eq_ignore_ascii_case("yes")
-                || v.eq_ignore_ascii_case("on")
-        })
-        .unwrap_or(false)
-}
 
 /// Compute the spatially adaptive sigma map from the input image.
 ///
@@ -394,7 +383,7 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
 ) -> Result<Array2<F>, String> {
     // Validate configuration
     config.validate()?;
-    let profile_timing = profile_timing_enabled();
+    let profile_timing = config.tuning.resolved_profile_timing();
     let total_started = profile_timing.then(Instant::now);
     let mut normalize_ns = 0u128;
     let mut sigma_map_ns = 0u128;
@@ -497,7 +486,10 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
     let sigma_random = timed!(profile_timing, sigma_estimate_ns, {
         if config.sigma_random <= F::from_f64_c(1e-6) {
             // Use z_norm for estimation (it has streaks removed if in Streak/FourierSvd mode)
-            estimate_noise_sigma(z_norm.view())
+            estimate_noise_sigma_with_max_columns(
+                z_norm.view(),
+                config.tuning.resolved_sigma_estimate_max_columns(),
+            )
         } else {
             config.sigma_random
         }
@@ -514,6 +506,7 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
         max_matches: config.max_matches,
         search_step,
         use_hadamard_fast_path: config.use_hadamard_fast_path,
+        tuning: config.tuning,
     };
     let yhat_ht = timed!(profile_timing, hard_pass_ns, {
         run_bm3d_step(
@@ -537,6 +530,7 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
         max_matches: config.max_matches,
         search_step,
         use_hadamard_fast_path: config.use_hadamard_fast_path,
+        tuning: config.tuning,
     };
     let yhat_final = timed!(profile_timing, wiener_pass_ns, {
         run_bm3d_step(

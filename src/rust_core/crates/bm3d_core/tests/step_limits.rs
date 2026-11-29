@@ -68,6 +68,7 @@ fn kernel_config<F: Bm3dFloat>(
         max_matches: 16,
         search_step,
         use_hadamard_fast_path: None,
+        tuning: Default::default(),
     }
 }
 

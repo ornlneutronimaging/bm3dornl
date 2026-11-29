@@ -50,6 +50,7 @@ fn run_bm3d_kernel_compat<F: bm3d_core::Bm3dFloat>(
         max_matches,
         search_step: step_size,
         use_hadamard_fast_path: None,
+        tuning: Default::default(),
     };
     run_bm3d_kernel(
         input_noisy,

@@ -246,6 +246,7 @@ fn kernel_config<F: Bm3dFloat>(patch_size: usize) -> Bm3dKernelConfig<F> {
         max_matches: 16,
         search_step: 1,
         use_hadamard_fast_path: None,
+        tuning: Default::default(),
     }
 }
 

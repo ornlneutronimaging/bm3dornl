@@ -61,6 +61,79 @@ pub enum Bm3dMode {
     Wiener,
 }
 
+/// Performance and diagnostic settings.
+///
+/// A `None` field reads its `BM3D_*` environment variable, then falls back to
+/// the built-in default. The environment fallback is deprecated.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Bm3dTuning {
+    /// Edge of the aggregation tiles in pixels, at least `patch_size`.
+    /// `None`: `BM3D_AGGREGATION_TILE_SIZE`, else 128.
+    pub aggregation_tile_size: Option<usize>,
+    /// Transform cache entries per worker; 0 disables the cache.
+    /// `None`: `BM3D_TRANSFORM_CACHE_CAPACITY`, else 512.
+    pub transform_cache_capacity: Option<usize>,
+    /// Print per-stage timing to stderr. `None`: `BM3D_PROFILE_TIMING`, else off.
+    pub profile_timing: Option<bool>,
+    /// Columns sampled by automatic sigma estimation; 0 uses every column.
+    /// `None`: `BM3D_SIGMA_EST_MAX_COLUMNS`, else 1024.
+    pub sigma_estimate_max_columns: Option<usize>,
+}
+
+impl Bm3dTuning {
+    /// Aggregation tile edge for `patch_size`.
+    pub fn resolved_aggregation_tile_size(&self, patch_size: usize) -> usize {
+        let env = std::env::var(AGGREGATION_TILE_SIZE_ENV).ok();
+        resolve_tile_size(self.aggregation_tile_size, env.as_deref(), patch_size)
+    }
+
+    /// Transform cache entries per worker.
+    pub fn resolved_transform_cache_capacity(&self) -> usize {
+        let env = std::env::var(TRANSFORM_CACHE_CAPACITY_ENV).ok();
+        resolve_usize(
+            self.transform_cache_capacity,
+            env.as_deref(),
+            TRANSFORM_CACHE_CAPACITY,
+        )
+    }
+
+    /// Whether to print per-stage timing.
+    pub fn resolved_profile_timing(&self) -> bool {
+        let env = std::env::var(PROFILE_TIMING_ENV).ok();
+        self.profile_timing
+            .unwrap_or_else(|| env.as_deref().is_some_and(parse_env_truthy))
+    }
+
+    /// Column cap for automatic sigma estimation; 0 means every column.
+    pub fn resolved_sigma_estimate_max_columns(&self) -> usize {
+        let env = std::env::var(crate::noise_estimation::SIGMA_EST_MAX_COLUMNS_ENV).ok();
+        resolve_usize(
+            self.sigma_estimate_max_columns,
+            env.as_deref(),
+            crate::noise_estimation::DEFAULT_SIGMA_EST_MAX_COLUMNS,
+        )
+    }
+}
+
+/// `field`, else a parsable `env`, else `default`.
+fn resolve_usize(field: Option<usize>, env: Option<&str>, default: usize) -> usize {
+    field
+        .or_else(|| env.and_then(|v| v.trim().parse().ok()))
+        .unwrap_or(default)
+}
+
+/// Aggregation tile edge: a positive `field` or `env`, else the default, at least `patch_size`.
+fn resolve_tile_size(field: Option<usize>, env: Option<&str>, patch_size: usize) -> usize {
+    field
+        .filter(|&v| v > 0)
+        .or_else(|| {
+            env.and_then(|v| v.trim().parse().ok())
+                .filter(|&v: &usize| v > 0)
+        })
+        .unwrap_or(AGGREGATION_TILE_SIZE)
+        .max(patch_size)
+}
+
 /// Shared BM3D kernel parameters used by both 2D and stack processing.
 #[derive(Debug, Clone, Copy)]
 pub struct Bm3dKernelConfig<F: Bm3dFloat> {
@@ -77,6 +150,8 @@ pub struct Bm3dKernelConfig<F: Bm3dFloat> {
     /// Optional per-call override for 8x8 Hadamard fast path.
     /// `Some(true/false)` takes precedence over env/global defaults.
     pub use_hadamard_fast_path: Option<bool>,
+    /// Performance and diagnostic settings.
+    pub tuning: Bm3dTuning,
 }
 
 /// Reference patch positions along one axis of length `extent`.
@@ -894,36 +969,6 @@ struct TileAggregationGeometry {
     tile_cols: usize,
 }
 
-/// Resolve aggregation tile size from environment with a fallback.
-fn resolve_aggregation_tile_size(patch_size: usize) -> usize {
-    std::env::var(AGGREGATION_TILE_SIZE_ENV)
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .filter(|&v| v > 0)
-        .map(|v| v.max(patch_size))
-        .unwrap_or(AGGREGATION_TILE_SIZE.max(patch_size))
-}
-
-fn resolve_transform_cache_capacity() -> usize {
-    std::env::var(TRANSFORM_CACHE_CAPACITY_ENV)
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(TRANSFORM_CACHE_CAPACITY)
-}
-
-fn resolve_profile_timing() -> bool {
-    std::env::var(PROFILE_TIMING_ENV)
-        .ok()
-        .map(|value| {
-            let v = value.trim();
-            v == "1"
-                || v.eq_ignore_ascii_case("true")
-                || v.eq_ignore_ascii_case("yes")
-                || v.eq_ignore_ascii_case("on")
-        })
-        .unwrap_or(false)
-}
-
 #[derive(Default, Clone, Copy)]
 struct KernelStageStats {
     groups: u64,
@@ -968,6 +1013,10 @@ impl KernelStageStats {
 /// Enable or disable the 8x8 Hadamard fast path globally.
 ///
 /// Default is `false` (quality-first FFT path).
+#[deprecated(
+    since = "0.13.0",
+    note = "set `Bm3dConfig::use_hadamard_fast_path` per call"
+)]
 pub fn set_use_hadamard_fast_path(enabled: bool) {
     let state = if enabled {
         HADAMARD_FAST_PATH_ENABLED
@@ -978,6 +1027,10 @@ pub fn set_use_hadamard_fast_path(enabled: bool) {
 }
 
 /// Get current 8x8 Hadamard fast-path setting.
+#[deprecated(
+    since = "0.13.0",
+    note = "read `Bm3dConfig::use_hadamard_fast_path` per call"
+)]
 pub fn use_hadamard_fast_path() -> bool {
     hadamard_fast_path_override().unwrap_or(false)
 }
@@ -1502,7 +1555,7 @@ fn run_bm3d_kernel_with_scratch<F: Bm3dFloat>(
 
     let wiener_eps = F::from_f64_c(WIENER_EPSILON);
     let max_wiener_weight = F::from_f64_c(MAX_WIENER_WEIGHT);
-    let tile_size = resolve_aggregation_tile_size(patch_size);
+    let tile_size = config.tuning.resolved_aggregation_tile_size(patch_size);
     let tile_rows = rows.div_ceil(tile_size).max(1);
     let tile_cols = cols.div_ceil(tile_size).max(1);
     let tile_count = tile_rows * tile_cols;
@@ -1515,8 +1568,8 @@ fn run_bm3d_kernel_with_scratch<F: Bm3dFloat>(
         tile_cols,
     };
     let agg_eps = F::from_f64_c(AGGREGATION_EPSILON);
-    let profile_timing = resolve_profile_timing();
-    let transform_cache_capacity = resolve_transform_cache_capacity();
+    let profile_timing = config.tuning.resolved_profile_timing();
+    let transform_cache_capacity = config.tuning.resolved_transform_cache_capacity();
     let kernel_started = profile_timing.then(Instant::now);
 
     macro_rules! timed {
@@ -2285,6 +2338,23 @@ mod tests {
     }
 
     #[test]
+    fn tuning_field_wins_over_env_and_default() {
+        assert_eq!(resolve_usize(Some(7), Some("9"), 512), 7);
+        assert_eq!(resolve_usize(Some(0), Some("9"), 512), 0);
+        assert_eq!(resolve_usize(None, Some(" 9 "), 512), 9);
+        assert_eq!(resolve_usize(None, Some("many"), 512), 512);
+        assert_eq!(resolve_usize(None, None, 512), 512);
+    }
+
+    #[test]
+    fn tile_size_skips_zero_and_covers_the_patch() {
+        assert_eq!(resolve_tile_size(Some(64), Some("32"), 8), 64);
+        assert_eq!(resolve_tile_size(Some(0), Some("32"), 8), 32);
+        assert_eq!(resolve_tile_size(None, Some("0"), 8), AGGREGATION_TILE_SIZE);
+        assert_eq!(resolve_tile_size(Some(4), None, 8), 8);
+    }
+
+    #[test]
     fn test_fft2d_8x8_specialized_matches_rustfft() {
         let image = random_matrix(16, 16, 0x1234_5678);
         let mut specialized = vec![Complex::new(0.0f32, 0.0f32); 64];
@@ -2455,6 +2525,7 @@ mod tests {
             max_matches,
             search_step: step_size,
             use_hadamard_fast_path: None,
+            tuning: Default::default(),
         };
         super::run_bm3d_step(
             input_noisy,
@@ -2490,6 +2561,7 @@ mod tests {
             max_matches,
             search_step: step_size,
             use_hadamard_fast_path: None,
+            tuning: Default::default(),
         };
         super::run_bm3d_step_stack(
             input_noisy,
@@ -3293,6 +3365,7 @@ mod tests {
             max_matches: COVERAGE_MAX_MATCHES,
             search_step: step_size,
             use_hadamard_fast_path: None,
+            tuning: Default::default(),
         }
     }
 

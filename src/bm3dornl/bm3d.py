@@ -1,12 +1,34 @@
 #!/usr/bin/env python3
 """Denoising functions using Rust backend."""
 
+import os
+import warnings
+
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 from . import bm3d_rust
 from .bm3d_rust import estimate_streak_profile_rust
 
 DEFAULT_SINGLE_SCALE_THRESHOLD = 2.7
+
+DEPRECATED_ENV_SETTINGS = (
+    "BM3D_AGGREGATION_TILE_SIZE",
+    "BM3D_TRANSFORM_CACHE_CAPACITY",
+    "BM3D_PROFILE_TIMING",
+    "BM3D_USE_HADAMARD",
+    "BM3D_SIGMA_EST_MAX_COLUMNS",
+)
+
+
+def _warn_deprecated_env_settings():
+    names = [name for name in DEPRECATED_ENV_SETTINGS if name in os.environ]
+    if names:
+        warnings.warn(
+            f"Environment settings {', '.join(names)} are deprecated and stop "
+            "working in the release after 0.13.0.",
+            DeprecationWarning,
+            stacklevel=3,
+        )
 
 
 def estimate_streak_profile(sinogram, sigma_smooth=3.0, iterations=3):
@@ -145,6 +167,7 @@ def bm3d_ring_artifact_removal(
         If multiscale=True with mode other than "streak", if step_size is 0
         or exceeds patch_size, or if search_step is 0.
     """
+    _warn_deprecated_env_settings()
     if not isinstance(mode, str):
         raise TypeError(f"mode must be a str, got {type(mode).__name__}")
     mode_arg = mode
