@@ -9,11 +9,11 @@
 - GUI keyboard shortcuts: Cmd+O opens a file, Cmd+S saves, Cmd+Enter
   processes, Esc cancels processing, and the left and right arrows step
   through slices. Linux uses Ctrl in place of Cmd. Button tooltips show the
-  shortcuts.
+  shortcuts (#186).
 - GUI: error messages say what to do next. A load or return error also has
   the full message behind a Details toggle, a Copy button that writes the
   home folder as `~`, and a dismiss button. The HDF5 dataset tooltip names
-  the data type.
+  the data type (#186).
 
 ### Changed
 
@@ -23,7 +23,7 @@
   OpenGL (#185).
 - GUI: success, warning and error text uses colors with at least 4.5:1
   contrast in the light and dark themes. The "Viewing" label in the top bar
-  is plain text.
+  is plain text (#186).
 
 ### Documentation
 
@@ -34,7 +34,7 @@
 ### Internal
 
 - GUI: unused code is removed, and the crate builds without blanket
-  `#[allow]` attributes.
+  `#[allow]` attributes (#186).
 - GUI dependencies: `eframe` 0.29 to 0.37, `egui_plot` 0.29 to 0.38, `rfd`
   0.15 to 0.18, `tiff` 0.9 to 0.11 and `hdf5-metno` 0.11 to 0.15
   (`hdf5-metno-sys` 0.10 to 0.12). The GUI bundles HDF5 2.2 in place of
