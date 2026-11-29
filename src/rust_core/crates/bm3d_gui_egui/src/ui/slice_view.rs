@@ -499,6 +499,7 @@ impl SliceViewer {
                 clip_rect,
                 0.0,
                 egui::Stroke::new(1.0_f32, egui::Color32::GRAY),
+                egui::StrokeKind::Middle,
             );
         }
 
@@ -638,7 +639,12 @@ impl SliceViewer {
             }
 
             // Border
-            painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32, egui::Color32::GRAY));
+            painter.rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0_f32, egui::Color32::GRAY),
+                egui::StrokeKind::Middle,
+            );
 
             // Labels row
             ui.horizontal(|ui| {
@@ -711,7 +717,8 @@ impl SliceViewer {
 
         // Handle scroll wheel for zoom (always active)
         if response.hovered() {
-            let scroll_delta = response.ctx.input(|i| i.raw_scroll_delta.y);
+            let line_height = response.ctx.options(|o| o.input_options.line_scroll_speed);
+            let scroll_delta = response.ctx.input(|i| wheel_delta_y(i, line_height));
             if scroll_delta != 0.0 {
                 let zoom_factor = 1.0 + scroll_delta * 0.001;
                 let new_zoom = (self.view_transform.zoom * zoom_factor).clamp(0.1, 10.0);
@@ -861,6 +868,7 @@ impl SliceViewer {
                 screen_rect,
                 0.0,
                 egui::Stroke::new(stroke_width, stroke_color),
+                egui::StrokeKind::Middle,
             );
         }
     }
@@ -907,4 +915,21 @@ impl SliceViewer {
             self.cached_window_level = Some((window_level.min, window_level.max));
         }
     }
+}
+
+/// Vertical wheel movement in points from this frame's wheel events only, so
+/// no remainder from a scroll that started elsewhere carries into the image.
+fn wheel_delta_y(input: &egui::InputState, line_height: f32) -> f32 {
+    input
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            egui::Event::MouseWheel { unit, delta, .. } => Some(match unit {
+                egui::MouseWheelUnit::Point => delta.y,
+                egui::MouseWheelUnit::Line => line_height * delta.y,
+                egui::MouseWheelUnit::Page => input.viewport_rect().height() * delta.y,
+            }),
+            _ => None,
+        })
+        .sum()
 }

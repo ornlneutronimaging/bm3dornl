@@ -339,6 +339,7 @@ pub fn load_tiff_stack(path: &Path) -> Result<Volume3D, DataLoadError> {
             DecodingResult::I16(data) => data.into_iter().map(|v| v as f32).collect(),
             DecodingResult::I32(data) => data.into_iter().map(|v| v as f32).collect(),
             DecodingResult::I64(data) => data.into_iter().map(|v| v as f32).collect(),
+            DecodingResult::F16(data) => data.into_iter().map(f32::from).collect(),
             DecodingResult::F32(data) => data,
             DecodingResult::F64(data) => data.into_iter().map(|v| v as f32).collect(),
         };
@@ -483,6 +484,7 @@ pub fn load_tiff_sequence(folder: &Path) -> Result<Volume3D, DataLoadError> {
             DecodingResult::I16(data) => data.into_iter().map(|v| v as f32).collect(),
             DecodingResult::I32(data) => data.into_iter().map(|v| v as f32).collect(),
             DecodingResult::I64(data) => data.into_iter().map(|v| v as f32).collect(),
+            DecodingResult::F16(data) => data.into_iter().map(f32::from).collect(),
             DecodingResult::F32(data) => data,
             DecodingResult::F64(data) => data.into_iter().map(|v| v as f32).collect(),
         };

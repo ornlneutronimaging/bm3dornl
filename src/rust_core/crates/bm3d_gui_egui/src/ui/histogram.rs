@@ -382,7 +382,7 @@ impl SingleViewHistogram {
             } else {
                 "Intensity"
             };
-            let chart = BarChart::new(bars).color(bar_color).name(chart_name);
+            let chart = BarChart::new(chart_name, bars).color(bar_color);
 
             Plot::new("single_histogram")
                 .height(plot_height)
@@ -628,7 +628,7 @@ impl CompareViewHistogram {
                 })
                 .collect();
 
-            charts.push(BarChart::new(bars).color(original_color).name("Original"));
+            charts.push(BarChart::new("Original", bars).color(original_color));
         }
 
         if self.show_processed
@@ -645,7 +645,7 @@ impl CompareViewHistogram {
                 })
                 .collect();
 
-            charts.push(BarChart::new(bars).color(processed_color).name("Processed"));
+            charts.push(BarChart::new("Processed", bars).color(processed_color));
         }
 
         Plot::new("compare_main_histogram")
@@ -680,7 +680,7 @@ impl CompareViewHistogram {
                 })
                 .collect();
 
-            let chart = BarChart::new(bars).color(diff_color).name("Difference");
+            let chart = BarChart::new("Difference", bars).color(diff_color);
 
             Plot::new("compare_diff_histogram")
                 .height(height)

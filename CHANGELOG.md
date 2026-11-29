@@ -2,11 +2,32 @@
 
 ## Unreleased
 
+### Added
+
+- GUI: TIFF stacks and TIFF sequences with 16-bit float pixels load, in the
+  usual BlackIsZero layout (#185).
+
+### Changed
+
+- GUI: the window draws through wgpu, which uses Metal on macOS and Vulkan or
+  OpenGL on Linux, instead of OpenGL on every platform. If the window fails
+  to open on a Linux display, `WGPU_BACKEND=opengl bm3dornl-gui` forces
+  OpenGL (#185).
+
 ### Documentation
 
 - The GUI page describes the Multiscale Streak input data choice,
   Transmission or Attenuation, and the result of choosing the wrong one
   (#179).
+
+### Internal
+
+- GUI dependencies: `eframe` 0.29 to 0.37, `egui_plot` 0.29 to 0.38, `rfd`
+  0.15 to 0.18, `tiff` 0.9 to 0.11 and `hdf5-metno` 0.11 to 0.15
+  (`hdf5-metno-sys` 0.10 to 0.12). The GUI bundles HDF5 2.2 in place of
+  1.14; h5py with HDF5 1.14 reads its exports. Building the GUI from source
+  needs CMake 3.26 or newer. A unit test round-trips an HDF5 export through
+  the loader (#185).
 
 ## 0.12.1 - 2026-10-23
 

@@ -439,4 +439,25 @@ mod tests {
         assert_eq!(loaded.raw_data().shape(), data.shape());
         assert_eq!(loaded.raw_data(), &data);
     }
+
+    #[test]
+    fn hdf5_in_nested_group_round_trips_through_loader() {
+        let data = Array3::from_shape_fn((2, 3, 4), |(z, y, x)| (z * 12 + y * 4 + x) as f32 + 0.5);
+        let mut path = std::env::temp_dir();
+        let unique_id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        path.push(format!(
+            "bm3dornl-hdf5-test-{}-{}.h5",
+            std::process::id(),
+            unique_id
+        ));
+        let _cleanup = TempFileCleanup(path.clone());
+
+        save_as_hdf5(&data, &path, "/exchange/data").unwrap();
+        let loaded = crate::data::load_hdf5_dataset(&path, "/exchange/data").unwrap();
+
+        assert_eq!(loaded.raw_data(), &data);
+    }
 }

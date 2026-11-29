@@ -26,12 +26,12 @@ category = "public.app-category.graphics-design"
 copyright = "Copyright © 2024 Oak Ridge National Laboratory"
 
 [dependencies]
-eframe = "0.29"
-egui_plot = "0.29"
-hdf5-metno = { version = "0.11", features = ["static", "zlib"] }
-hdf5-metno-sys = { version = "0.10", features = ["static", "zlib", "threadsafe"] }
-rfd = "0.15"
-tiff = "0.9"
+eframe = "0.37"
+egui_plot = "0.38"
+hdf5-metno = { version = "0.15", features = ["static", "zlib"] }
+hdf5-metno-sys = { version = "0.12", features = ["static", "zlib", "threadsafe"] }
+rfd = "0.18"
+tiff = "0.11"
 ndarray = "0.15"
 bm3d_core = { path = "../bm3d_core" }
 image = { version = "0.25", default-features = false, features = ["png"] }

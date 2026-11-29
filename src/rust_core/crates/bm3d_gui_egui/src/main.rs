@@ -662,7 +662,9 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
+
         // A volume load in progress: fold the result in when done, show a
         // progress bar meanwhile.
         if let Some(job) = &mut self.loading {
@@ -738,19 +740,19 @@ impl eframe::App for App {
         }
 
         // Top panel
-        egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
+        egui::Panel::top("top_panel").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("bm3dornl");
                 ui.separator();
 
                 // Dropdown menu for file opening options
-                egui::menu::menu_button(ui, "📂 Open ▾", |ui| {
+                ui.menu_button("📂 Open ▾", |ui| {
                     if ui
                         .button("Open File...")
                         .on_hover_text("Load a single TIFF stack or HDF5 file")
                         .clicked()
                     {
-                        ui.close_menu();
+                        ui.close();
                         self.open_file_dialog();
                     }
                     if ui
@@ -758,7 +760,7 @@ impl eframe::App for App {
                         .on_hover_text("Load a folder of individual TIFF files as a 3D stack")
                         .clicked()
                     {
-                        ui.close_menu();
+                        ui.close();
                         self.open_tiff_sequence_dialog();
                     }
                 });
@@ -807,10 +809,10 @@ impl eframe::App for App {
 
         // Left panel for HDF5 tree (if browsing)
         if self.hdf5_tree.is_some() {
-            egui::SidePanel::left("hdf5_tree_panel")
+            egui::Panel::left("hdf5_tree_panel")
                 .resizable(true)
-                .default_width(300.0)
-                .show(ctx, |ui| {
+                .default_size(300.0)
+                .show(ui, |ui| {
                     ui.heading("Select Dataset");
                     ui.separator();
 
@@ -851,16 +853,16 @@ impl eframe::App for App {
 
         // Right panel for processing controls (when volume loaded)
         if self.volume.is_some() {
-            egui::SidePanel::right("processing_panel")
+            egui::Panel::right("processing_panel")
                 .resizable(true)
-                .default_width(250.0)
-                .show(ctx, |ui| {
+                .default_size(250.0)
+                .show(ui, |ui| {
                     self.show_processing_panel(ui);
                 });
         }
 
         // Main central panel
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             if self.current_volume().is_some() {
                 // Axis mapping controls
                 let mut mapping_changed = false;
