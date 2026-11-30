@@ -23,8 +23,12 @@ const STREAK_UPDATE_SIGMA: f64 = 1.0;
 /// Minimum row count for parallel processing in blur operations.
 const PARALLEL_ROW_THRESHOLD: usize = 512;
 
+/// Largest kernel radius; a wider Gaussian is flat over any sinogram.
+const MAX_GAUSSIAN_RADIUS: usize = 1 << 20;
+
 /// Compute 1D Gaussian kernel with given sigma.
-/// Radius is int(4 * sigma + 0.5) evaluated in f64; size is 2 * radius + 1.
+/// Radius is int(4 * sigma + 0.5) evaluated in f64, at most `MAX_GAUSSIAN_RADIUS`;
+/// size is 2 * radius + 1.
 fn gaussian_kernel_1d<F: Bm3dFloat>(sigma: F) -> Vec<F> {
     if sigma <= F::zero() {
         return vec![F::one()];
@@ -32,12 +36,12 @@ fn gaussian_kernel_1d<F: Bm3dFloat>(sigma: F) -> Vec<F> {
 
     let truncate = F::GAUSSIAN_TRUNCATE.to_f64().unwrap_or(4.0);
     let sigma_f64 = sigma.to_f64().unwrap_or(0.0);
-    // `as` saturates, so a non-finite or huge product cannot wrap.
-    let radius = (truncate * sigma_f64 + 0.5).floor() as usize;
+    // `as` saturates (NaN gives 0), so the radius cannot wrap.
+    let radius = ((truncate * sigma_f64 + 0.5).floor() as usize).min(MAX_GAUSSIAN_RADIUS);
     if radius == 0 {
         return vec![F::one()];
     }
-    let size = radius.saturating_mul(2).saturating_add(1);
+    let size = 2 * radius + 1;
     let mut kernel = vec![F::zero(); size];
 
     let sigma2 = sigma * sigma;
@@ -536,6 +540,19 @@ mod tests {
         assert_eq!(gaussian_kernel_1d(0.125f64).len(), 3);
         assert_eq!(gaussian_kernel_1d(1.1f64).len(), 9);
         assert_eq!(gaussian_kernel_1d(1.125f64).len(), 11);
+    }
+
+    #[test]
+    fn huge_or_non_finite_sigma_keeps_a_bounded_kernel() {
+        assert_eq!(
+            gaussian_kernel_1d(1e20f64).len(),
+            2 * MAX_GAUSSIAN_RADIUS + 1
+        );
+        assert_eq!(
+            gaussian_kernel_1d(f32::INFINITY).len(),
+            2 * MAX_GAUSSIAN_RADIUS + 1
+        );
+        assert_eq!(gaussian_kernel_1d(f64::NAN), vec![1.0]);
     }
 
     #[test]

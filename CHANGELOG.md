@@ -19,9 +19,11 @@
 
 - **Behavior change:** the Gaussian blurs in streak estimation pad every
   edge as `scipy.ndimage` `mode="reflect"` does and use its kernel radius,
-  `int(4 * sigma + 0.5)`. The right and bottom edges used `mirror` padding
-  before. Streak and multiscale output changes, mostly near the right edge
-  of each sinogram. Widths where `4 * sigma` has a fractional part strictly
+  `int(4 * sigma + 0.5)`. The right and bottom edges reflected without
+  repeating the edge sample, and padding beyond one signal length was
+  clamped. Streak and multiscale output changes, mostly near the right edge
+  of each sinogram; a kernel longer than a short axis also changes its left
+  or top edge. Widths where `4 * sigma` has a fractional part strictly
   between 0 and 0.5 get a kernel two taps shorter; the defaults are whole
   numbers.
 - **Breaking for Rust users:** `bm3d_core` uses `ndarray` 0.17. Crates that
