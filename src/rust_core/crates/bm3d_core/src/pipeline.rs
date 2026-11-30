@@ -74,7 +74,7 @@ pub struct Bm3dTuning {
     pub transform_cache_capacity: Option<usize>,
     /// Print per-stage timing to stderr.
     pub profile_timing: Option<bool>,
-    /// Columns sampled by automatic sigma estimation; 0 uses every column.
+    /// Columns sampled by single-scale automatic sigma estimation; 0 uses every column.
     pub sigma_estimate_max_columns: Option<usize>,
 }
 

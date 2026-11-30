@@ -1,25 +1,58 @@
-"""Deprecation warning for the BM3D_* environment settings."""
+"""Deprecation warning for the BM3D_* environment settings, and `tuning` validation."""
 
+import functools
 import os
 import warnings
 
-DEPRECATED_ENV_SETTINGS = (
-    "BM3D_AGGREGATION_TILE_SIZE",
-    "BM3D_TRANSFORM_CACHE_CAPACITY",
-    "BM3D_PROFILE_TIMING",
-    "BM3D_USE_HADAMARD",
-    "BM3D_SIGMA_EST_MAX_COLUMNS",
+TUNING_KEYS = (
+    "aggregation_tile_size",
+    "transform_cache_capacity",
+    "profile_timing",
+    "sigma_estimate_max_columns",
 )
 
+# Replacement named in the warning for each deprecated setting.
+DEPRECATED_ENV_SETTINGS = {
+    "BM3D_AGGREGATION_TILE_SIZE": "tuning['aggregation_tile_size']",
+    "BM3D_TRANSFORM_CACHE_CAPACITY": "tuning['transform_cache_capacity']",
+    "BM3D_PROFILE_TIMING": "tuning['profile_timing']",
+    "BM3D_SIGMA_EST_MAX_COLUMNS": (
+        "tuning['sigma_estimate_max_columns'], or max_columns in estimate_noise_sigma"
+    ),
+    "BM3D_USE_HADAMARD": "no Python replacement; Python then always uses the FFT transform",
+}
 
-def warn_deprecated_env_settings():
-    """Warn the caller's caller when any deprecated setting is present in the environment."""
-    names = [name for name in DEPRECATED_ENV_SETTINGS if name in os.environ]
-    if names:
-        warnings.warn(
-            f"Environment settings {', '.join(names)} are deprecated and stop "
-            "working in the release after 0.13.0. Pass the `tuning` argument "
-            "(`max_columns` for estimate_noise_sigma) instead.",
-            DeprecationWarning,
-            stacklevel=3,
+
+def check_tuning(tuning):
+    """Raise when `tuning` is neither None nor a dict with known keys."""
+    if tuning is None:
+        return
+    if not isinstance(tuning, dict):
+        raise TypeError(f"tuning must be a dict or None, got {type(tuning).__name__}")
+    unknown = sorted(set(tuning) - set(TUNING_KEYS))
+    if unknown:
+        raise ValueError(
+            f"unknown tuning key(s) {unknown}; expected {', '.join(TUNING_KEYS)}"
         )
+
+
+def warns_on_deprecated_env_settings(func):
+    """Warn the caller after `func` returns when a deprecated setting is in the environment."""
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        result = func(*args, **kwargs)
+        present = [name for name in DEPRECATED_ENV_SETTINGS if name in os.environ]
+        if present:
+            guidance = "; ".join(
+                f"{name}: {DEPRECATED_ENV_SETTINGS[name]}" for name in present
+            )
+            warnings.warn(
+                "BM3D_* environment settings are deprecated and stop working in the "
+                f"release after 0.13.0. Replacements: {guidance}.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        return result
+
+    return wrapper

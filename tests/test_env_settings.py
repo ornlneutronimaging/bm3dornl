@@ -3,11 +3,19 @@ import warnings
 import numpy as np
 import pytest
 
+from bm3dornl import bm3d_rust
 from bm3dornl._env import DEPRECATED_ENV_SETTINGS
 from bm3dornl.bm3d import bm3d_ring_artifact_removal
 from bm3dornl.utils import estimate_noise_sigma
 
 IMAGE = np.zeros((32, 32), np.float32)
+
+
+@pytest.fixture
+def clean_env(monkeypatch):
+    for name in DEPRECATED_ENV_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
 
 
 @pytest.mark.parametrize(
@@ -18,30 +26,59 @@ IMAGE = np.zeros((32, 32), np.float32)
     ],
     ids=["bm3d_ring_artifact_removal", "estimate_noise_sigma"],
 )
-def test_deprecated_env_setting_warns(monkeypatch, call):
-    monkeypatch.setenv("BM3D_PROFILE_TIMING", "0")
-    with pytest.warns(DeprecationWarning, match="BM3D_PROFILE_TIMING"):
+def test_deprecated_env_setting_warns_with_its_replacement(clean_env, call):
+    clean_env.setenv("BM3D_PROFILE_TIMING", "0")
+    with pytest.warns(
+        DeprecationWarning, match=r"BM3D_PROFILE_TIMING: tuning\['profile_timing'\]"
+    ):
         call()
 
 
-def test_no_warning_without_env_settings(monkeypatch):
-    for name in DEPRECATED_ENV_SETTINGS:
-        monkeypatch.delenv(name, raising=False)
+def test_hadamard_setting_names_no_python_replacement(clean_env):
+    clean_env.setenv("BM3D_USE_HADAMARD", "0")
+    with pytest.warns(
+        DeprecationWarning, match="BM3D_USE_HADAMARD: no Python replacement"
+    ):
+        bm3d_ring_artifact_removal(IMAGE, mode="generic")
+
+
+def test_no_warning_without_env_settings(clean_env):
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         bm3d_ring_artifact_removal(IMAGE, mode="generic")
         estimate_noise_sigma(IMAGE)
 
 
-def test_invalid_arguments_raise_before_the_warning(monkeypatch):
-    monkeypatch.setenv("BM3D_PROFILE_TIMING", "0")
+@pytest.mark.parametrize(
+    "call, error",
+    [
+        (lambda: bm3d_ring_artifact_removal(IMAGE, mode=3), TypeError),
+        (lambda: bm3d_ring_artifact_removal(IMAGE, tuning={"tile": 64}), ValueError),
+        (
+            lambda: bm3d_ring_artifact_removal(
+                IMAGE, tuning=[("profile_timing", True)]
+            ),
+            TypeError,
+        ),
+        (lambda: estimate_noise_sigma(IMAGE, max_columns=-1), OverflowError),
+    ],
+    ids=["mode", "tuning key", "tuning type", "max_columns"],
+)
+def test_argument_errors_raise_before_the_warning(clean_env, call, error):
+    clean_env.setenv("BM3D_PROFILE_TIMING", "0")
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
-        with pytest.raises(TypeError):
-            bm3d_ring_artifact_removal(IMAGE, mode=3)
+        with pytest.raises(error):
+            call()
 
 
-def test_tuning_argument_reaches_auto_sigma():
+def test_unknown_tuning_key_raises_for_an_empty_multiscale_stack():
+    empty = np.zeros((0, 32, 64), np.float32)
+    with pytest.raises(ValueError, match="unknown tuning key"):
+        bm3d_ring_artifact_removal(empty, multiscale=True, tuning={"tile": 64})
+
+
+def test_tuning_sigma_cap_reaches_auto_sigma():
     rng = np.random.default_rng(5)
     image = (rng.normal(0.0, 0.05, (32, 96)) + np.arange(96) % 5 * 0.02).astype(
         np.float32
@@ -59,9 +96,47 @@ def test_tuning_argument_reaches_auto_sigma():
     assert not np.array_equal(run(0), run(7))
 
 
-def test_tuning_argument_rejects_unknown_keys():
-    with pytest.raises(ValueError, match="unknown tuning key"):
-        bm3d_ring_artifact_removal(IMAGE, mode="generic", tuning={"tile": 64})
+TIMING = {"profile_timing": True}
+SMALL = np.random.default_rng(7).random((32, 48))
+
+
+@pytest.mark.parametrize(
+    "call, marker",
+    [
+        (
+            lambda: bm3d_ring_artifact_removal(SMALL.astype(np.float32), tuning=TIMING),
+            "bm3d_orch_profile",
+        ),
+        (
+            lambda: bm3d_ring_artifact_removal(
+                np.stack([SMALL] * 2).astype(np.float32), tuning=TIMING
+            ),
+            "bm3d_profile",
+        ),
+        (
+            lambda: bm3d_ring_artifact_removal(
+                SMALL.astype(np.float32), multiscale=True, tuning=TIMING
+            ),
+            "bm3d_orch_profile",
+        ),
+        (
+            lambda: bm3d_rust.bm3d_ring_artifact_removal_2d_f64(
+                SMALL, "streak", tuning=TIMING
+            ),
+            "bm3d_orch_profile",
+        ),
+        (
+            lambda: bm3d_rust.multiscale_bm3d_streak_removal_2d_f64(
+                SMALL, tuning=TIMING
+            ),
+            "bm3d_orch_profile",
+        ),
+    ],
+    ids=["2d", "stack", "multiscale", "2d f64", "multiscale f64"],
+)
+def test_tuning_reaches_the_rust_pipeline(clean_env, capfd, call, marker):
+    call()
+    assert marker in capfd.readouterr().err
 
 
 def test_estimate_noise_sigma_max_columns():

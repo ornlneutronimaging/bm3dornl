@@ -4,7 +4,7 @@
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 from . import bm3d_rust
-from ._env import warn_deprecated_env_settings
+from ._env import check_tuning, warns_on_deprecated_env_settings
 from .bm3d_rust import estimate_streak_profile_rust
 
 DEFAULT_SINGLE_SCALE_THRESHOLD = 2.7
@@ -35,6 +35,7 @@ def estimate_streak_profile(sinogram, sigma_smooth=3.0, iterations=3):
     return estimate_streak_profile_rust(sinogram_f32, sigma_smooth, iterations)
 
 
+@warns_on_deprecated_env_settings
 def bm3d_ring_artifact_removal(
     sinogram: np.ndarray,
     mode: str = "streak",
@@ -136,8 +137,8 @@ def bm3d_ring_artifact_removal(
         default 128), ``transform_cache_capacity`` (entries per worker, 0
         disables, default 512), ``profile_timing`` (print stage timing,
         default off), ``sigma_estimate_max_columns`` (columns sampled by
-        automatic sigma estimation, 0 uses all, default 1024). Unknown keys
-        raise ``ValueError``. Default: ``None``.
+        automatic sigma estimation of a single-scale 2D input, 0 uses all,
+        default 1024). Unknown keys raise ``ValueError``. Default: ``None``.
 
     Returns
     -------
@@ -149,10 +150,11 @@ def bm3d_ring_artifact_removal(
     Raises
     ------
     TypeError
-        If mode is not a str.
+        If mode is not a str, or tuning is not a dict.
     ValueError
         If multiscale=True with mode other than "streak", if step_size is 0
-        or exceeds patch_size, or if search_step is 0.
+        or exceeds patch_size, if search_step is 0, or if tuning has an
+        unknown key.
     """
     if not isinstance(mode, str):
         raise TypeError(f"mode must be a str, got {type(mode).__name__}")
@@ -164,7 +166,7 @@ def bm3d_ring_artifact_removal(
         raise ValueError(
             f"multiscale=True only supports mode='streak', got mode='{mode_arg}'"
         )
-    warn_deprecated_env_settings()
+    check_tuning(tuning)
 
     # Check Dimension
     is_stack = sinogram.ndim == 3

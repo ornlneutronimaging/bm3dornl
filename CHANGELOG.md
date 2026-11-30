@@ -33,8 +33,9 @@
   unset, and stop working in the release after 0.13.0.
   `bm3d_ring_artifact_removal` and `utils.estimate_noise_sigma` warn with
   `DeprecationWarning` when any of them is set. `BM3D_USE_HADAMARD` keeps
-  `Bm3dConfig::use_hadamard_fast_path` as its replacement and stays out of
-  `tuning`, because the Hadamard path changes results.
+  `Bm3dConfig::use_hadamard_fast_path` as its Rust replacement and stays
+  out of `tuning`, because the Hadamard path changes results; Python has no
+  replacement and uses the FFT transform once the setting stops working.
 - **Breaking for Rust users:** `Bm3dConfig` and `Bm3dKernelConfig` have a
   `tuning` field, so struct literals and patterns that list every field need
   it. `set_use_hadamard_fast_path` and `use_hadamard_fast_path` are

@@ -3,7 +3,7 @@
 import numpy as np
 import logging
 
-from ._env import warn_deprecated_env_settings
+from ._env import warns_on_deprecated_env_settings
 
 try:
     from .bm3d_rust import (
@@ -18,6 +18,7 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+@warns_on_deprecated_env_settings
 def estimate_noise_sigma(sinogram: np.ndarray, max_columns: int | None = None) -> float:
     """
     Estimate the amplitude of vertical streak noise in a sinogram.
@@ -64,7 +65,6 @@ def estimate_noise_sigma(sinogram: np.ndarray, max_columns: int | None = None) -
     """
     if sinogram.ndim != 2:
         raise ValueError(f"Input must be 2D array, got shape {sinogram.shape}")
-    warn_deprecated_env_settings()
 
     input_dtype = sinogram.dtype
 
