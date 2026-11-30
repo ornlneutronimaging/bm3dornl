@@ -24,10 +24,12 @@
 - **Deprecated:** the environment settings `BM3D_AGGREGATION_TILE_SIZE`,
   `BM3D_TRANSFORM_CACHE_CAPACITY`, `BM3D_PROFILE_TIMING`, `BM3D_USE_HADAMARD`
   and `BM3D_SIGMA_EST_MAX_COLUMNS` still work when the matching field is
-  unset, and stop working in the release after 0.13.0. The Python package
-  warns with `DeprecationWarning` when any of them is set.
-- **Breaking for Rust users:** `Bm3dKernelConfig` literals need the `tuning`
-  field. `set_use_hadamard_fast_path` and `use_hadamard_fast_path` are
+  unset, and stop working in the release after 0.13.0.
+  `bm3d_ring_artifact_removal` and `utils.estimate_noise_sigma` warn with
+  `DeprecationWarning` when any of them is set.
+- **Breaking for Rust users:** `Bm3dConfig` and `Bm3dKernelConfig` have a
+  `tuning` field, so struct literals and patterns that list every field need
+  it. `set_use_hadamard_fast_path` and `use_hadamard_fast_path` are
   deprecated in favor of `Bm3dConfig::use_hadamard_fast_path`, and are
   reachable only as `bm3d_core::pipeline::...`.
 - **Breaking for Rust users:** `bm3d_core` uses `ndarray` 0.17. Crates that

@@ -63,20 +63,18 @@ pub enum Bm3dMode {
 
 /// Performance and diagnostic settings.
 ///
-/// A `None` field reads its `BM3D_*` environment variable, then falls back to
-/// the built-in default. The environment fallback is deprecated.
+/// A `None` field reads its deprecated environment variable, then the default:
+/// `BM3D_AGGREGATION_TILE_SIZE` (128), `BM3D_TRANSFORM_CACHE_CAPACITY` (512),
+/// `BM3D_PROFILE_TIMING` (off), `BM3D_SIGMA_EST_MAX_COLUMNS` (1024).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Bm3dTuning {
-    /// Edge of the aggregation tiles in pixels, at least `patch_size`.
-    /// `None`: `BM3D_AGGREGATION_TILE_SIZE`, else 128.
+    /// Aggregation tile edge in pixels, at least `patch_size`; 0 selects the default.
     pub aggregation_tile_size: Option<usize>,
     /// Transform cache entries per worker; 0 disables the cache.
-    /// `None`: `BM3D_TRANSFORM_CACHE_CAPACITY`, else 512.
     pub transform_cache_capacity: Option<usize>,
-    /// Print per-stage timing to stderr. `None`: `BM3D_PROFILE_TIMING`, else off.
+    /// Print per-stage timing to stderr.
     pub profile_timing: Option<bool>,
     /// Columns sampled by automatic sigma estimation; 0 uses every column.
-    /// `None`: `BM3D_SIGMA_EST_MAX_COLUMNS`, else 1024.
     pub sigma_estimate_max_columns: Option<usize>,
 }
 
@@ -115,23 +113,23 @@ impl Bm3dTuning {
     }
 }
 
-/// `field`, else a parsable `env`, else `default`.
 fn resolve_usize(field: Option<usize>, env: Option<&str>, default: usize) -> usize {
     field
-        .or_else(|| env.and_then(|v| v.trim().parse().ok()))
+        .or_else(|| env.and_then(|v| v.parse().ok()))
         .unwrap_or(default)
 }
 
-/// Aggregation tile edge: a positive `field` or `env`, else the default, at least `patch_size`.
 fn resolve_tile_size(field: Option<usize>, env: Option<&str>, patch_size: usize) -> usize {
-    field
-        .filter(|&v| v > 0)
-        .or_else(|| {
-            env.and_then(|v| v.trim().parse().ok())
-                .filter(|&v: &usize| v > 0)
-        })
-        .unwrap_or(AGGREGATION_TILE_SIZE)
-        .max(patch_size)
+    let size = match field {
+        Some(v) => v,
+        None => env.and_then(|v| v.parse().ok()).unwrap_or(0),
+    };
+    let size = if size > 0 {
+        size
+    } else {
+        AGGREGATION_TILE_SIZE
+    };
+    size.max(patch_size)
 }
 
 /// Shared BM3D kernel parameters used by both 2D and stack processing.
@@ -2341,7 +2339,9 @@ mod tests {
     fn tuning_field_wins_over_env_and_default() {
         assert_eq!(resolve_usize(Some(7), Some("9"), 512), 7);
         assert_eq!(resolve_usize(Some(0), Some("9"), 512), 0);
-        assert_eq!(resolve_usize(None, Some(" 9 "), 512), 9);
+        assert_eq!(resolve_usize(None, Some("9"), 512), 9);
+        assert_eq!(resolve_usize(None, Some(" 9 "), 512), 512);
+        assert_eq!(resolve_usize(None, Some(""), 512), 512);
         assert_eq!(resolve_usize(None, Some("many"), 512), 512);
         assert_eq!(resolve_usize(None, None, 512), 512);
     }
@@ -2349,7 +2349,15 @@ mod tests {
     #[test]
     fn tile_size_skips_zero_and_covers_the_patch() {
         assert_eq!(resolve_tile_size(Some(64), Some("32"), 8), 64);
-        assert_eq!(resolve_tile_size(Some(0), Some("32"), 8), 32);
+        assert_eq!(
+            resolve_tile_size(Some(0), Some("32"), 8),
+            AGGREGATION_TILE_SIZE
+        );
+        assert_eq!(resolve_tile_size(None, Some("32"), 8), 32);
+        assert_eq!(
+            resolve_tile_size(None, Some(" 32 "), 8),
+            AGGREGATION_TILE_SIZE
+        );
         assert_eq!(resolve_tile_size(None, Some("0"), 8), AGGREGATION_TILE_SIZE);
         assert_eq!(resolve_tile_size(Some(4), None, 8), 8);
     }

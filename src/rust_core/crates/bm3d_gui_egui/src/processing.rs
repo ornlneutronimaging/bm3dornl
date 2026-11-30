@@ -1,8 +1,8 @@
 use bm3d_core::orchestration::bm3d_ring_artifact_removal_with_plans;
 use bm3d_core::{
-    Bm3dPlans, MultiscaleConfig, RingRemovalMode, bm3d_ring_artifact_removal, estimate_noise_sigma,
-    fourier_svd::fourier_svd_removal, multiscale_bm3d_streak_removal,
-    multiscale_bm3d_streak_removal_with_plans,
+    Bm3dPlans, MultiscaleConfig, RingRemovalMode, bm3d_ring_artifact_removal,
+    estimate_noise_sigma_with_max_columns, fourier_svd::fourier_svd_removal,
+    multiscale_bm3d_streak_removal, multiscale_bm3d_streak_removal_with_plans,
 };
 use ndarray::{Array2, Array3, Axis};
 use std::sync::Arc;
@@ -272,7 +272,11 @@ fn process_volume_worker(
         && resolve_reuse_volume_sigma()
     {
         let first_slice = input.index_axis(Axis(slice_axis), 0);
-        let estimated = estimate_noise_sigma(first_slice).max(1e-3);
+        let max_columns = config
+            .bm3d_config
+            .tuning
+            .resolved_sigma_estimate_max_columns();
+        let estimated = estimate_noise_sigma_with_max_columns(first_slice, max_columns).max(1e-3);
         config.bm3d_config.sigma_random = estimated;
     }
 

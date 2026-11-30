@@ -666,6 +666,28 @@ mod tests {
 
     // ==================== Config Tests ====================
 
+    /// The sigma-estimate column cap in `config.tuning` reaches automatic sigma estimation.
+    #[test]
+    fn tuning_sigma_cap_changes_auto_sigma_output() {
+        let mut rng = SimpleLcg::new(11);
+        let image = Array2::from_shape_fn((32, 96), |(_, c)| {
+            (c % 5) as f32 * 0.02 + 0.05 * rng.next_gaussian() as f32
+        });
+        let run = |cap| {
+            let config = Bm3dConfig::<f32> {
+                sigma_random: 0.0,
+                tuning: Bm3dTuning {
+                    sigma_estimate_max_columns: Some(cap),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            bm3d_ring_artifact_removal(image.view(), RingRemovalMode::Generic, &config).unwrap()
+        };
+        assert_eq!(run(0), run(96));
+        assert_ne!(run(0), run(7));
+    }
+
     #[test]
     fn test_default_config_matches_spec() {
         let config: Bm3dConfig<f32> = Bm3dConfig::default();

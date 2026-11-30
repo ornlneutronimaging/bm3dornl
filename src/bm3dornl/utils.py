@@ -3,6 +3,8 @@
 import numpy as np
 import logging
 
+from ._env import warn_deprecated_env_settings
+
 try:
     from .bm3d_rust import (
         estimate_noise_sigma_rust,
@@ -59,6 +61,7 @@ def estimate_noise_sigma(sinogram: np.ndarray) -> float:
     """
     if sinogram.ndim != 2:
         raise ValueError(f"Input must be 2D array, got shape {sinogram.shape}")
+    warn_deprecated_env_settings()
 
     input_dtype = sinogram.dtype
 
