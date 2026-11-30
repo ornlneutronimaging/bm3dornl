@@ -137,8 +137,8 @@ def bm3d_ring_artifact_removal(
         default 128), ``transform_cache_capacity`` (entries per worker, 0
         disables, default 512), ``profile_timing`` (print stage timing,
         default off), ``sigma_estimate_max_columns`` (columns sampled by
-        automatic sigma estimation of a single-scale 2D input, 0 uses all,
-        default 1024). Unknown keys raise ``ValueError``. Default: ``None``.
+        single-scale automatic sigma estimation of a 2D input, including
+        multiscale with zero scales; 0 uses all, default 1024). Unknown keys raise ``ValueError``. Default: ``None``.
 
     Returns
     -------

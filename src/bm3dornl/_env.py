@@ -24,16 +24,24 @@ DEPRECATED_ENV_SETTINGS = {
 
 
 def check_tuning(tuning):
-    """Raise when `tuning` is neither None nor a dict with known keys."""
+    """Raise when `tuning` is not None or a dict of known keys with valid values."""
     if tuning is None:
         return
     if not isinstance(tuning, dict):
         raise TypeError(f"tuning must be a dict or None, got {type(tuning).__name__}")
-    unknown = sorted(set(tuning) - set(TUNING_KEYS))
+    unknown = [key for key in tuning if key not in TUNING_KEYS]
     if unknown:
         raise ValueError(
             f"unknown tuning key(s) {unknown}; expected {', '.join(TUNING_KEYS)}"
         )
+    for key, value in tuning.items():
+        if value is None:
+            continue
+        if key == "profile_timing":
+            if not isinstance(value, bool):
+                raise TypeError(f"tuning['{key}'] must be a bool or None")
+        elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"tuning['{key}'] must be a non-negative int or None")
 
 
 def warns_on_deprecated_env_settings(func):

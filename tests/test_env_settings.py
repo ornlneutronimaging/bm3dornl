@@ -97,7 +97,7 @@ def test_tuning_sigma_cap_reaches_auto_sigma():
 
 
 TIMING = {"profile_timing": True}
-SMALL = np.random.default_rng(7).random((32, 48))
+SMALL = np.random.default_rng(7).random((32, 64))
 
 
 @pytest.mark.parametrize(
@@ -115,9 +115,9 @@ SMALL = np.random.default_rng(7).random((32, 48))
         ),
         (
             lambda: bm3d_ring_artifact_removal(
-                SMALL.astype(np.float32), multiscale=True, tuning=TIMING
+                SMALL.astype(np.float32), multiscale=True, num_scales=1, tuning=TIMING
             ),
-            "bm3d_orch_profile",
+            "size=32x32",
         ),
         (
             lambda: bm3d_rust.bm3d_ring_artifact_removal_2d_f64(
@@ -127,9 +127,9 @@ SMALL = np.random.default_rng(7).random((32, 48))
         ),
         (
             lambda: bm3d_rust.multiscale_bm3d_streak_removal_2d_f64(
-                SMALL, tuning=TIMING
+                SMALL, num_scales=1, tuning=TIMING
             ),
-            "bm3d_orch_profile",
+            "size=32x32",
         ),
     ],
     ids=["2d", "stack", "multiscale", "2d f64", "multiscale f64"],
@@ -148,3 +148,21 @@ def test_estimate_noise_sigma_max_columns():
     assert estimate_noise_sigma(image, max_columns=0) != estimate_noise_sigma(
         image, max_columns=40
     )
+
+
+@pytest.mark.parametrize(
+    "tuning, error",
+    [
+        ({"transform_cache_capacity": -1}, ValueError),
+        ({"aggregation_tile_size": 1.5}, ValueError),
+        ({"aggregation_tile_size": True}, ValueError),
+        ({"profile_timing": 1}, TypeError),
+        ({1: 0, "typo": 0}, ValueError),
+    ],
+)
+def test_invalid_tuning_values_raise_for_any_stack_length(tuning, error):
+    for shape in [(0, 32, 64), (1, 32, 64)]:
+        with pytest.raises(error):
+            bm3d_ring_artifact_removal(
+                np.zeros(shape, np.float32), multiscale=True, tuning=tuning
+            )

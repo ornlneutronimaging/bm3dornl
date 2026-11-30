@@ -139,8 +139,9 @@ Advanced Parameters
        (default 128) and ``transform_cache_capacity`` (default 512, 0
        disables) trade memory for speed. ``profile_timing`` prints stage
        timing. ``sigma_estimate_max_columns`` (default 1024, 0 uses all)
-       caps the columns used by automatic sigma estimation of a single-scale
-       2D input; multiscale estimation always uses every column.
+       caps the columns used by single-scale automatic sigma estimation of a
+       2D input, which multiscale also uses when it selects zero scales
+       (widths below 80); the multiscale pyramid estimates on every column.
 
 Multiscale Mode (Experimental)
 ------------------------------
