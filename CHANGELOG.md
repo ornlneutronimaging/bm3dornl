@@ -8,6 +8,10 @@
   `Bm3dKernelConfig`, sets the aggregation tile size, transform cache size,
   timing output and the column cap of automatic sigma estimation per call.
   `estimate_noise_sigma_with_max_columns` takes the cap explicitly.
+- Python: `bm3d_ring_artifact_removal(..., tuning={...})` sets the same four
+  performance settings, and `utils.estimate_noise_sigma(..., max_columns=)`
+  sets the column cap. The low-level `bm3d_rust` bindings take the same
+  arguments.
 - GUI: TIFF stacks and TIFF sequences with 16-bit float pixels load, in the
   usual BlackIsZero layout (#185).
 - GUI keyboard shortcuts: Cmd+O opens a file, Cmd+S saves, Cmd+Enter
@@ -21,12 +25,16 @@
 
 ### Changed
 
+- GUI: the "Fast Mode (Hadamard 8x8)" checkbox is available only with patch
+  size 8; its tooltip says so when it is unavailable.
 - **Deprecated:** the environment settings `BM3D_AGGREGATION_TILE_SIZE`,
   `BM3D_TRANSFORM_CACHE_CAPACITY`, `BM3D_PROFILE_TIMING`, `BM3D_USE_HADAMARD`
   and `BM3D_SIGMA_EST_MAX_COLUMNS` still work when the matching field is
   unset, and stop working in the release after 0.13.0.
   `bm3d_ring_artifact_removal` and `utils.estimate_noise_sigma` warn with
-  `DeprecationWarning` when any of them is set.
+  `DeprecationWarning` when any of them is set. `BM3D_USE_HADAMARD` keeps
+  `Bm3dConfig::use_hadamard_fast_path` as its replacement and stays out of
+  `tuning`, because the Hadamard path changes results.
 - **Breaking for Rust users:** `Bm3dConfig` and `Bm3dKernelConfig` have a
   `tuning` field, so struct literals and patterns that list every field need
   it. `set_use_hadamard_fast_path` and `use_hadamard_fast_path` are

@@ -18,7 +18,7 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
-def estimate_noise_sigma(sinogram: np.ndarray) -> float:
+def estimate_noise_sigma(sinogram: np.ndarray, max_columns: int | None = None) -> float:
     """
     Estimate the amplitude of vertical streak noise in a sinogram.
 
@@ -42,6 +42,9 @@ def estimate_noise_sigma(sinogram: np.ndarray) -> float:
     sinogram : np.ndarray
         Two-dimensional sinogram. Float32 and float64 use matching backends.
         Other dtypes are converted to float32.
+    max_columns : int | None, optional
+        Evenly spaced columns sampled when the width exceeds it; 0 uses every
+        column. Default: ``None`` (1024).
 
     Returns
     -------
@@ -68,12 +71,12 @@ def estimate_noise_sigma(sinogram: np.ndarray) -> float:
     if input_dtype == np.float32:
         if estimate_noise_sigma_rust is None:
             raise ImportError("bm3d_rust backend not available")
-        return float(estimate_noise_sigma_rust(sinogram))
+        return float(estimate_noise_sigma_rust(sinogram, max_columns))
 
     elif input_dtype == np.float64:
         if estimate_noise_sigma_rust_f64 is None:
             raise ImportError("bm3d_rust backend not available")
-        return float(estimate_noise_sigma_rust_f64(sinogram))
+        return float(estimate_noise_sigma_rust_f64(sinogram, max_columns))
 
     else:
         # Auto-convert other types to float32
@@ -81,7 +84,7 @@ def estimate_noise_sigma(sinogram: np.ndarray) -> float:
         sino_f32 = sinogram.astype(np.float32)
         if estimate_noise_sigma_rust is None:
             raise ImportError("bm3d_rust backend not available")
-        return float(estimate_noise_sigma_rust(sino_f32))
+        return float(estimate_noise_sigma_rust(sino_f32, max_columns))
 
 
 def compute_cdf(img: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

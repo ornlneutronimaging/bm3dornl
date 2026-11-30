@@ -10,10 +10,11 @@
 use ndarray::{Array2, Array3, ArrayView, ArrayView2, ArrayView3, CowArray, Dimension};
 use numpy::{PyArray1, PyArray2, PyArray3, PyReadonlyArray2, PyReadonlyArray3, ToPyArray};
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 use bm3d_core::pipeline::check_image_size;
 use bm3d_core::{Bm3dConfig, RingRemovalMode, bm3d_ring_artifact_removal};
-use bm3d_core::{Bm3dFloat, Bm3dKernelConfig, Bm3dPlans};
+use bm3d_core::{Bm3dFloat, Bm3dKernelConfig, Bm3dPlans, Bm3dTuning};
 use bm3d_core::{Bm3dMode, run_bm3d_step, run_bm3d_step_stack};
 use bm3d_core::{MultiscaleConfig, multiscale_bm3d_streak_removal};
 
@@ -77,6 +78,30 @@ fn kernel_search_step(step_size: usize, search_step: Option<usize>) -> Result<us
     }
 }
 
+/// `Bm3dTuning` from a Python dict; absent keys and `None` values keep the default.
+fn parse_tuning(tuning: Option<&Bound<'_, PyDict>>) -> PyResult<Bm3dTuning> {
+    let mut out = Bm3dTuning::default();
+    let Some(tuning) = tuning else {
+        return Ok(out);
+    };
+    for (key, value) in tuning.iter() {
+        let key: String = key.extract()?;
+        match key.as_str() {
+            "aggregation_tile_size" => out.aggregation_tile_size = value.extract()?,
+            "transform_cache_capacity" => out.transform_cache_capacity = value.extract()?,
+            "profile_timing" => out.profile_timing = value.extract()?,
+            "sigma_estimate_max_columns" => out.sigma_estimate_max_columns = value.extract()?,
+            _ => {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "unknown tuning key '{key}'; expected aggregation_tile_size, \
+                     transform_cache_capacity, profile_timing or sigma_estimate_max_columns"
+                )));
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn run_bm3d_step_compat<F: Bm3dFloat>(
     input_noisy: ArrayView2<F>,
     input_pilot: ArrayView2<F>,
@@ -90,6 +115,7 @@ fn run_bm3d_step_compat<F: Bm3dFloat>(
     search_window: usize,
     max_matches: usize,
     search_step: Option<usize>,
+    tuning: Bm3dTuning,
     plans: &Bm3dPlans<F>,
 ) -> Result<Array2<F>, String> {
     let config = Bm3dKernelConfig {
@@ -101,7 +127,7 @@ fn run_bm3d_step_compat<F: Bm3dFloat>(
         max_matches,
         search_step: kernel_search_step(step_size, search_step)?,
         use_hadamard_fast_path: None,
-        tuning: Default::default(),
+        tuning,
     };
     run_bm3d_step(
         input_noisy,
@@ -127,6 +153,7 @@ fn run_bm3d_step_stack_compat<F: Bm3dFloat>(
     search_window: usize,
     max_matches: usize,
     search_step: Option<usize>,
+    tuning: Bm3dTuning,
     plans: &Bm3dPlans<F>,
     progress_fn: Option<&dyn Fn(usize, usize) -> Result<(), String>>,
 ) -> Result<Array3<F>, String> {
@@ -139,7 +166,7 @@ fn run_bm3d_step_stack_compat<F: Bm3dFloat>(
         max_matches,
         search_step: kernel_search_step(step_size, search_step)?,
         use_hadamard_fast_path: None,
-        tuning: Default::default(),
+        tuning,
     };
     run_bm3d_step_stack(
         input_noisy,
@@ -156,8 +183,9 @@ fn run_bm3d_step_stack_compat<F: Bm3dFloat>(
 /// Hard thresholding step of BM3D for a single 2D image.
 ///
 /// `search_step` is the candidate-search stride; `None` uses `step_size`.
+/// `tuning` takes the keys of `bm3d_ring_artifact_removal_2d`'s `tuning`.
 #[pyfunction]
-#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, threshold, patch_size, step_size, search_window, max_matches, search_step=None))]
+#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, threshold, patch_size, step_size, search_window, max_matches, search_step=None, tuning=None))]
 pub fn bm3d_hard_thresholding<'py>(
     py: Python<'py>,
     input_noisy: PyReadonlyArray2<'py, f32>,
@@ -171,7 +199,9 @@ pub fn bm3d_hard_thresholding<'py>(
     search_window: usize,
     max_matches: usize,
     search_step: Option<usize>,
+    tuning: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyArray2<f32>>> {
+    let tuning = parse_tuning(tuning)?;
     let plans = bm3d_core::pipeline::Bm3dPlans::new(patch_size, max_matches);
     let output = run_bm3d_step_compat(
         standard_layout(input_noisy.as_array()).view(),
@@ -186,6 +216,7 @@ pub fn bm3d_hard_thresholding<'py>(
         search_window,
         max_matches,
         search_step,
+        tuning,
         &plans,
     )
     .map_err(pyo3::exceptions::PyValueError::new_err)?;
@@ -195,8 +226,9 @@ pub fn bm3d_hard_thresholding<'py>(
 /// Wiener filtering step of BM3D for a single 2D image.
 ///
 /// `search_step` is the candidate-search stride; `None` uses `step_size`.
+/// `tuning` takes the keys of `bm3d_ring_artifact_removal_2d`'s `tuning`.
 #[pyfunction]
-#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, patch_size, step_size, search_window, max_matches, search_step=None))]
+#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, patch_size, step_size, search_window, max_matches, search_step=None, tuning=None))]
 pub fn bm3d_wiener_filtering<'py>(
     py: Python<'py>,
     input_noisy: PyReadonlyArray2<'py, f32>,
@@ -209,7 +241,9 @@ pub fn bm3d_wiener_filtering<'py>(
     search_window: usize,
     max_matches: usize,
     search_step: Option<usize>,
+    tuning: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyArray2<f32>>> {
+    let tuning = parse_tuning(tuning)?;
     let plans = bm3d_core::pipeline::Bm3dPlans::new(patch_size, max_matches);
     let output = run_bm3d_step_compat(
         standard_layout(input_noisy.as_array()).view(),
@@ -224,6 +258,7 @@ pub fn bm3d_wiener_filtering<'py>(
         search_window,
         max_matches,
         search_step,
+        tuning,
         &plans,
     )
     .map_err(pyo3::exceptions::PyValueError::new_err)?;
@@ -233,8 +268,9 @@ pub fn bm3d_wiener_filtering<'py>(
 /// Hard thresholding step of BM3D for a 3D stack of images.
 ///
 /// `search_step` is the candidate-search stride; `None` uses `step_size`.
+/// `tuning` takes the keys of `bm3d_ring_artifact_removal_2d`'s `tuning`.
 #[pyfunction]
-#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, threshold, patch_size, step_size, search_window, max_matches, progress_callback=None, search_step=None))]
+#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, threshold, patch_size, step_size, search_window, max_matches, progress_callback=None, search_step=None, tuning=None))]
 pub fn bm3d_hard_thresholding_stack<'py>(
     py: Python<'py>,
     input_noisy: PyReadonlyArray3<'py, f32>,
@@ -249,7 +285,9 @@ pub fn bm3d_hard_thresholding_stack<'py>(
     max_matches: usize,
     progress_callback: Option<Py<PyAny>>,
     search_step: Option<usize>,
+    tuning: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyArray3<f32>>> {
+    let tuning = parse_tuning(tuning)?;
     let noisy = standard_layout(input_noisy.as_array()).into_owned();
     let pilot = standard_layout(input_pilot.as_array()).into_owned();
     let psd = standard_layout(sigma_psd.as_array()).into_owned();
@@ -270,6 +308,7 @@ pub fn bm3d_hard_thresholding_stack<'py>(
             search_window,
             max_matches,
             search_step,
+            tuning,
             &plans,
             progress_fn.as_deref(),
         )
@@ -281,8 +320,9 @@ pub fn bm3d_hard_thresholding_stack<'py>(
 /// Wiener filtering step of BM3D for a 3D stack of images.
 ///
 /// `search_step` is the candidate-search stride; `None` uses `step_size`.
+/// `tuning` takes the keys of `bm3d_ring_artifact_removal_2d`'s `tuning`.
 #[pyfunction]
-#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, patch_size, step_size, search_window, max_matches, progress_callback=None, search_step=None))]
+#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, patch_size, step_size, search_window, max_matches, progress_callback=None, search_step=None, tuning=None))]
 pub fn bm3d_wiener_filtering_stack<'py>(
     py: Python<'py>,
     input_noisy: PyReadonlyArray3<'py, f32>,
@@ -296,7 +336,9 @@ pub fn bm3d_wiener_filtering_stack<'py>(
     max_matches: usize,
     progress_callback: Option<Py<PyAny>>,
     search_step: Option<usize>,
+    tuning: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyArray3<f32>>> {
+    let tuning = parse_tuning(tuning)?;
     let noisy = standard_layout(input_noisy.as_array()).into_owned();
     let pilot = standard_layout(input_pilot.as_array()).into_owned();
     let psd = standard_layout(sigma_psd.as_array()).into_owned();
@@ -317,6 +359,7 @@ pub fn bm3d_wiener_filtering_stack<'py>(
             search_window,
             max_matches,
             search_step,
+            tuning,
             &plans,
             progress_fn.as_deref(),
         )
@@ -370,8 +413,9 @@ pub fn estimate_streak_profile_py<'py>(
 /// Hard thresholding step of BM3D for a single 2D image (f64 precision).
 ///
 /// `search_step` is the candidate-search stride; `None` uses `step_size`.
+/// `tuning` takes the keys of `bm3d_ring_artifact_removal_2d`'s `tuning`.
 #[pyfunction]
-#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, threshold, patch_size, step_size, search_window, max_matches, search_step=None))]
+#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, threshold, patch_size, step_size, search_window, max_matches, search_step=None, tuning=None))]
 pub fn bm3d_hard_thresholding_f64<'py>(
     py: Python<'py>,
     input_noisy: PyReadonlyArray2<'py, f64>,
@@ -385,7 +429,9 @@ pub fn bm3d_hard_thresholding_f64<'py>(
     search_window: usize,
     max_matches: usize,
     search_step: Option<usize>,
+    tuning: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let tuning = parse_tuning(tuning)?;
     let plans = bm3d_core::pipeline::Bm3dPlans::new(patch_size, max_matches);
     let output = run_bm3d_step_compat(
         standard_layout(input_noisy.as_array()).view(),
@@ -400,6 +446,7 @@ pub fn bm3d_hard_thresholding_f64<'py>(
         search_window,
         max_matches,
         search_step,
+        tuning,
         &plans,
     )
     .map_err(pyo3::exceptions::PyValueError::new_err)?;
@@ -409,8 +456,9 @@ pub fn bm3d_hard_thresholding_f64<'py>(
 /// Wiener filtering step of BM3D for a single 2D image (f64 precision).
 ///
 /// `search_step` is the candidate-search stride; `None` uses `step_size`.
+/// `tuning` takes the keys of `bm3d_ring_artifact_removal_2d`'s `tuning`.
 #[pyfunction]
-#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, patch_size, step_size, search_window, max_matches, search_step=None))]
+#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, patch_size, step_size, search_window, max_matches, search_step=None, tuning=None))]
 pub fn bm3d_wiener_filtering_f64<'py>(
     py: Python<'py>,
     input_noisy: PyReadonlyArray2<'py, f64>,
@@ -423,7 +471,9 @@ pub fn bm3d_wiener_filtering_f64<'py>(
     search_window: usize,
     max_matches: usize,
     search_step: Option<usize>,
+    tuning: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let tuning = parse_tuning(tuning)?;
     let plans = bm3d_core::pipeline::Bm3dPlans::new(patch_size, max_matches);
     let output = run_bm3d_step_compat(
         standard_layout(input_noisy.as_array()).view(),
@@ -438,6 +488,7 @@ pub fn bm3d_wiener_filtering_f64<'py>(
         search_window,
         max_matches,
         search_step,
+        tuning,
         &plans,
     )
     .map_err(pyo3::exceptions::PyValueError::new_err)?;
@@ -447,8 +498,9 @@ pub fn bm3d_wiener_filtering_f64<'py>(
 /// Hard thresholding step of BM3D for a 3D stack of images (f64 precision).
 ///
 /// `search_step` is the candidate-search stride; `None` uses `step_size`.
+/// `tuning` takes the keys of `bm3d_ring_artifact_removal_2d`'s `tuning`.
 #[pyfunction]
-#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, threshold, patch_size, step_size, search_window, max_matches, progress_callback=None, search_step=None))]
+#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, threshold, patch_size, step_size, search_window, max_matches, progress_callback=None, search_step=None, tuning=None))]
 pub fn bm3d_hard_thresholding_stack_f64<'py>(
     py: Python<'py>,
     input_noisy: PyReadonlyArray3<'py, f64>,
@@ -463,7 +515,9 @@ pub fn bm3d_hard_thresholding_stack_f64<'py>(
     max_matches: usize,
     progress_callback: Option<Py<PyAny>>,
     search_step: Option<usize>,
+    tuning: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+    let tuning = parse_tuning(tuning)?;
     let noisy = standard_layout(input_noisy.as_array()).into_owned();
     let pilot = standard_layout(input_pilot.as_array()).into_owned();
     let psd = standard_layout(sigma_psd.as_array()).into_owned();
@@ -484,6 +538,7 @@ pub fn bm3d_hard_thresholding_stack_f64<'py>(
             search_window,
             max_matches,
             search_step,
+            tuning,
             &plans,
             progress_fn.as_deref(),
         )
@@ -495,8 +550,9 @@ pub fn bm3d_hard_thresholding_stack_f64<'py>(
 /// Wiener filtering step of BM3D for a 3D stack of images (f64 precision).
 ///
 /// `search_step` is the candidate-search stride; `None` uses `step_size`.
+/// `tuning` takes the keys of `bm3d_ring_artifact_removal_2d`'s `tuning`.
 #[pyfunction]
-#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, patch_size, step_size, search_window, max_matches, progress_callback=None, search_step=None))]
+#[pyo3(signature = (input_noisy, input_pilot, sigma_psd, sigma_map, sigma_random, patch_size, step_size, search_window, max_matches, progress_callback=None, search_step=None, tuning=None))]
 pub fn bm3d_wiener_filtering_stack_f64<'py>(
     py: Python<'py>,
     input_noisy: PyReadonlyArray3<'py, f64>,
@@ -510,7 +566,9 @@ pub fn bm3d_wiener_filtering_stack_f64<'py>(
     max_matches: usize,
     progress_callback: Option<Py<PyAny>>,
     search_step: Option<usize>,
+    tuning: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+    let tuning = parse_tuning(tuning)?;
     let noisy = standard_layout(input_noisy.as_array()).into_owned();
     let pilot = standard_layout(input_pilot.as_array()).into_owned();
     let psd = standard_layout(sigma_psd.as_array()).into_owned();
@@ -531,6 +589,7 @@ pub fn bm3d_wiener_filtering_stack_f64<'py>(
             search_window,
             max_matches,
             search_step,
+            tuning,
             &plans,
             progress_fn.as_deref(),
         )
@@ -625,6 +684,9 @@ pub fn estimate_streak_profile_py_f64<'py>(
 /// search_step : int, optional
 ///     Stride between candidate positions in the block-matching search.
 ///     Default: None (1 in generic mode, step_size in the other modes)
+/// tuning : dict, optional
+///     Performance settings: aggregation_tile_size, transform_cache_capacity,
+///     profile_timing, sigma_estimate_max_columns. Default: None (defaults)
 ///
 /// Returns
 /// -------
@@ -647,7 +709,8 @@ pub fn estimate_streak_profile_py_f64<'py>(
     psd_width = None,
     fft_alpha = None,
     notch_width = None,
-    search_step = None
+    search_step = None,
+    tuning = None
 ))]
 pub fn bm3d_ring_artifact_removal_2d<'py>(
     py: Python<'py>,
@@ -667,7 +730,9 @@ pub fn bm3d_ring_artifact_removal_2d<'py>(
     fft_alpha: Option<f32>,
     notch_width: Option<f32>,
     search_step: Option<usize>,
+    tuning: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyArray2<f32>>> {
+    let tuning = parse_tuning(tuning)?;
     // Parse mode
     let ring_mode = match mode.to_lowercase().as_str() {
         "generic" => RingRemovalMode::Generic,
@@ -726,6 +791,7 @@ pub fn bm3d_ring_artifact_removal_2d<'py>(
     }
     // None keeps the per-mode default of Bm3dConfig.
     config.search_step = search_step;
+    config.tuning = tuning;
 
     // Call Rust implementation
     let output = bm3d_ring_artifact_removal(
@@ -758,7 +824,8 @@ pub fn bm3d_ring_artifact_removal_2d<'py>(
     psd_width = None,
     fft_alpha = None,
     notch_width = None,
-    search_step = None
+    search_step = None,
+    tuning = None
 ))]
 pub fn bm3d_ring_artifact_removal_2d_f64<'py>(
     py: Python<'py>,
@@ -778,7 +845,9 @@ pub fn bm3d_ring_artifact_removal_2d_f64<'py>(
     fft_alpha: Option<f64>,
     notch_width: Option<f64>,
     search_step: Option<usize>,
+    tuning: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let tuning = parse_tuning(tuning)?;
     // Parse mode
     let ring_mode = match mode.to_lowercase().as_str() {
         "generic" => RingRemovalMode::Generic,
@@ -837,6 +906,7 @@ pub fn bm3d_ring_artifact_removal_2d_f64<'py>(
     }
     // None keeps the per-mode default of Bm3dConfig.
     config.search_step = search_step;
+    config.tuning = tuning;
 
     // Call Rust implementation
     let output = bm3d_ring_artifact_removal(
@@ -905,16 +975,27 @@ pub fn fourier_svd_removal_py_f64<'py>(
 /// ----------
 /// sinogram : numpy.ndarray
 ///     Input 2D sinogram (H × W), dtype float32.
+/// max_columns : int, optional
+///     Evenly spaced columns sampled when W exceeds it; 0 uses every column.
+///     Default: None (1024)
 ///
 /// Returns
 /// -------
 /// float
 ///     Estimated standard deviation of the vertical streak noise.
 #[pyfunction]
-#[pyo3(name = "estimate_noise_sigma_rust")]
-pub fn estimate_noise_sigma_py(sinogram: PyReadonlyArray2<'_, f32>) -> PyResult<f32> {
-    Ok(bm3d_core::estimate_noise_sigma(
+#[pyo3(name = "estimate_noise_sigma_rust", signature = (sinogram, max_columns=None))]
+pub fn estimate_noise_sigma_py(
+    sinogram: PyReadonlyArray2<'_, f32>,
+    max_columns: Option<usize>,
+) -> PyResult<f32> {
+    let tuning = Bm3dTuning {
+        sigma_estimate_max_columns: max_columns,
+        ..Default::default()
+    };
+    Ok(bm3d_core::estimate_noise_sigma_with_max_columns(
         standard_layout(sinogram.as_array()).view(),
+        tuning.resolved_sigma_estimate_max_columns(),
     ))
 }
 
@@ -922,10 +1003,18 @@ pub fn estimate_noise_sigma_py(sinogram: PyReadonlyArray2<'_, f32>) -> PyResult<
 ///
 /// See `estimate_noise_sigma_rust` for full documentation.
 #[pyfunction]
-#[pyo3(name = "estimate_noise_sigma_rust_f64")]
-pub fn estimate_noise_sigma_py_f64(sinogram: PyReadonlyArray2<'_, f64>) -> PyResult<f64> {
-    Ok(bm3d_core::estimate_noise_sigma(
+#[pyo3(name = "estimate_noise_sigma_rust_f64", signature = (sinogram, max_columns=None))]
+pub fn estimate_noise_sigma_py_f64(
+    sinogram: PyReadonlyArray2<'_, f64>,
+    max_columns: Option<usize>,
+) -> PyResult<f64> {
+    let tuning = Bm3dTuning {
+        sigma_estimate_max_columns: max_columns,
+        ..Default::default()
+    };
+    Ok(bm3d_core::estimate_noise_sigma_with_max_columns(
         standard_layout(sinogram.as_array()).view(),
+        tuning.resolved_sigma_estimate_max_columns(),
     ))
 }
 
@@ -961,6 +1050,9 @@ pub fn estimate_noise_sigma_py_f64(sinogram: PyReadonlyArray2<'_, f64>) -> PyRes
 /// search_step : int, optional
 ///     Stride between candidate positions in the block-matching search.
 ///     Default: None (step_size at every scale)
+/// tuning : dict, optional
+///     Performance settings: aggregation_tile_size, transform_cache_capacity,
+///     profile_timing, sigma_estimate_max_columns. Default: None (defaults)
 ///
 /// Returns
 /// -------
@@ -984,7 +1076,8 @@ pub fn estimate_noise_sigma_py_f64(sinogram: PyReadonlyArray2<'_, f64>) -> PyRes
     streak_sigma_scale = None,
     psd_width = None,
     log_domain_input = None,
-    search_step = None
+    search_step = None,
+    tuning = None
 ))]
 pub fn multiscale_bm3d_streak_removal_2d<'py>(
     py: Python<'py>,
@@ -1005,7 +1098,9 @@ pub fn multiscale_bm3d_streak_removal_2d<'py>(
     psd_width: Option<f32>,
     log_domain_input: Option<bool>,
     search_step: Option<usize>,
+    tuning: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyArray2<f32>>> {
+    let tuning = parse_tuning(tuning)?;
     // Build config with defaults, using struct init syntax
     let default = MultiscaleConfig::<f32>::default();
     let mut config = MultiscaleConfig {
@@ -1055,6 +1150,7 @@ pub fn multiscale_bm3d_streak_removal_2d<'py>(
     }
     // None keeps the per-mode default of Bm3dConfig.
     config.bm3d_config.search_step = search_step;
+    config.bm3d_config.tuning = tuning;
 
     // Call Rust implementation
     let output =
@@ -1085,7 +1181,8 @@ pub fn multiscale_bm3d_streak_removal_2d<'py>(
     streak_sigma_scale = None,
     psd_width = None,
     log_domain_input = None,
-    search_step = None
+    search_step = None,
+    tuning = None
 ))]
 pub fn multiscale_bm3d_streak_removal_2d_f64<'py>(
     py: Python<'py>,
@@ -1106,7 +1203,9 @@ pub fn multiscale_bm3d_streak_removal_2d_f64<'py>(
     psd_width: Option<f64>,
     log_domain_input: Option<bool>,
     search_step: Option<usize>,
+    tuning: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let tuning = parse_tuning(tuning)?;
     // Build config with defaults, using struct init syntax
     let default = MultiscaleConfig::<f64>::default();
     let mut config = MultiscaleConfig {
@@ -1154,6 +1253,7 @@ pub fn multiscale_bm3d_streak_removal_2d_f64<'py>(
     }
     // None keeps the per-mode default of Bm3dConfig.
     config.bm3d_config.search_step = search_step;
+    config.bm3d_config.tuning = tuning;
 
     // Call Rust implementation
     let output =

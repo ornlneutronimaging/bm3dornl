@@ -133,6 +133,13 @@ Advanced Parameters
    * - ``sigma_map``
      - ``None``
      - Optional map of local noise estimates for three-dimensional processing.
+   * - ``tuning``
+     - ``None``
+     - Performance settings as a dictionary. ``aggregation_tile_size``
+       (default 128) and ``transform_cache_capacity`` (default 512, 0
+       disables) trade memory for speed. ``profile_timing`` prints stage
+       timing. ``sigma_estimate_max_columns`` (default 1024, 0 uses all)
+       caps the columns used by automatic sigma estimation.
 
 Multiscale Mode (Experimental)
 ------------------------------

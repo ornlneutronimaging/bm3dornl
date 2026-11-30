@@ -58,6 +58,7 @@ def bm3d_ring_artifact_removal(
     log_domain_input: bool = False,
     progress=False,
     search_step: int | None = None,
+    tuning: dict | None = None,
 ) -> np.ndarray:
     """Remove ring artifacts (streaks) from a sinogram or a stack of sinograms.
 
@@ -130,6 +131,13 @@ def bm3d_ring_artifact_removal(
         ``None`` uses 1 (every position) in ``"generic"`` mode and
         ``step_size`` in the other modes, including multiscale.
         Default: ``None``.
+    tuning : dict | None, optional
+        Performance settings. Keys: ``aggregation_tile_size`` (pixels,
+        default 128), ``transform_cache_capacity`` (entries per worker, 0
+        disables, default 512), ``profile_timing`` (print stage timing,
+        default off), ``sigma_estimate_max_columns`` (columns sampled by
+        automatic sigma estimation, 0 uses all, default 1024). Unknown keys
+        raise ``ValueError``. Default: ``None``.
 
     Returns
     -------
@@ -182,6 +190,7 @@ def bm3d_ring_artifact_removal(
                 sigma_random=float(sigma_random),
                 log_domain_input=log_domain_input,
                 search_step=search_step,
+                tuning=tuning,
             )
         else:
             # Single-scale BM3D
@@ -200,6 +209,7 @@ def bm3d_ring_artifact_removal(
                 streak_sigma_scale=streak_sigma_scale,
                 psd_width=psd_width,
                 search_step=search_step,
+                tuning=tuning,
             )
 
     # =========================================================================
@@ -254,6 +264,7 @@ def bm3d_ring_artifact_removal(
                     sigma_random=float(sigma_random),
                     log_domain_input=log_domain_input,
                     search_step=search_step,
+                    tuning=tuning,
                 )
                 if _progress_bar is not None:
                     _progress_bar.update(1)
@@ -359,6 +370,7 @@ def bm3d_ring_artifact_removal(
                 search_window,
                 max_matches,
                 search_step=search_step,
+                tuning=tuning,
             )
 
             # Build per-batch Rust progress callback for the Wiener pass
@@ -387,6 +399,7 @@ def bm3d_ring_artifact_removal(
                 max_matches,
                 progress_callback=_rust_cb,
                 search_step=search_step,
+                tuning=tuning,
             )
 
             # 5. Denormalize and Store

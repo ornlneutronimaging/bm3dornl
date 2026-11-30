@@ -254,6 +254,7 @@ Parameter Reference
 | `max_matches` | `16` | Maximum similar patches per 3D group |
 | `search_step` | `None` | Stride between candidate positions in the block-matching search. `None` uses 1 (every position) in generic mode and `step_size` in streak and multiscale modes. |
 | `batch_size` | `32` | Batch size for stack processing |
+| `tuning` | `None` | Performance settings: `aggregation_tile_size`, `transform_cache_capacity`, `profile_timing`, `sigma_estimate_max_columns` |
 | `streak_sigma_smooth` | `3.0` | Smoothing for streak mode (streak mode only) |
 | `multiscale` | `False` | Enable multi-scale processing for wide streaks |
 | `num_scales` | `None` | Number of scales (`None` selects it automatically) |

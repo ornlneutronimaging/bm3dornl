@@ -123,14 +123,15 @@ BINDING_PARAMETERS_BEFORE_SEARCH_STEP = {
 }
 
 
-def test_bindings_append_search_step_last_with_default_none():
+def test_bindings_append_search_step_then_tuning_with_default_none():
     for base, before in BINDING_PARAMETERS_BEFORE_SEARCH_STEP.items():
         for name in (base, base + "_f64"):
             parameters = inspect.signature(
                 getattr(bm3d_module.bm3d_rust, name)
             ).parameters
-            assert list(parameters) == before + ["search_step"], name
+            assert list(parameters) == before + ["search_step", "tuning"], name
             assert parameters["search_step"].default is None, name
+            assert parameters["tuning"].default is None, name
 
 
 def test_single_scale_threshold_default_delegates_to_rust_binding(monkeypatch):
@@ -189,6 +190,7 @@ def test_stack_single_scale_threshold_default_resolves_to_single_scale_default(
         max_matches,
         progress_callback=None,
         search_step=None,
+        tuning=None,
     ):
         calls["threshold"] = threshold
         return input_noisy.copy()
@@ -205,6 +207,7 @@ def test_stack_single_scale_threshold_default_resolves_to_single_scale_default(
         max_matches,
         progress_callback=None,
         search_step=None,
+        tuning=None,
     ):
         return input_noisy.copy()
 

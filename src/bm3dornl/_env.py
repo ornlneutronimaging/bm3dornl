@@ -18,7 +18,8 @@ def warn_deprecated_env_settings():
     if names:
         warnings.warn(
             f"Environment settings {', '.join(names)} are deprecated and stop "
-            "working in the release after 0.13.0.",
+            "working in the release after 0.13.0. Pass the `tuning` argument "
+            "(`max_columns` for estimate_noise_sigma) instead.",
             DeprecationWarning,
             stacklevel=3,
         )
