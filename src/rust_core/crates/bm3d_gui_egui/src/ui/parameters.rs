@@ -38,6 +38,9 @@ pub struct Bm3dParameters {
     show_advanced: bool,
 }
 
+/// The only patch size with a Hadamard fast path.
+const HADAMARD_PATCH_SIZE: usize = 8;
+
 impl Default for Bm3dParameters {
     fn default() -> Self {
         let bm3d_default = Bm3dConfig::<f32>::default();
@@ -79,7 +82,9 @@ impl Bm3dParameters {
             max_matches: self.max_matches,
             fft_alpha: self.fft_alpha,
             notch_width: self.notch_width,
-            use_hadamard_fast_path: Some(self.use_hadamard_fast_mode),
+            use_hadamard_fast_path: Some(
+                self.use_hadamard_fast_mode && self.patch_size == HADAMARD_PATCH_SIZE,
+            ),
             ..default
         }
     }
@@ -472,14 +477,26 @@ impl Bm3dParameters {
                     }
                 });
 
+                let hadamard_available = self.patch_size == HADAMARD_PATCH_SIZE;
+                if !hadamard_available && self.use_hadamard_fast_mode {
+                    self.use_hadamard_fast_mode = false;
+                    changed = true;
+                }
                 ui.horizontal(|ui| {
                     let response = ui
-                        .checkbox(&mut self.use_hadamard_fast_mode, "Fast Mode (Hadamard 8x8)")
+                        .add_enabled(
+                            hadamard_available,
+                            egui::Checkbox::new(
+                                &mut self.use_hadamard_fast_mode,
+                                "Fast Mode (Hadamard 8x8)",
+                            ),
+                        )
                         .on_hover_text(
                             "Speed-first transform for 8x8 patches.\n\
                          May introduce blocky/patchy artifacts near strong edges.\n\
                          Keep OFF for highest quality.",
-                        );
+                        )
+                        .on_disabled_hover_text("Available only with patch size 8.");
                     if response.changed() {
                         changed = true;
                     }
@@ -536,6 +553,18 @@ mod tests {
             assert_eq!(params.to_config().search_step, None);
             assert_eq!(params.to_multiscale_config().bm3d_config.search_step, None);
         }
+    }
+
+    #[test]
+    fn hadamard_reaches_config_only_with_patch_size_8() {
+        let mut params = Bm3dParameters {
+            use_hadamard_fast_mode: true,
+            ..Default::default()
+        };
+        params.patch_size = 8;
+        assert_eq!(params.to_config().use_hadamard_fast_path, Some(true));
+        params.patch_size = 7;
+        assert_eq!(params.to_config().use_hadamard_fast_path, Some(false));
     }
 
     #[test]
