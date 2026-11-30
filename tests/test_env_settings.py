@@ -174,6 +174,7 @@ def test_invalid_tuning_values_raise_for_any_stack_length(tuning, error):
     "tuning, error",
     [
         ({"sigma_estimate_max_columns": True}, ValueError),
+        ({"sigma_estimate_max_columns": np.bool_(True)}, ValueError),
         ({"aggregation_tile_size": sys.maxsize + 1}, ValueError),
         ({1: 0}, ValueError),
         ({"typo": 0}, ValueError),

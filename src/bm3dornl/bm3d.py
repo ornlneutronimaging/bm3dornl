@@ -80,7 +80,8 @@ def bm3d_ring_artifact_removal(
         Default: ``"streak"``.
     sigma_random : float, optional
         Random-noise standard deviation. Values at or below 1e-6 trigger
-        automatic estimation. Default: 0.1.
+        automatic estimation for 2D and multiscale input; a single-scale 3D
+        stack uses the value as given. Default: 0.1.
     patch_size : int, optional
         Patch size for block matching. Default: 8.
     step_size : int, optional

@@ -113,11 +113,20 @@ impl Bm3dTuning {
     }
 }
 
-/// `requested` cache entries, at most the number of patch positions, which a cache cannot exceed.
-fn bounded_cache_capacity(requested: usize, rows: usize, cols: usize, patch_size: usize) -> usize {
+/// `requested` cache entries, at most the distinct transforms a kernel run can request:
+/// one per patch position, and `max_matches` per reference patch.
+fn bounded_cache_capacity(
+    requested: usize,
+    rows: usize,
+    cols: usize,
+    patch_size: usize,
+    total_refs: usize,
+    max_matches: usize,
+) -> usize {
     let positions =
         (rows.saturating_sub(patch_size) + 1).saturating_mul(cols.saturating_sub(patch_size) + 1);
-    requested.min(positions)
+    let requests = total_refs.saturating_mul(max_matches.max(1));
+    requested.min(positions).min(requests)
 }
 
 fn resolve_usize(field: Option<usize>, env: Option<&str>, default: usize) -> usize {
@@ -1579,6 +1588,8 @@ fn run_bm3d_kernel_with_scratch<F: Bm3dFloat>(
         rows,
         cols,
         patch_size,
+        total_refs,
+        max_matches,
     );
     let kernel_started = profile_timing.then(Instant::now);
 
@@ -2359,11 +2370,15 @@ mod tests {
     }
 
     #[test]
-    fn cache_capacity_is_bounded_by_patch_positions() {
-        assert_eq!(bounded_cache_capacity(usize::MAX, 256, 256, 256), 1);
-        assert_eq!(bounded_cache_capacity(usize::MAX, 64, 32, 8), 57 * 25);
-        assert_eq!(bounded_cache_capacity(512, 256, 256, 8), 512);
-        assert_eq!(bounded_cache_capacity(0, 256, 256, 8), 0);
+    fn cache_capacity_is_bounded_by_requested_transforms() {
+        assert_eq!(bounded_cache_capacity(usize::MAX, 256, 256, 256, 1, 16), 1);
+        assert_eq!(bounded_cache_capacity(usize::MAX, 512, 512, 256, 4, 1), 4);
+        assert_eq!(
+            bounded_cache_capacity(usize::MAX, 64, 32, 8, 200, 16),
+            57 * 25
+        );
+        assert_eq!(bounded_cache_capacity(512, 256, 256, 8, 4000, 16), 512);
+        assert_eq!(bounded_cache_capacity(0, 256, 256, 8, 4000, 16), 0);
     }
 
     #[test]

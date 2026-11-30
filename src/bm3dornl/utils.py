@@ -32,8 +32,8 @@ def estimate_noise_sigma(sinogram: np.ndarray, max_columns: int | None = None) -
     median distance from the filtered values' median. The result measures vertical
     streak amplitude.
 
-    The BM3D pipeline uses this estimator when ``sigma_random`` is at or
-    below 1e-6, for example 0.0. Streak
+    Single-scale BM3D on 2D input uses this estimator when ``sigma_random``
+    is at or below 1e-6, for example 0.0. Streak
     modes estimate after subtracting the streak profile. Generic mode estimates
     on normalized input. Use this function to inspect streak strength or choose
     ``sigma_random`` manually.

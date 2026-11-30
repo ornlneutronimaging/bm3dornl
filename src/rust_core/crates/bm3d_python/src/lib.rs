@@ -87,7 +87,11 @@ fn parse_tuning(tuning: Option<&Bound<'_, PyDict>>) -> PyResult<Bm3dTuning> {
     for (key, value) in tuning.iter() {
         let name = key.extract::<String>().unwrap_or_default();
         let size = || -> PyResult<Option<usize>> {
-            if value.is_instance_of::<PyBool>() {
+            let numpy_bool = value
+                .get_type()
+                .name()
+                .is_ok_and(|n| n.to_cow().is_ok_and(|n| n == "bool_" || n == "bool"));
+            if value.is_instance_of::<PyBool>() || numpy_bool {
                 return Err(pyo3::exceptions::PyValueError::new_err(format!(
                     "tuning['{name}'] must be a non-negative int or None"
                 )));
