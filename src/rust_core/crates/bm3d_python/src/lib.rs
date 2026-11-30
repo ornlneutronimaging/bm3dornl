@@ -10,7 +10,7 @@
 use ndarray::{Array2, Array3, ArrayView, ArrayView2, ArrayView3, CowArray, Dimension};
 use numpy::{PyArray1, PyArray2, PyArray3, PyReadonlyArray2, PyReadonlyArray3, ToPyArray};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyBool, PyDict};
 
 use bm3d_core::pipeline::check_image_size;
 use bm3d_core::{Bm3dConfig, RingRemovalMode, bm3d_ring_artifact_removal};
@@ -85,15 +85,23 @@ fn parse_tuning(tuning: Option<&Bound<'_, PyDict>>) -> PyResult<Bm3dTuning> {
         return Ok(out);
     };
     for (key, value) in tuning.iter() {
-        let key: String = key.extract()?;
-        match key.as_str() {
-            "aggregation_tile_size" => out.aggregation_tile_size = value.extract()?,
-            "transform_cache_capacity" => out.transform_cache_capacity = value.extract()?,
+        let name = key.extract::<String>().unwrap_or_default();
+        let size = || -> PyResult<Option<usize>> {
+            if value.is_instance_of::<PyBool>() {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "tuning['{name}'] must be a non-negative int or None"
+                )));
+            }
+            value.extract()
+        };
+        match name.as_str() {
+            "aggregation_tile_size" => out.aggregation_tile_size = size()?,
+            "transform_cache_capacity" => out.transform_cache_capacity = size()?,
+            "sigma_estimate_max_columns" => out.sigma_estimate_max_columns = size()?,
             "profile_timing" => out.profile_timing = value.extract()?,
-            "sigma_estimate_max_columns" => out.sigma_estimate_max_columns = value.extract()?,
             _ => {
                 return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                    "unknown tuning key '{key}'; expected aggregation_tile_size, \
+                    "unknown tuning key {key}; expected aggregation_tile_size, \
                      transform_cache_capacity, profile_timing or sigma_estimate_max_columns"
                 )));
             }

@@ -1,3 +1,4 @@
+import sys
 import warnings
 
 import numpy as np
@@ -158,6 +159,7 @@ def test_estimate_noise_sigma_max_columns():
         ({"aggregation_tile_size": True}, ValueError),
         ({"profile_timing": 1}, TypeError),
         ({1: 0, "typo": 0}, ValueError),
+        ({"aggregation_tile_size": 1 << 100}, ValueError),
     ],
 )
 def test_invalid_tuning_values_raise_for_any_stack_length(tuning, error):
@@ -166,3 +168,27 @@ def test_invalid_tuning_values_raise_for_any_stack_length(tuning, error):
             bm3d_ring_artifact_removal(
                 np.zeros(shape, np.float32), multiscale=True, tuning=tuning
             )
+
+
+@pytest.mark.parametrize(
+    "tuning, error",
+    [
+        ({"sigma_estimate_max_columns": True}, ValueError),
+        ({1: 0}, ValueError),
+        ({"typo": 0}, ValueError),
+    ],
+)
+def test_bindings_reject_what_the_wrapper_rejects(tuning, error):
+    with pytest.raises(error):
+        bm3d_rust.bm3d_ring_artifact_removal_2d(
+            SMALL.astype(np.float32), "generic", tuning=tuning
+        )
+
+
+def test_huge_cache_capacity_does_not_overflow():
+    out = bm3d_ring_artifact_removal(
+        np.random.default_rng(8).random((16, 16)).astype(np.float32),
+        mode="generic",
+        tuning={"transform_cache_capacity": sys.maxsize},
+    )
+    assert out.shape == (16, 16)

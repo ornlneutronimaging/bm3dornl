@@ -1567,7 +1567,11 @@ fn run_bm3d_kernel_with_scratch<F: Bm3dFloat>(
     };
     let agg_eps = F::from_f64_c(AGGREGATION_EPSILON);
     let profile_timing = config.tuning.resolved_profile_timing();
-    let transform_cache_capacity = config.tuning.resolved_transform_cache_capacity();
+    // A cache larger than the number of patch positions cannot fill.
+    let transform_cache_capacity = config
+        .tuning
+        .resolved_transform_cache_capacity()
+        .min(rows.saturating_mul(cols));
     let kernel_started = profile_timing.then(Instant::now);
 
     macro_rules! timed {

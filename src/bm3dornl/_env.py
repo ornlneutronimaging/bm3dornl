@@ -2,6 +2,7 @@
 
 import functools
 import os
+import sys
 import warnings
 
 TUNING_KEYS = (
@@ -40,8 +41,14 @@ def check_tuning(tuning):
         if key == "profile_timing":
             if not isinstance(value, bool):
                 raise TypeError(f"tuning['{key}'] must be a bool or None")
-        elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(f"tuning['{key}'] must be a non-negative int or None")
+        elif (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 0 <= value <= sys.maxsize
+        ):
+            raise ValueError(
+                f"tuning['{key}'] must be an int from 0 to {sys.maxsize}, or None"
+            )
 
 
 def warns_on_deprecated_env_settings(func):
