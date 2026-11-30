@@ -106,7 +106,8 @@ Workflow
 3. **Select parameters:** Set the denoising parameters before processing.
 
    - Mode: ``streak`` for ring artifacts, ``generic`` for random noise
-   - Sigma: Start at 0.02 to 0.05 and increase as needed
+   - Sigma: Leave "Auto" on. A manual value also denoises the image, and too
+     high a value removes sample detail; check the Difference panel
    - Other parameters: Start with the defaults
 
 4. **Process:** Click "Process" to apply denoising. Results appear after the run

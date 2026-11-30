@@ -47,14 +47,12 @@ Quick Start
     denoised = bm3d_ring_artifact_removal(
         sinogram,
         mode="streak",
-        sigma_random=0.1,
     )
 
     # With custom parameters
     denoised = bm3d_ring_artifact_removal(
         sinogram,
         mode="streak",
-        sigma_random=0.1,
         patch_size=8,
         step_size=4,
         search_window=24,

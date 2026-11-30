@@ -72,16 +72,15 @@ import numpy as np
 sinogram = np.load("sinogram.npy")
 
 # Standard BM3D denoising (generic white noise)
-denoised = bm3d_ring_artifact_removal(sinogram, mode="generic", sigma_random=0.1)
+denoised = bm3d_ring_artifact_removal(sinogram, mode="generic")
 
 # Streak artifact removal (recommended for ring artifacts)
-denoised = bm3d_ring_artifact_removal(sinogram, mode="streak", sigma_random=0.1)
+denoised = bm3d_ring_artifact_removal(sinogram, mode="streak")
 
 # With custom parameters
 denoised = bm3d_ring_artifact_removal(
     sinogram,
     mode="streak",
-    sigma_random=0.1,
     patch_size=8,           # Patch size (7 or 8 recommended)
     step_size=4,            # Stride between reference patches
     search_window=40,       # Max search distance
@@ -247,7 +246,7 @@ Parameter Reference
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `mode` | `"streak"` | `"generic"` for white noise, `"streak"` for ring artifacts |
-| `sigma_random` | `0.1` | Noise standard deviation |
+| `sigma_random` | `0.0` | Random-noise standard deviation of the normalized data. `0.0` estimates it from each sinogram. A larger value also denoises the sinogram, and too large a value removes sample detail |
 | `patch_size` | `8` | Patch size (7 or 8 recommended) |
 | `step_size` | `4` | Stride between reference patches. It must not exceed `patch_size` |
 | `search_window` | `24` | Maximum search distance for similar patches |

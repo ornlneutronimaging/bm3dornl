@@ -34,19 +34,20 @@ Noise Parameters
      - Default
      - Description
    * - ``sigma_random``
-     - ``0.1``
-     - Estimated noise standard deviation. Higher values apply stronger denoising.
+     - ``0.0``
+     - Random-noise standard deviation of the min/max-normalized data. ``0.0``
+       estimates it from each sinogram.
 
-**Guidelines for sigma_random:**
+**Setting sigma_random by hand:**
 
-- Light artifacts: ``0.02 - 0.05``
-- Moderate artifacts: ``0.05 - 0.10``
-- Heavy artifacts: ``0.10 - 0.20``
+A value above zero also denoises the sinogram itself, in every mode. A value
+above the true noise level removes sample detail and blurs the reconstruction.
 
 .. tip::
 
-   Start with a low value and increase gradually. Check the difference image
-   (input - output) to ensure you're removing artifacts.
+   Check the difference image (input - output). In streak mode it should show
+   vertical stripes only. Sample structure in it means ``sigma_random`` is too
+   high.
 
 Block Matching Parameters
 -------------------------
@@ -174,7 +175,6 @@ Example Usage
     denoised = bm3d_ring_artifact_removal(
         sinogram,
         mode="streak",
-        sigma_random=0.05,
     )
 
 **High quality processing:**
@@ -184,7 +184,6 @@ Example Usage
     denoised = bm3d_ring_artifact_removal(
         sinogram,
         mode="streak",
-        sigma_random=0.05,
         step_size=2,
         max_matches=32,
     )
@@ -196,7 +195,6 @@ Example Usage
     denoised = bm3d_ring_artifact_removal(
         sinogram_stack,
         mode="streak",
-        sigma_random=0.05,
         step_size=6,
         max_matches=8,
         batch_size=16,  # Reduce memory usage

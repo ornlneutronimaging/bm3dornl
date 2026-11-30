@@ -26,8 +26,8 @@ use crate::streak::{estimate_streak_profile_impl, gaussian_blur_1d};
 // Constants
 // =============================================================================
 
-/// Default random noise standard deviation.
-const DEFAULT_SIGMA_RANDOM: f64 = 0.1;
+/// Default random noise standard deviation; 0 estimates it from the data.
+const DEFAULT_SIGMA_RANDOM: f64 = 0.0;
 
 /// Default patch size for block matching
 const DEFAULT_PATCH_SIZE: usize = 8;
@@ -105,7 +105,8 @@ pub enum RingRemovalMode {
 /// Use `Default::default()` for standard settings.
 #[derive(Debug, Clone)]
 pub struct Bm3dConfig<F: Bm3dFloat> {
-    /// Random noise standard deviation. Default: 0.1
+    /// Random noise standard deviation of the min/max-normalized image.
+    /// Values at or below 1e-6 estimate it from the data. Default: 0.0
     pub sigma_random: F,
     /// Block matching patch size. Default: 8
     pub patch_size: usize,
@@ -677,7 +678,7 @@ mod tests {
         let config: Bm3dConfig<f32> = Bm3dConfig::default();
 
         assert_eq!(RingRemovalMode::default(), RingRemovalMode::Streak);
-        assert!(approx_eq(config.sigma_random, 0.1, 1e-6));
+        assert_eq!(config.sigma_random, 0.0);
         assert_eq!(config.patch_size, 8);
         assert_eq!(config.step_size, 4);
         assert_eq!(config.search_window, 24);

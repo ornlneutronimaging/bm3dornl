@@ -35,7 +35,6 @@ let image: Array2<f32> = /* your image data */;
 
 // Configure BM3D for streak removal
 let config = Bm3dConfig {
-    sigma_random: 0.1,
     patch_size: 8,
     step_size: 4,
     search_window: 24,
