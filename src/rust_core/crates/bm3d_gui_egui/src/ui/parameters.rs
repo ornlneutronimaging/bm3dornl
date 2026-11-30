@@ -335,9 +335,10 @@ impl Bm3dParameters {
 
         ui.horizontal(|ui| {
             ui.label("Sigma:").on_hover_text(
-                "Noise level estimate (sigma_random).\n\
-                 Higher values = stronger denoising.\n\
-                 Typical range: 0.001 - 0.5\n\
+                "Random noise level of the normalized image (sigma_random).\n\
+                 Auto, or 0, estimates it from each slice.\n\
+                 A manual value also denoises the image itself;\n\
+                 too high a value removes sample detail.\n\
                  Supports scientific notation (e.g., 5e-3)",
             );
 

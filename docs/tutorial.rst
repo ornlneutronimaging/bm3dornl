@@ -64,7 +64,6 @@ The main function is ``bm3d_ring_artifact_removal``:
     denoised = bm3d_ring_artifact_removal(
         noisy_sinogram,
         mode="streak",
-        sigma_random=0.05,
     )
 
 Generic vs Streak Mode
@@ -85,13 +84,11 @@ horizontal angular information.
     denoised_generic = bm3d_ring_artifact_removal(
         noisy_sinogram,
         mode="generic",
-        sigma_random=0.05,
     )
 
     denoised_streak = bm3d_ring_artifact_removal(
         noisy_sinogram,
         mode="streak",
-        sigma_random=0.05,
     )
 
     # Compare the modes on your data
@@ -99,23 +96,19 @@ horizontal angular information.
 Parameter Tuning
 ----------------
 
-``sigma_random`` sets denoising strength:
+``sigma_random`` is the random-noise level of the normalized data. The default,
+``0.0``, estimates it from each sinogram. A value set by hand also denoises the
+sinogram itself, and a value above the true noise level removes sample detail:
 
 .. code-block:: python
 
-    # Light denoising (preserves more detail)
-    denoised_light = bm3d_ring_artifact_removal(
-        sinogram, mode="streak", sigma_random=0.02
-    )
+    # Default: noise level estimated from the data
+    denoised = bm3d_ring_artifact_removal(sinogram, mode="streak")
 
-    # Moderate denoising (balanced)
-    denoised_moderate = bm3d_ring_artifact_removal(
-        sinogram, mode="streak", sigma_random=0.05
-    )
-
-    # Aggressive denoising (removes more artifacts, may over-smooth)
-    denoised_heavy = bm3d_ring_artifact_removal(
-        sinogram, mode="streak", sigma_random=0.15
+    # Manual: noise_level is the random-noise standard deviation divided by
+    # the data range (max - min)
+    denoised_manual = bm3d_ring_artifact_removal(
+        sinogram, mode="streak", sigma_random=noise_level
     )
 
 Adjust ``step_size`` to trade speed for quality:
@@ -124,12 +117,12 @@ Adjust ``step_size`` to trade speed for quality:
 
     # Higher quality (slower)
     denoised = bm3d_ring_artifact_removal(
-        sinogram, mode="streak", sigma_random=0.05, step_size=2
+        sinogram, mode="streak", step_size=2
     )
 
     # Faster processing (slightly lower quality)
     denoised = bm3d_ring_artifact_removal(
-        sinogram, mode="streak", sigma_random=0.05, step_size=6
+        sinogram, mode="streak", step_size=6
     )
 
 Processing 3D Stacks
@@ -143,7 +136,6 @@ Pass a three-dimensional array to process a sinogram stack:
     denoised_stack = bm3d_ring_artifact_removal(
         stack_3d,
         mode="streak",
-        sigma_random=0.05,
         batch_size=32,  # Control memory usage
     )
 
@@ -167,8 +159,9 @@ Inspect the difference image for removed signal:
     axes[2].set_title('Removed (should show vertical streaks)')
     plt.show()
 
-The difference should contain mainly vertical streaks. Reduce ``sigma_random``
-if it contains horizontal structure.
+The difference should contain vertical streaks only. If it shows sample
+structure and ``sigma_random`` was set by hand, lower it or return to the
+default.
 
 Best Practices
 --------------
@@ -181,7 +174,7 @@ Best Practices
    ``log_domain_input=True``. Python converts values to ``float32`` before Rust
    processing.
 
-3. **Start with a low ``sigma_random``.** Increase it gradually.
+3. **Keep the default ``sigma_random``.** Set it by hand only to add denoising.
 
 4. **Check the difference image.** Confirm that it contains artifacts.
 

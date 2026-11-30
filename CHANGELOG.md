@@ -17,6 +17,16 @@
 
 ### Changed
 
+- **Behavior change:** `sigma_random` defaults to `0.0` in Python and in
+  `Bm3dConfig`, which estimates the random-noise level from each sinogram.
+  The old default, `0.1`, also denoised the sinogram itself and removed
+  sample detail on measured data. Pass `sigma_random=0.1` for the old
+  output.
+- **Behavior change:** a single-scale 3D stack estimates the noise level for
+  each slice when `sigma_random` is at or below `1e-6`. It used the value as
+  given before, without an estimate.
+- GUI: the Sigma tooltip explains that a manual value also denoises the
+  image and that too high a value removes sample detail.
 - **Breaking for Rust users:** `bm3d_core` uses `ndarray` 0.17. Crates that
   pass arrays to it need `ndarray` 0.17 as well. Python and GUI output are
   unchanged (#188).
@@ -30,6 +40,9 @@
 
 ### Documentation
 
+- The README, tutorial, parameter and GUI pages use the default
+  `sigma_random` in their examples and describe how to recognize a value
+  that is too high. The numeric `sigma_random` guidelines are removed.
 - The GUI page describes the Multiscale Streak input data choice,
   Transmission or Attenuation, and the result of choosing the wrong one
   (#179).

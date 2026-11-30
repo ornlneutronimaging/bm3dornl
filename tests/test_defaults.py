@@ -18,7 +18,7 @@ def test_bm3d_ring_artifact_removal_defaults_are_documented_defaults():
     }
 
     assert defaults["mode"] == "streak"
-    assert defaults["sigma_random"] == 0.1
+    assert defaults["sigma_random"] == 0.0
     assert defaults["patch_size"] == 8
     assert defaults["step_size"] == 4
     assert defaults["search_window"] == 24

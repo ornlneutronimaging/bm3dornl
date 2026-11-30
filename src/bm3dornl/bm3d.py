@@ -7,6 +7,8 @@ from . import bm3d_rust
 from .bm3d_rust import estimate_streak_profile_rust
 
 DEFAULT_SINGLE_SCALE_THRESHOLD = 2.7
+# sigma_random at or below this value is estimated from the data.
+AUTO_SIGMA_MAX = 1e-6
 
 
 def estimate_streak_profile(sinogram, sigma_smooth=3.0, iterations=3):
@@ -37,7 +39,7 @@ def estimate_streak_profile(sinogram, sigma_smooth=3.0, iterations=3):
 def bm3d_ring_artifact_removal(
     sinogram: np.ndarray,
     mode: str = "streak",
-    sigma_random: float = 0.1,
+    sigma_random: float = 0.0,
     patch_size: int = 8,
     step_size: int = 4,
     search_window: int = 24,
@@ -76,8 +78,10 @@ def bm3d_ring_artifact_removal(
         subtract a vertical streak profile before BM3D. Case-insensitive.
         Default: ``"streak"``.
     sigma_random : float, optional
-        Random-noise standard deviation. Values at or below 1e-6 trigger
-        automatic estimation. Default: 0.1.
+        Random-noise standard deviation of the min/max-normalized data.
+        Values at or below 1e-6 estimate it from each sinogram. A larger
+        value also denoises the sinogram itself, and a value above the true
+        noise level removes sample detail. Default: 0.0.
     patch_size : int, optional
         Patch size for block matching. Default: 8.
     step_size : int, optional
@@ -308,6 +312,46 @@ def bm3d_ring_artifact_removal(
     if _use_tqdm:
         _progress_bar = tqdm(total=n_slices, desc="BM3D", unit="slice")
 
+    def denoise_chunk(z, sigma_map_chunk, sigma, first_slice):
+        """Run both BM3D passes on `z` at one sigma; `first_slice` is its stack index."""
+        yhat_ht = bm3d_rust.bm3d_hard_thresholding_stack(
+            z,
+            z,
+            sigma_psd,
+            sigma_map_chunk,
+            sigma,
+            DEFAULT_SINGLE_SCALE_THRESHOLD if threshold is None else threshold,
+            patch_size,
+            step_size,
+            search_window,
+            max_matches,
+            search_step=search_step,
+        )
+
+        rust_cb = None
+        if _progress_bar is not None:
+
+            def rust_cb(current, total, _bar=_progress_bar):
+                _bar.update(1)
+        elif _progress_cb is not None:
+
+            def rust_cb(current, total, _cb=_progress_cb, _bs=first_slice, _n=n_slices):
+                _cb(_bs + current, _n)
+
+        return bm3d_rust.bm3d_wiener_filtering_stack(
+            z,
+            yhat_ht,
+            sigma_psd,
+            sigma_map_chunk,
+            sigma,
+            patch_size,
+            step_size,
+            search_window,
+            max_matches,
+            progress_callback=rust_cb,
+            search_step=search_step,
+        )
+
     # Process in batches to control memory usage
     try:
         for i in range(0, n_slices, batch_size):
@@ -345,47 +389,16 @@ def bm3d_ring_artifact_removal(
                     z_chunk[k] -= corr
 
             # 4. Run Rust Stack Processing
-            yhat_ht = bm3d_rust.bm3d_hard_thresholding_stack(
-                z_chunk,
-                z_chunk,
-                sigma_psd,
-                chunk_map,
-                sigma_random,
-                DEFAULT_SINGLE_SCALE_THRESHOLD if threshold is None else threshold,
-                patch_size,
-                step_size,
-                search_window,
-                max_matches,
-                search_step=search_step,
-            )
-
-            # Build per-batch Rust progress callback for the Wiener pass
-            _rust_cb = None
-            if _progress_bar is not None:
-
-                def _rust_cb(current, total, _bar=_progress_bar):
-                    _bar.update(1)
-            elif _progress_cb is not None:
-                _batch_start = i
-
-                def _rust_cb(
-                    current, total, _cb=_progress_cb, _bs=_batch_start, _n=n_slices
-                ):
-                    _cb(_bs + current, _n)
-
-            yhat_final_chunk = bm3d_rust.bm3d_wiener_filtering_stack(
-                z_chunk,
-                yhat_ht,
-                sigma_psd,
-                chunk_map,
-                sigma_random,
-                patch_size,
-                step_size,
-                search_window,
-                max_matches,
-                progress_callback=_rust_cb,
-                search_step=search_step,
-            )
+            if sigma_random <= AUTO_SIGMA_MAX:
+                yhat_final_chunk = np.empty_like(z_chunk)
+                for k in range(z_chunk.shape[0]):
+                    slice_k = np.ascontiguousarray(z_chunk[k : k + 1])
+                    sigma_k = float(bm3d_rust.estimate_noise_sigma_rust(slice_k[0]))
+                    yhat_final_chunk[k] = denoise_chunk(
+                        slice_k, chunk_map[k : k + 1], sigma_k, i + k
+                    )[0]
+            else:
+                yhat_final_chunk = denoise_chunk(z_chunk, chunk_map, sigma_random, i)
 
             # 5. Denormalize and Store
             if d_max > d_min:
@@ -396,7 +409,6 @@ def bm3d_ring_artifact_removal(
             # Clean up large temps
             del z_chunk
             del chunk_map
-            del yhat_ht
             del yhat_final_chunk
     finally:
         if _progress_bar is not None:
