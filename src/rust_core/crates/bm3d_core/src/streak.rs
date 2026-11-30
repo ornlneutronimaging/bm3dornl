@@ -24,17 +24,20 @@ const STREAK_UPDATE_SIGMA: f64 = 1.0;
 const PARALLEL_ROW_THRESHOLD: usize = 512;
 
 /// Compute 1D Gaussian kernel with given sigma.
-/// Kernel size is ceil(4 * sigma) * 2 + 1
+/// Radius is int(4 * sigma + 0.5) evaluated in f64; size is 2 * radius + 1.
 fn gaussian_kernel_1d<F: Bm3dFloat>(sigma: F) -> Vec<F> {
     if sigma <= F::zero() {
         return vec![F::one()];
     }
 
-    let radius = (F::GAUSSIAN_TRUNCATE * sigma)
-        .ceil()
-        .to_usize()
-        .unwrap_or(0);
-    let size = 2 * radius + 1;
+    let truncate = F::GAUSSIAN_TRUNCATE.to_f64().unwrap_or(4.0);
+    let sigma_f64 = sigma.to_f64().unwrap_or(0.0);
+    // `as` saturates, so a non-finite or huge product cannot wrap.
+    let radius = (truncate * sigma_f64 + 0.5).floor() as usize;
+    if radius == 0 {
+        return vec![F::one()];
+    }
+    let size = radius.saturating_mul(2).saturating_add(1);
     let mut kernel = vec![F::zero(); size];
 
     let sigma2 = sigma * sigma;
@@ -58,20 +61,13 @@ fn gaussian_kernel_1d<F: Bm3dFloat>(sigma: F) -> Vec<F> {
     kernel
 }
 
-/// Reflect index for boundary handling.
-/// For an array of length n, reflects indices outside [0, n-1].
-/// reflect(-1) = 0, reflect(-2) = 1, reflect(n) = n-1, reflect(n+1) = n-2
+/// Reflect an out-of-range index about the array edge, repeating the edge sample:
+/// [a b c] extends as c b a | a b c | c b a, with period 2n. Requires n >= 1.
 #[inline(always)]
 fn reflect_index(idx: isize, len: usize) -> usize {
     let n = len as isize;
-    if idx < 0 {
-        (-idx - 1).min(n - 1) as usize
-    } else if idx >= n {
-        let excess = idx - n;
-        (n - 2 - excess).max(0) as usize
-    } else {
-        idx as usize
-    }
+    let m = idx.rem_euclid(2 * n);
+    (if m < n { m } else { 2 * n - 1 - m }) as usize
 }
 
 /// Fill a pre-allocated padded buffer with reflected boundaries.
@@ -438,10 +434,128 @@ mod tests {
     #[test]
     fn test_reflect_index_beyond_end() {
         // For array of length 5: [0,1,2,3,4]
-        // reflect(5) should give 3 (reflect back)
-        assert_eq!(reflect_index(5, 5), 3);
-        assert_eq!(reflect_index(6, 5), 2);
-        assert_eq!(reflect_index(7, 5), 1);
+        assert_eq!(reflect_index(5, 5), 4);
+        assert_eq!(reflect_index(6, 5), 3);
+        assert_eq!(reflect_index(7, 5), 2);
+    }
+
+    /// Expected values: edge-repeating reflection, radius int(4 * sigma + 0.5).
+    #[test]
+    fn gaussian_blur_1d_matches_reference_values() {
+        let cases: [(&[f64], f64, &[f64]); 3] = [
+            (
+                &[3.0, -1.0, 4.0, 1.0, -5.0, 9.0, 2.0],
+                2.0,
+                &[
+                    1.5911880694313365,
+                    1.5064120144076765,
+                    1.4310899397456494,
+                    1.5188225334440097,
+                    1.8635829037670693,
+                    2.3601951271273585,
+                    2.7287094120769013,
+                ],
+            ),
+            (
+                &LONG_INPUT,
+                1.5,
+                &[
+                    -2.451126056662323,
+                    -1.6658905765234207,
+                    -0.8758326955076153,
+                    -0.41107330413199755,
+                    -0.007108154978336971,
+                    0.35811669571623933,
+                    0.6289671626887957,
+                    0.9164285758374338,
+                    0.9628034143858899,
+                    0.42621423818896026,
+                    -0.42621423818896026,
+                    -0.9628034143858899,
+                    -0.9164285758374338,
+                    -0.6289671626887957,
+                    -0.35874124319668715,
+                    0.0,
+                    0.35874124319668715,
+                    0.6289671626887957,
+                    0.9160716915628921,
+                    0.9586014070046989,
+                    0.3949748749617042,
+                    -0.5762679659359269,
+                    -1.4264230688042772,
+                    -1.843010009390433,
+                ],
+            ),
+            (
+                &LONG_INPUT,
+                1.1,
+                &[
+                    -3.12478448947156,
+                    -1.4729776505485244,
+                    -0.4695612670561036,
+                    -0.5949508410068078,
+                    0.0,
+                    0.5915368896343869,
+                    0.40846311036561317,
+                    0.9946352192719098,
+                    1.49475910330246,
+                    0.6444895433772551,
+                    -0.6444895433772551,
+                    -1.49475910330246,
+                    -0.9946352192719098,
+                    -0.40846311036561317,
+                    -0.5915368896343869,
+                    0.0,
+                    0.5915368896343869,
+                    0.40846311036561317,
+                    0.9946352192719098,
+                    1.49475910330246,
+                    0.6425387140215859,
+                    -0.6801691730186912,
+                    -1.7803902390142037,
+                    -2.009099376480065,
+                ],
+            ),
+        ];
+        for (input, sigma, expected) in cases {
+            let got = gaussian_blur_1d(ndarray::ArrayView1::from(input), sigma);
+            for (i, (&g, &e)) in got.iter().zip(expected).enumerate() {
+                assert!(
+                    (g - e).abs() < 1e-12,
+                    "sigma {sigma}, index {i}: {g} vs {e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn kernel_radius_rounds_half_up_in_f64() {
+        let below = f32::from_bits(0.125f32.to_bits() - 1);
+        assert_eq!(gaussian_kernel_1d(below).len(), 1);
+        assert_eq!(gaussian_kernel_1d(0.125f32).len(), 3);
+        assert_eq!(gaussian_kernel_1d(0.125f64).len(), 3);
+        assert_eq!(gaussian_kernel_1d(1.1f64).len(), 9);
+        assert_eq!(gaussian_kernel_1d(1.125f64).len(), 11);
+    }
+
+    #[test]
+    fn tiny_sigma_gives_the_identity_kernel() {
+        assert_eq!(gaussian_kernel_1d(1e-30f32), vec![1.0]);
+        assert_eq!(gaussian_kernel_1d(1e-300f64), vec![1.0]);
+    }
+
+    const LONG_INPUT: [f64; 24] = [
+        -5.0, -1.0, 3.0, -4.0, 0.0, 4.0, -3.0, 1.0, 5.0, -2.0, 2.0, -5.0, -1.0, 3.0, -4.0, 0.0,
+        4.0, -3.0, 1.0, 5.0, -2.0, 2.0, -5.0, -1.0,
+    ];
+
+    #[test]
+    fn test_reflect_index_repeats_past_one_length() {
+        // [a b c] extends as ... c c b a | a b c | c b a a ...
+        let got: Vec<usize> = (-7..10).map(|i| reflect_index(i, 3)).collect();
+        assert_eq!(got, vec![0, 0, 1, 2, 2, 1, 0, 0, 1, 2, 2, 1, 0, 0, 1, 2, 2]);
+        assert_eq!(reflect_index(-1, 1), 0);
+        assert_eq!(reflect_index(3, 1), 0);
     }
 
     // ==================== Gaussian Kernel Tests ====================

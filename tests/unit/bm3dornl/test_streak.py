@@ -2,6 +2,7 @@
 """Tests for streak profile estimation comparing Rust and Python implementations."""
 
 import numpy as np
+import pytest
 from scipy.ndimage import gaussian_filter, gaussian_filter1d
 
 # Import the Rust function
@@ -11,7 +12,7 @@ from bm3dornl import bm3d_rust
 def estimate_streak_profile_python(sinogram, sigma_smooth=3.0, iterations=3):
     """Python implementation of estimate_streak_profile."""
     z_clean = sinogram.copy()
-    streak_acc = np.zeros(sinogram.shape[1], dtype=np.float32)
+    streak_acc = np.zeros(sinogram.shape[1], dtype=sinogram.dtype)
 
     for _ in range(iterations):
         z_smooth = gaussian_filter(z_clean, (sigma_smooth, 3.0))
@@ -232,3 +233,27 @@ class TestStreakProfileRustEdgeCases:
         sinogram_copy = np.ascontiguousarray(sinogram_view)
         result = bm3d_rust.estimate_streak_profile_rust(sinogram_copy, 2.0, 2)
         assert result.shape == (64,)
+
+
+@pytest.mark.parametrize(
+    "dtype, binding, atol",
+    [
+        (np.float64, "estimate_streak_profile_rust_f64", 1e-12),
+        (np.float32, "estimate_streak_profile_rust", 1e-5),
+    ],
+)
+@pytest.mark.parametrize("sigma_smooth", [3.0, 2.6])
+def test_rust_profile_equals_scipy_reflect_reference(
+    dtype, binding, atol, sigma_smooth
+):
+    """Rust and the scipy reference agree to rounding, edges included."""
+    rng = np.random.default_rng(3)
+    for shape in [(31, 57), (40, 96)]:
+        sinogram = (rng.normal(size=shape) + 0.3 * np.sin(np.arange(shape[1]))).astype(
+            dtype
+        )
+        expected = estimate_streak_profile_python(
+            sinogram, sigma_smooth=sigma_smooth, iterations=2
+        )
+        got = getattr(bm3d_rust, binding)(sinogram, sigma_smooth, 2)
+        np.testing.assert_allclose(got, expected, rtol=0, atol=atol)
