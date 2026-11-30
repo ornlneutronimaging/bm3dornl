@@ -139,10 +139,10 @@ Advanced Parameters
        (default 128) and ``transform_cache_capacity`` (default 512, 0
        disables) trade memory for speed. ``profile_timing`` prints stage
        timing. ``sigma_estimate_max_columns`` (default 1024, 0 uses all)
-       caps the columns sampled by the single-scale automatic sigma estimator.
-       Multiscale uses its own estimator on every column and falls back to
-       the single-scale one when it selects zero scales or its estimate is
-       zero.
+       caps the columns sampled by automatic sigma estimation in a
+       single-scale BM3D call with ``sigma_random`` at or below 1e-6: 2D input,
+       and the single-scale calls inside multiscale. Single-scale 3D stacks do
+       not estimate sigma.
 
 Multiscale Mode (Experimental)
 ------------------------------

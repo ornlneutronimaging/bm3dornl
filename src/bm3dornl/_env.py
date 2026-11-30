@@ -1,9 +1,12 @@
 """Deprecation warning for the BM3D_* environment settings, and `tuning` validation."""
 
 import functools
+import operator
 import os
 import sys
 import warnings
+
+import numpy as np
 
 TUNING_KEYS = (
     "aggregation_tile_size",
@@ -39,16 +42,18 @@ def check_tuning(tuning):
         if value is None:
             continue
         if key == "profile_timing":
-            if not isinstance(value, bool):
+            if not isinstance(value, (bool, np.bool_)):
                 raise TypeError(f"tuning['{key}'] must be a bool or None")
-        elif (
-            isinstance(value, bool)
-            or not isinstance(value, int)
-            or not 0 <= value <= sys.maxsize
-        ):
-            raise ValueError(
-                f"tuning['{key}'] must be an int from 0 to {sys.maxsize}, or None"
-            )
+            continue
+        message = f"tuning['{key}'] must be an int from 0 to {sys.maxsize}, or None"
+        if isinstance(value, (bool, np.bool_)):
+            raise ValueError(message)
+        try:
+            number = operator.index(value)
+        except TypeError:
+            raise ValueError(message) from None
+        if not 0 <= number <= sys.maxsize:
+            raise ValueError(message)
 
 
 def warns_on_deprecated_env_settings(func):

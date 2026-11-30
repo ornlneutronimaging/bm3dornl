@@ -92,7 +92,14 @@ fn parse_tuning(tuning: Option<&Bound<'_, PyDict>>) -> PyResult<Bm3dTuning> {
                     "tuning['{name}'] must be a non-negative int or None"
                 )));
             }
-            value.extract()
+            let size: Option<usize> = value.extract()?;
+            if size.is_some_and(|v| v > isize::MAX as usize) {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "tuning['{name}'] must be at most {}",
+                    isize::MAX
+                )));
+            }
+            Ok(size)
         };
         match name.as_str() {
             "aggregation_tile_size" => out.aggregation_tile_size = size()?,

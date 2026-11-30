@@ -174,6 +174,7 @@ def test_invalid_tuning_values_raise_for_any_stack_length(tuning, error):
     "tuning, error",
     [
         ({"sigma_estimate_max_columns": True}, ValueError),
+        ({"aggregation_tile_size": sys.maxsize + 1}, ValueError),
         ({1: 0}, ValueError),
         ({"typo": 0}, ValueError),
     ],
@@ -192,3 +193,11 @@ def test_huge_cache_capacity_does_not_overflow():
         tuning={"transform_cache_capacity": sys.maxsize},
     )
     assert out.shape == (16, 16)
+
+
+def test_numpy_scalars_are_accepted_everywhere():
+    tuning = {"aggregation_tile_size": np.int64(64), "profile_timing": np.bool_(False)}
+    bm3d_ring_artifact_removal(SMALL.astype(np.float32), mode="generic", tuning=tuning)
+    bm3d_rust.bm3d_ring_artifact_removal_2d(
+        SMALL.astype(np.float32), "generic", tuning=tuning
+    )

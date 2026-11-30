@@ -113,6 +113,13 @@ impl Bm3dTuning {
     }
 }
 
+/// `requested` cache entries, at most the number of patch positions, which a cache cannot exceed.
+fn bounded_cache_capacity(requested: usize, rows: usize, cols: usize, patch_size: usize) -> usize {
+    let positions =
+        (rows.saturating_sub(patch_size) + 1).saturating_mul(cols.saturating_sub(patch_size) + 1);
+    requested.min(positions)
+}
+
 fn resolve_usize(field: Option<usize>, env: Option<&str>, default: usize) -> usize {
     field
         .or_else(|| env.and_then(|v| v.parse().ok()))
@@ -1567,11 +1574,12 @@ fn run_bm3d_kernel_with_scratch<F: Bm3dFloat>(
     };
     let agg_eps = F::from_f64_c(AGGREGATION_EPSILON);
     let profile_timing = config.tuning.resolved_profile_timing();
-    // A cache larger than the number of patch positions cannot fill.
-    let transform_cache_capacity = config
-        .tuning
-        .resolved_transform_cache_capacity()
-        .min(rows.saturating_mul(cols));
+    let transform_cache_capacity = bounded_cache_capacity(
+        config.tuning.resolved_transform_cache_capacity(),
+        rows,
+        cols,
+        patch_size,
+    );
     let kernel_started = profile_timing.then(Instant::now);
 
     macro_rules! timed {
@@ -2348,6 +2356,14 @@ mod tests {
         assert_eq!(resolve_usize(None, Some(""), 512), 512);
         assert_eq!(resolve_usize(None, Some("many"), 512), 512);
         assert_eq!(resolve_usize(None, None, 512), 512);
+    }
+
+    #[test]
+    fn cache_capacity_is_bounded_by_patch_positions() {
+        assert_eq!(bounded_cache_capacity(usize::MAX, 256, 256, 256), 1);
+        assert_eq!(bounded_cache_capacity(usize::MAX, 64, 32, 8), 57 * 25);
+        assert_eq!(bounded_cache_capacity(512, 256, 256, 8), 512);
+        assert_eq!(bounded_cache_capacity(0, 256, 256, 8), 0);
     }
 
     #[test]
