@@ -55,8 +55,7 @@
   applies to every slice and batch of a stack. It failed after the first
   batch. Any other `sigma_map` shape than `(N, H, W)` or `(N, 1, W)` raises
   `ValueError` before processing.
-- A NaN in the input no longer aborts automatic noise estimation; the
-  estimate excludes non-finite samples.
+- A NaN in the input no longer aborts automatic noise estimation.
 - `sigma_random` values that round to `1e-6` in float32 are estimated for
   stacks, as they are for 2D input.
 

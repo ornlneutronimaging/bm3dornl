@@ -107,9 +107,11 @@ Workflow
 
    - Mode: ``streak`` for ring artifacts, ``generic`` for random noise
    - Sigma: Leave "Auto" on for the streak modes. ``generic`` mode needs a
-     manual value, because "Auto" measures streak amplitude. A manual value
-     also denoises the image, and too high a value removes sample detail;
-     check the Difference panel
+     manual value, because "Auto" measures streak amplitude. In ``streak``
+     and ``generic`` mode a manual value also denoises the image, and too
+     high a value removes sample detail; check the Difference panel. In
+     ``multiscale streak`` mode a manual value sets the streak-detection
+     thresholds
    - Other parameters: Start with the defaults
 
 4. **Process:** Click "Process" to apply denoising. Results appear after the run
