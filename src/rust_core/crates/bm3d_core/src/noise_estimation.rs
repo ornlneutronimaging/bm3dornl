@@ -56,7 +56,8 @@ fn sample_columns_evenly<F: Bm3dFloat>(data: ArrayView2<F>, sample_cols: usize) 
 /// variation; the scaled MAD (1.4826) of the result is returned.
 ///
 /// The result is the vertical-streak amplitude — the sinogram signature of
-/// ring artifacts. The pipeline uses it to fill in `sigma_random` when the
+/// ring artifacts. The pipeline uses it as `sigma_random` when that value is
+/// at or below 1e-6, including the default of 0.0.
 pub fn estimate_noise_sigma<F: Bm3dFloat>(sinogram: ArrayView2<F>) -> F {
     let (_rows, cols) = sinogram.dim();
     let sampled_storage = match resolve_sigma_est_max_columns() {
