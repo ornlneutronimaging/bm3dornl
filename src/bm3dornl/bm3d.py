@@ -114,9 +114,10 @@ def bm3d_ring_artifact_removal(
         Gaussian width for the power spectral density (PSD) model. PSD
         describes noise power across frequencies. Default: 0.6.
     sigma_map : np.ndarray | None, optional
-        Map of local streak-noise estimates for stack processing, of shape
-        ``(N, H, W)`` or ``(N, 1, W)``. Shape ``(1, 1, 1)`` turns the local map
-        off for every slice. Default: ``None``, computed from each slice.
+        Map of local streak-noise estimates for single-scale stack
+        processing, of shape ``(N, H, W)`` or ``(N, 1, W)``. Shape
+        ``(1, 1, 1)`` turns the local map off for every slice. Multiscale
+        ignores it. Default: ``None``, computed from each slice.
     multiscale : bool, optional
         Enable multiscale processing for wide streaks. Default: ``False``.
     num_scales : int | None, optional

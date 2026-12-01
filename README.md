@@ -74,7 +74,7 @@ sinogram = np.load("sinogram.npy")
 # Standard BM3D denoising (generic white noise): give the noise level, the
 # random-noise standard deviation divided by the data range
 air = sinogram[..., :20]  # detector columns with no sample
-noise_level = air.std() / (sinogram.max() - sinogram.min())
+noise_level = air.std(axis=-2).mean() / (sinogram.max() - sinogram.min())
 denoised = bm3d_ring_artifact_removal(sinogram, mode="generic", sigma_random=noise_level)
 
 # Streak artifact removal (recommended for ring artifacts)

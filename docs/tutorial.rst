@@ -84,7 +84,7 @@ horizontal angular information.
     # deviation divided by the data range, measured here in detector columns
     # with no sample
     air = noisy_sinogram[..., :20]
-    noise_level = air.std() / (noisy_sinogram.max() - noisy_sinogram.min())
+    noise_level = air.std(axis=-2).mean() / (noisy_sinogram.max() - noisy_sinogram.min())
     denoised_generic = bm3d_ring_artifact_removal(
         noisy_sinogram,
         mode="generic",
@@ -114,7 +114,7 @@ sample detail:
     # Manual: the random-noise standard deviation divided by the data range,
     # measured here in detector columns with no sample
     air = sinogram[..., :20]
-    noise_level = air.std() / (sinogram.max() - sinogram.min())
+    noise_level = air.std(axis=-2).mean() / (sinogram.max() - sinogram.min())
     denoised_manual = bm3d_ring_artifact_removal(
         sinogram, mode="streak", sigma_random=noise_level
     )
