@@ -81,9 +81,9 @@ horizontal angular information.
 .. code-block:: python
 
     # Generic mode needs a manual noise level: the random-noise standard
-    # deviation divided by the data range, measured here in a region with no
-    # sample
-    air = noisy_sinogram[:, :20]
+    # deviation divided by the data range, measured here in detector columns
+    # with no sample
+    air = noisy_sinogram[..., :20]
     noise_level = air.std() / (noisy_sinogram.max() - noisy_sinogram.min())
     denoised_generic = bm3d_ring_artifact_removal(
         noisy_sinogram,
@@ -112,8 +112,8 @@ sample detail:
     denoised = bm3d_ring_artifact_removal(sinogram, mode="streak")
 
     # Manual: the random-noise standard deviation divided by the data range,
-    # measured here in a region with no sample
-    air = sinogram[:, :20]
+    # measured here in detector columns with no sample
+    air = sinogram[..., :20]
     noise_level = air.std() / (sinogram.max() - sinogram.min())
     denoised_manual = bm3d_ring_artifact_removal(
         sinogram, mode="streak", sigma_random=noise_level

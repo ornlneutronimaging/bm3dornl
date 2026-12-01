@@ -38,6 +38,32 @@ pub struct Bm3dParameters {
     show_advanced: bool,
 }
 
+/// Sigma tooltip for `mode`: what Auto measures and what a manual value does.
+fn sigma_tooltip(mode: RingRemovalMode) -> &'static str {
+    match mode {
+        RingRemovalMode::Generic => {
+            "Random noise level of the normalized image (sigma_random).\n\
+             Set it by hand for this mode: Auto measures streak amplitude,\n\
+             which is too low to remove white noise.\n\
+             Too high a value removes sample detail.\n\
+             Supports scientific notation (e.g., 5e-3)"
+        }
+        RingRemovalMode::MultiscaleStreak => {
+            "Streak level in log-data units (sigma_random).\n\
+             Auto, or a manual value of 0, estimates it from the data.\n\
+             A manual value sets the streak-detection thresholds.\n\
+             Supports scientific notation (e.g., 5e-3)"
+        }
+        RingRemovalMode::Streak | RingRemovalMode::FourierSvd => {
+            "Random noise level of the normalized image (sigma_random).\n\
+             Auto, or a manual value of 0, estimates it from the data.\n\
+             A manual value also denoises the image itself;\n\
+             too high a value removes sample detail.\n\
+             Supports scientific notation (e.g., 5e-3)"
+        }
+    }
+}
+
 /// A manual sigma at or below this value is estimated from the data.
 const AUTO_SIGMA_MAX: f32 = 1e-6;
 
@@ -337,13 +363,7 @@ impl Bm3dParameters {
         let mut changed = false;
 
         ui.horizontal(|ui| {
-            ui.label("Sigma:").on_hover_text(
-                "Random noise level of the normalized image (sigma_random).\n\
-                 Auto, or a manual value of 0, estimates it from the data.\n\
-                 A manual value also denoises the image itself;\n\
-                 too high a value removes sample detail.\n\
-                 Supports scientific notation (e.g., 5e-3)",
-            );
+            ui.label("Sigma:").on_hover_text(sigma_tooltip(self.mode));
 
             // Auto sigma checkbox
             if ui

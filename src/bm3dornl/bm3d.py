@@ -7,8 +7,8 @@ from . import bm3d_rust
 from .bm3d_rust import estimate_streak_profile_rust
 
 DEFAULT_SINGLE_SCALE_THRESHOLD = 2.7
-# sigma_random at or below this value is estimated from the data.
-AUTO_SIGMA_MAX = 1e-6
+# sigma_random at or below this value, in float32, is estimated from the data.
+AUTO_SIGMA_MAX = np.float32(1e-6)
 
 
 def estimate_streak_profile(sinogram, sigma_smooth=3.0, iterations=3):
@@ -86,7 +86,8 @@ def bm3d_ring_artifact_removal(
         for 3D input); it also denoises the sinogram itself, and a value
         above the true noise level removes sample detail. For multiscale it
         is in the units of the log-domain data and sets the streak-detection
-        thresholds. Default: 0.0.
+        thresholds; when multiscale runs with zero scales it is used as in
+        single-scale processing, on the log-domain data. Default: 0.0.
     patch_size : int, optional
         Patch size for block matching. Default: 8.
     step_size : int, optional
@@ -113,8 +114,9 @@ def bm3d_ring_artifact_removal(
         Gaussian width for the power spectral density (PSD) model. PSD
         describes noise power across frequencies. Default: 0.6.
     sigma_map : np.ndarray | None, optional
-        Optional map of local noise estimates for stack processing. Default:
-        ``None``.
+        Map of local streak-noise estimates for stack processing, of shape
+        ``(N, H, W)`` or ``(N, 1, W)``. Shape ``(1, 1, 1)`` turns the local map
+        off for every slice. Default: ``None``, computed from each slice.
     multiscale : bool, optional
         Enable multiscale processing for wide streaks. Default: ``False``.
     num_scales : int | None, optional
@@ -153,7 +155,7 @@ def bm3d_ring_artifact_removal(
     ValueError
         If multiscale=True with mode other than "streak", if step_size is 0
         or exceeds patch_size, if search_step is 0, or if sigma_random is
-        negative.
+        negative, or if sigma_map has the wrong shape.
     """
     if not isinstance(mode, str):
         raise TypeError(f"mode must be a str, got {type(mode).__name__}")
@@ -312,10 +314,20 @@ def bm3d_ring_artifact_removal(
 
     # Validate sigma_map if provided (before creating progress bar)
     sigma_map_full = None
+    map_is_off = False
+    auto_sigma = np.float32(sigma_random) <= AUTO_SIGMA_MAX
     if sigma_map is not None:
         sigma_map_full = np.ascontiguousarray(sigma_map, dtype=np.float32)
         if sigma_map_full.ndim != 3:
             raise ValueError("sigma_map must be 3D for stack input")
+        map_is_off = sigma_map_full.shape == (1, 1, 1)
+        stack_shape = sinogram.shape
+        allowed = [stack_shape, (stack_shape[0], 1, stack_shape[2])]
+        if not map_is_off and sigma_map_full.shape not in allowed:
+            raise ValueError(
+                f"sigma_map must have shape {allowed[0]}, {allowed[1]} or (1, 1, 1), "
+                f"got {sigma_map_full.shape}"
+            )
 
     # Create tqdm bar for batch path (after validation)
     if _use_tqdm:
@@ -376,8 +388,7 @@ def bm3d_ring_artifact_removal(
 
             # 2. Sigma Map Chunk
             if sigma_map_full is not None:
-                shared = sigma_map_full.shape[0] == 1
-                chunk_map = sigma_map_full if shared else sigma_map_full[i:end]
+                chunk_map = sigma_map_full if map_is_off else sigma_map_full[i:end]
             else:
                 # Compute per slice
                 c_n, c_h, c_w = z_chunk.shape
@@ -399,17 +410,14 @@ def bm3d_ring_artifact_removal(
                     z_chunk[k] -= corr
 
             # 4. Run Rust Stack Processing
-            if sigma_random <= AUTO_SIGMA_MAX:
+            if auto_sigma:
                 yhat_final_chunk = np.empty_like(z_chunk)
                 for k in range(z_chunk.shape[0]):
                     slice_k = np.ascontiguousarray(z_chunk[k : k + 1])
                     sigma_k = float(bm3d_rust.estimate_noise_sigma_rust(slice_k[0]))
-                    map_k = (
-                        chunk_map if chunk_map.shape[0] == 1 else chunk_map[k : k + 1]
-                    )
-                    yhat_final_chunk[k] = denoise_chunk(slice_k, map_k, sigma_k, i + k)[
-                        0
-                    ]
+                    map_k = chunk_map if map_is_off else chunk_map[k : k + 1]
+                    result = denoise_chunk(slice_k, map_k, sigma_k, i + k)
+                    yhat_final_chunk[k] = result[0]
             else:
                 yhat_final_chunk = denoise_chunk(z_chunk, chunk_map, sigma_random, i)
 
