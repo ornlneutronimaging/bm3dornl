@@ -38,6 +38,9 @@ pub struct Bm3dParameters {
     show_advanced: bool,
 }
 
+/// A manual sigma at or below this value is estimated from the data.
+const AUTO_SIGMA_MAX: f32 = 1e-6;
+
 impl Default for Bm3dParameters {
     fn default() -> Self {
         let bm3d_default = Bm3dConfig::<f32>::default();
@@ -336,7 +339,7 @@ impl Bm3dParameters {
         ui.horizontal(|ui| {
             ui.label("Sigma:").on_hover_text(
                 "Random noise level of the normalized image (sigma_random).\n\
-                 Auto, or 0, estimates it from each slice.\n\
+                 Auto, or a manual value of 0, estimates it from the data.\n\
                  A manual value also denoises the image itself;\n\
                  too high a value removes sample detail.\n\
                  Supports scientific notation (e.g., 5e-3)",
@@ -363,6 +366,9 @@ impl Bm3dParameters {
                     changed = true;
                 }
             });
+            if !self.auto_sigma && self.sigma_random <= AUTO_SIGMA_MAX {
+                ui.weak("0 = estimated");
+            }
         });
 
         changed

@@ -80,10 +80,15 @@ horizontal angular information.
 
 .. code-block:: python
 
-    # Compare both modes
+    # Generic mode needs a manual noise level: the random-noise standard
+    # deviation divided by the data range, measured here in a region with no
+    # sample
+    air = noisy_sinogram[:, :20]
+    noise_level = air.std() / (noisy_sinogram.max() - noisy_sinogram.min())
     denoised_generic = bm3d_ring_artifact_removal(
         noisy_sinogram,
         mode="generic",
+        sigma_random=noise_level,
     )
 
     denoised_streak = bm3d_ring_artifact_removal(
@@ -96,17 +101,20 @@ horizontal angular information.
 Parameter Tuning
 ----------------
 
-``sigma_random`` is the random-noise level of the normalized data. The default,
-``0.0``, estimates it from each sinogram. A value set by hand also denoises the
-sinogram itself, and a value above the true noise level removes sample detail:
+``sigma_random`` is the random-noise level in units of the data range. The
+default, ``0.0``, estimates it from each sinogram. A value set by hand also
+denoises the sinogram itself, and a value above the true noise level removes
+sample detail:
 
 .. code-block:: python
 
     # Default: noise level estimated from the data
     denoised = bm3d_ring_artifact_removal(sinogram, mode="streak")
 
-    # Manual: noise_level is the random-noise standard deviation divided by
-    # the data range (max - min)
+    # Manual: the random-noise standard deviation divided by the data range,
+    # measured here in a region with no sample
+    air = sinogram[:, :20]
+    noise_level = air.std() / (sinogram.max() - sinogram.min())
     denoised_manual = bm3d_ring_artifact_removal(
         sinogram, mode="streak", sigma_random=noise_level
     )
@@ -159,9 +167,9 @@ Inspect the difference image for removed signal:
     axes[2].set_title('Removed (should show vertical streaks)')
     plt.show()
 
-The difference should contain vertical streaks only. If it shows sample
-structure and ``sigma_random`` was set by hand, lower it or return to the
-default.
+The difference should contain vertical streaks and fine pixel noise. If it
+shows sample structure and ``sigma_random`` was set by hand, lower it or return
+to the default.
 
 Best Practices
 --------------

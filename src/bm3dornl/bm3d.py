@@ -78,10 +78,15 @@ def bm3d_ring_artifact_removal(
         subtract a vertical streak profile before BM3D. Case-insensitive.
         Default: ``"streak"``.
     sigma_random : float, optional
-        Random-noise standard deviation of the min/max-normalized data.
-        Values at or below 1e-6 estimate it from each sinogram. A larger
-        value also denoises the sinogram itself, and a value above the true
-        noise level removes sample detail. Default: 0.0.
+        Random-noise standard deviation. Values at or below 1e-6 estimate it
+        from each sinogram; the estimate is the column-to-column streak
+        amplitude, which suits streak removal and is too low to denoise white
+        noise in ``"generic"`` mode. For single-scale processing a larger
+        value is in units of the data range (max - min, of the whole stack
+        for 3D input); it also denoises the sinogram itself, and a value
+        above the true noise level removes sample detail. For multiscale it
+        is in the units of the log-domain data and sets the streak-detection
+        thresholds. Default: 0.0.
     patch_size : int, optional
         Patch size for block matching. Default: 8.
     step_size : int, optional
@@ -147,12 +152,16 @@ def bm3d_ring_artifact_removal(
         If mode is not a str.
     ValueError
         If multiscale=True with mode other than "streak", if step_size is 0
-        or exceeds patch_size, or if search_step is 0.
+        or exceeds patch_size, if search_step is 0, or if sigma_random is
+        negative.
     """
     if not isinstance(mode, str):
         raise TypeError(f"mode must be a str, got {type(mode).__name__}")
     mode_arg = mode
     mode = mode.lower()
+
+    if not sigma_random >= 0:
+        raise ValueError("sigma_random must be >= 0")
 
     # Validate multiscale + mode combination
     if multiscale and mode != "streak":
@@ -367,7 +376,8 @@ def bm3d_ring_artifact_removal(
 
             # 2. Sigma Map Chunk
             if sigma_map_full is not None:
-                chunk_map = sigma_map_full[i:end]
+                shared = sigma_map_full.shape[0] == 1
+                chunk_map = sigma_map_full if shared else sigma_map_full[i:end]
             else:
                 # Compute per slice
                 c_n, c_h, c_w = z_chunk.shape
@@ -394,9 +404,12 @@ def bm3d_ring_artifact_removal(
                 for k in range(z_chunk.shape[0]):
                     slice_k = np.ascontiguousarray(z_chunk[k : k + 1])
                     sigma_k = float(bm3d_rust.estimate_noise_sigma_rust(slice_k[0]))
-                    yhat_final_chunk[k] = denoise_chunk(
-                        slice_k, chunk_map[k : k + 1], sigma_k, i + k
-                    )[0]
+                    map_k = (
+                        chunk_map if chunk_map.shape[0] == 1 else chunk_map[k : k + 1]
+                    )
+                    yhat_final_chunk[k] = denoise_chunk(slice_k, map_k, sigma_k, i + k)[
+                        0
+                    ]
             else:
                 yhat_final_chunk = denoise_chunk(z_chunk, chunk_map, sigma_random, i)
 

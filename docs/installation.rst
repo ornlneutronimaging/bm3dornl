@@ -73,5 +73,5 @@ After a pip install, start Python with ``python``. In a clone, use
     import numpy as np
 
     test_image = np.random.rand(100, 100).astype(np.float32)
-    result = bm3d_ring_artifact_removal(test_image, mode="generic")
+    result = bm3d_ring_artifact_removal(test_image, mode="generic", sigma_random=0.1)
     print(f"Input shape: {test_image.shape}, Output shape: {result.shape}")

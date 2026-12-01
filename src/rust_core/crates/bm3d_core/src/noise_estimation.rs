@@ -57,7 +57,6 @@ fn sample_columns_evenly<F: Bm3dFloat>(data: ArrayView2<F>, sample_cols: usize) 
 ///
 /// The result is the vertical-streak amplitude — the sinogram signature of
 /// ring artifacts. The pipeline uses it to fill in `sigma_random` when the
-/// caller sets it to 0.0 (the default is 0.1).
 pub fn estimate_noise_sigma<F: Bm3dFloat>(sinogram: ArrayView2<F>) -> F {
     let (_rows, cols) = sinogram.dim();
     let sampled_storage = match resolve_sigma_est_max_columns() {
@@ -127,78 +126,33 @@ pub(crate) fn gaussian_filter_1d_vertical_recursive<F: Bm3dFloat>(
     }
 
     let (b0, b1, b2, b3, gain) = recursive_gaussian_coefficients(sigma_v);
-    let b0f = F::from_f64_c(b0);
-    let b1f = F::from_f64_c(b1);
-    let b2f = F::from_f64_c(b2);
-    let b3f = F::from_f64_c(b3);
-    let gain_f = F::from_f64_c(gain);
-
     let mut output = Array2::zeros((rows, cols));
-    let mut forward = vec![F::zero(); rows];
+    // The recurrence runs in f64: `gain` is a small difference of large terms,
+    // and f32 loses it for the sigma of a sinogram taller than about 1000 rows.
+    let mut column = vec![0.0f64; rows];
 
-    // `data` is the caller's array. The fast path indexes it as a row-major
-    // slice, so it needs standard layout (`as_slice`).
-    if let (Some(data_slice), Some(output_slice)) =
-        (data.as_slice(), output.as_slice_memory_order_mut())
-    {
-        for c in 0..cols {
-            let x0 = data_slice[c];
-            let mut f1 = x0;
-            let mut f2 = x0;
-            let mut f3 = x0;
-
-            for r in 0..rows {
-                let x = data_slice[r * cols + c];
-                let rec = (b1f * f1 + b2f * f2 + b3f * f3) / b0f;
-                let f0 = gain_f * x + rec;
-                forward[r] = f0;
-                f3 = f2;
-                f2 = f1;
-                f1 = f0;
-            }
-
-            let mut b1s = forward[rows - 1];
-            let mut b2s = b1s;
-            let mut b3s = b1s;
-            for r in (0..rows).rev() {
-                let x = forward[r];
-                let rec = (b1f * b1s + b2f * b2s + b3f * b3s) / b0f;
-                let y = gain_f * x + rec;
-                output_slice[r * cols + c] = y;
-                b3s = b2s;
-                b2s = b1s;
-                b1s = y;
-            }
+    for c in 0..cols {
+        for (r, value) in column.iter_mut().enumerate() {
+            *value = data[[r, c]].to_f64().unwrap_or(f64::NAN);
         }
-    } else {
-        for c in 0..cols {
-            let x0 = data[[0, c]];
-            let mut f1 = x0;
-            let mut f2 = x0;
-            let mut f3 = x0;
 
-            for r in 0..rows {
-                let x = data[[r, c]];
-                let rec = (b1f * f1 + b2f * f2 + b3f * f3) / b0f;
-                let f0 = gain_f * x + rec;
-                forward[r] = f0;
-                f3 = f2;
-                f2 = f1;
-                f1 = f0;
-            }
+        let (mut f1, mut f2, mut f3) = (column[0], column[0], column[0]);
+        for value in column.iter_mut() {
+            let f0 = gain * *value + (b1 * f1 + b2 * f2 + b3 * f3) / b0;
+            *value = f0;
+            f3 = f2;
+            f2 = f1;
+            f1 = f0;
+        }
 
-            let mut b1s = forward[rows - 1];
-            let mut b2s = b1s;
-            let mut b3s = b1s;
-            for r in (0..rows).rev() {
-                let x = forward[r];
-                let rec = (b1f * b1s + b2f * b2s + b3f * b3s) / b0f;
-                let y = gain_f * x + rec;
-                output[[r, c]] = y;
-                b3s = b2s;
-                b2s = b1s;
-                b1s = y;
-            }
+        let last = column[rows - 1];
+        let (mut b1s, mut b2s, mut b3s) = (last, last, last);
+        for r in (0..rows).rev() {
+            let y = gain * column[r] + (b1 * b1s + b2 * b2s + b3 * b3s) / b0;
+            output[[r, c]] = F::from_f64_c(y);
+            b3s = b2s;
+            b2s = b1s;
+            b1s = y;
         }
     }
 
@@ -258,7 +212,9 @@ fn median_of_slice<F: Bm3dFloat>(data: &mut [F]) -> F {
     let mid = len / 2;
 
     // select_nth_unstable finds the median in O(n)
-    let (_, &mut median, _) = data.select_nth_unstable_by(mid, |a, b| a.partial_cmp(b).unwrap());
+    let (_, &mut median, _) = data.select_nth_unstable_by(mid, |a, b| {
+        a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     if len % 2 == 1 {
         median
@@ -427,5 +383,43 @@ mod tests {
         let img = Array2::<f32>::zeros((8, 0));
         let sigma_est = estimate_noise_sigma(img.view());
         assert_eq!(sigma_est, 0.0);
+    }
+
+    /// A column-constant image passes the vertical filter unchanged, so the
+    /// estimate must not depend on the height or the precision.
+    #[test]
+    fn estimate_is_stable_for_tall_sinograms_in_f32() {
+        let width = 256;
+        let mut rng = StdRng::seed_from_u64(7);
+        let normal = Normal::new(0.0f64, 0.01).unwrap();
+        let streaks: Vec<f64> = (0..width).map(|_| normal.sample(&mut rng)).collect();
+        let estimate = |height: usize| {
+            let img64 = Array2::from_shape_fn((height, width), |(_, c)| 0.5 + streaks[c]);
+            let img32 = img64.mapv(|v| v as f32);
+            (
+                f64::from(estimate_noise_sigma(img32.view())),
+                estimate_noise_sigma(img64.view()),
+            )
+        };
+        let (short32, short64) = estimate(256);
+        for height in [1024, 4096, 8192] {
+            let (tall32, tall64) = estimate(height);
+            assert!(
+                (tall64 - short64).abs() < 1e-6 * short64,
+                "f64 at {height}: {tall64}"
+            );
+            assert!(
+                (tall32 - short32).abs() < 1e-3 * short32,
+                "f32 at {height}: {tall32}"
+            );
+        }
+        assert!((short32 - short64).abs() < 1e-3 * short64);
+    }
+
+    #[test]
+    fn estimate_does_not_panic_on_nan() {
+        let mut img = Array2::<f32>::from_elem((32, 32), 0.5);
+        img[[3, 4]] = f32::NAN;
+        let _ = estimate_noise_sigma(img.view());
     }
 }

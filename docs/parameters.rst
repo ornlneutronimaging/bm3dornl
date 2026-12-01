@@ -35,19 +35,28 @@ Noise Parameters
      - Description
    * - ``sigma_random``
      - ``0.0``
-     - Random-noise standard deviation of the min/max-normalized data. ``0.0``
-       estimates it from each sinogram.
+     - Random-noise standard deviation in units of the data range (max - min,
+       of the whole stack for 3D input). ``0.0`` estimates it from each
+       sinogram.
+
+**The automatic estimate:**
+
+The estimate is the column-to-column streak amplitude. It suits streak
+removal. It is too low to denoise white noise, so ``"generic"`` mode needs a
+value set by hand.
 
 **Setting sigma_random by hand:**
 
-A value above zero also denoises the sinogram itself, in every mode. A value
-above the true noise level removes sample detail and blurs the reconstruction.
+In single-scale processing a value above zero also denoises the sinogram
+itself. A value above the true noise level removes sample detail and blurs the
+reconstruction. In multiscale processing the value is in the units of the
+log-domain data and sets the streak-detection thresholds.
 
 .. tip::
 
    Check the difference image (input - output). In streak mode it should show
-   vertical stripes only. Sample structure in it means ``sigma_random`` is too
-   high.
+   vertical stripes and fine pixel noise. Sample structure in it means
+   ``sigma_random`` is too high.
 
 Block Matching Parameters
 -------------------------

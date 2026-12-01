@@ -820,8 +820,9 @@ fn compute_mad_internal<F: Bm3dFloat>(data: ArrayView2<F>) -> F {
     // Median
     let len = flat_data.len();
     let mid = len / 2;
-    let (_, &mut median, _) =
-        flat_data.select_nth_unstable_by(mid, |a, b| a.partial_cmp(b).unwrap());
+    let (_, &mut median, _) = flat_data.select_nth_unstable_by(mid, |a, b| {
+        a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+    });
     let median_val = if len % 2 == 1 {
         median
     } else {
@@ -834,8 +835,9 @@ fn compute_mad_internal<F: Bm3dFloat>(data: ArrayView2<F>) -> F {
 
     // Deviations
     let mut deviations: Vec<F> = flat_data.iter().map(|&x| (x - median_val).abs()).collect();
-    let (_, &mut dev_median, _) =
-        deviations.select_nth_unstable_by(mid, |a, b| a.partial_cmp(b).unwrap());
+    let (_, &mut dev_median, _) = deviations.select_nth_unstable_by(mid, |a, b| {
+        a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+    });
     if len % 2 == 1 {
         dev_median
     } else {
