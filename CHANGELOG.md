@@ -20,7 +20,8 @@
 - **Behavior change:** `sigma_random` defaults to `0.0` in Python and in
   `Bm3dConfig`, which estimates the noise level from each sinogram. The old
   default, `0.1`, also denoised the sinogram itself and removed sample
-  detail on measured data. Pass `sigma_random=0.1` for the old output.
+  detail on measured data. Pass `sigma_random=0.1` for the old single-scale
+  output.
   - The estimate is the column-to-column streak amplitude. Generic mode
     needs a manual `sigma_random` to denoise white noise.
   - Multiscale takes its streak-detection thresholds from the estimate in
@@ -50,9 +51,14 @@
 
 ### Fixed
 
-- A `sigma_map` of shape `(1, 1, 1)` applies to every slice and batch of a
-  stack. It failed after the first batch.
-- A NaN in the input no longer aborts automatic noise estimation.
+- A `sigma_map` of shape `(1, 1, 1)`, which turns the local map off,
+  applies to every slice and batch of a stack. It failed after the first
+  batch. Any other `sigma_map` shape than `(N, H, W)` or `(N, 1, W)` raises
+  `ValueError` before processing.
+- A NaN in the input no longer aborts automatic noise estimation; the
+  estimate excludes non-finite samples.
+- `sigma_random` values that round to `1e-6` in float32 are estimated for
+  stacks, as they are for 2D input.
 
 ### Documentation
 

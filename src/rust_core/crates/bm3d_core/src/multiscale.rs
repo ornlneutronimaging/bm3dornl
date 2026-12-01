@@ -812,7 +812,8 @@ fn convolve_1d_horizontal_internal<F: Bm3dFloat>(data: ArrayView2<F>, kernel: &[
 }
 
 fn compute_mad_internal<F: Bm3dFloat>(data: ArrayView2<F>) -> F {
-    let mut flat_data: Vec<F> = data.iter().cloned().collect();
+    // Non-finite samples are excluded; a NaN has no place in an ordering.
+    let mut flat_data: Vec<F> = data.iter().cloned().filter(|v| v.is_finite()).collect();
     if flat_data.is_empty() {
         return F::zero();
     }

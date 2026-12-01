@@ -100,7 +100,7 @@ def test_stack_estimates_on_the_normalized_streak_subtracted_slice(monkeypatch):
     bm3d_ring_artifact_removal(stack)
 
     low, high = float(stack.min()), float(stack.max())
-    for image, slice_ in zip(seen, stack):
+    for image, slice_ in zip(seen, stack, strict=True):
         normalized = (slice_ - low) / (high - low)
         profile = bm3d_module.estimate_streak_profile(
             normalized, sigma_smooth=3.0, iterations=2
@@ -116,6 +116,21 @@ def test_shared_sigma_map_serves_every_slice_and_batch():
             stack, sigma_random=sigma, sigma_map=shared, batch_size=2
         )
         assert out.shape == stack.shape
+
+
+def test_sigma_map_with_too_few_slices_is_rejected_for_any_batch_size():
+    stack = np.stack([structured_sinogram(s) for s in range(4)])
+    short = np.zeros((3, 1, stack.shape[2]), dtype=np.float32)
+    for batch_size in (2, 4):
+        with pytest.raises(ValueError, match="sigma_map must have shape"):
+            bm3d_ring_artifact_removal(stack, sigma_map=short, batch_size=batch_size)
+
+
+def test_stack_and_2d_agree_on_the_auto_cutoff(monkeypatch):
+    calls = record_stack_kernels(monkeypatch)
+    stack = np.stack([structured_sinogram(s) for s in range(2)])
+    bm3d_ring_artifact_removal(stack, sigma_random=1.00000001e-6)
+    assert calls["estimates"] == 2
 
 
 @pytest.mark.parametrize("shape", [(48, 64), (2, 48, 64)])

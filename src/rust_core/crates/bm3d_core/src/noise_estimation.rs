@@ -232,8 +232,8 @@ fn median_of_slice<F: Bm3dFloat>(data: &mut [F]) -> F {
 }
 
 fn compute_mad<F: Bm3dFloat>(data: ArrayView2<F>) -> F {
-    // Flatten once and reuse the same buffer for absolute deviations.
-    let mut values: Vec<F> = data.iter().copied().collect();
+    // Non-finite samples are excluded; a NaN has no place in an ordering.
+    let mut values: Vec<F> = data.iter().copied().filter(|v| v.is_finite()).collect();
     let median = median_of_slice(&mut values);
     for v in &mut values {
         *v = (*v - median).abs();
@@ -418,9 +418,16 @@ mod tests {
     }
 
     #[test]
-    fn estimate_does_not_panic_on_nan() {
-        let mut img = Array2::<f32>::from_elem((32, 32), 0.5);
-        img[[3, 4]] = f32::NAN;
-        let _ = estimate_noise_sigma(img.view());
+    fn estimate_excludes_the_columns_a_nan_reaches() {
+        let streaks = generate_vertical_streaks(64, 256, 0.05, 11);
+        let clean = estimate_noise_sigma(streaks.view());
+        let mut with_nan = streaks.clone();
+        with_nan[[16, 100]] = f32::NAN;
+        let estimate = estimate_noise_sigma(with_nan.view());
+        assert!(estimate.is_finite());
+        assert!(
+            (estimate - clean).abs() < 0.2 * clean,
+            "{estimate} vs {clean}"
+        );
     }
 }
