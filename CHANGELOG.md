@@ -18,15 +18,25 @@
 ### Changed
 
 - **Behavior change:** `sigma_random` defaults to `0.0` in Python and in
-  `Bm3dConfig`, which estimates the random-noise level from each sinogram.
-  The old default, `0.1`, also denoised the sinogram itself and removed
-  sample detail on measured data. Pass `sigma_random=0.1` for the old
-  output.
+  `Bm3dConfig`, which estimates the noise level from each sinogram. The old
+  default, `0.1`, also denoised the sinogram itself and removed sample
+  detail on measured data. Pass `sigma_random=0.1` for the old output.
+  - The estimate is the column-to-column streak amplitude. Generic mode
+    needs a manual `sigma_random` to denoise white noise.
+  - Multiscale takes its streak-detection thresholds from the estimate in
+    place of fixed values derived from 0.1.
 - **Behavior change:** a single-scale 3D stack estimates the noise level for
   each slice when `sigma_random` is at or below `1e-6`. It used the value as
-  given before, without an estimate.
+  given before, without an estimate. A negative `sigma_random` raises
+  `ValueError` for stacks, as it does for 2D input.
+- **Behavior change:** automatic noise estimation runs its vertical filter
+  in double precision. In single precision it overestimated the level on
+  sinograms taller than about 1000 rows, increasingly with height. Estimates
+  for shorter float32 sinograms change in the third digit. This affects
+  streak mode with automatic sigma, multiscale and the GUI.
 - GUI: the Sigma tooltip explains that a manual value also denoises the
-  image and that too high a value removes sample detail.
+  image and that too high a value removes sample detail. A manual value of 0
+  is labeled as estimated.
 - **Breaking for Rust users:** `bm3d_core` uses `ndarray` 0.17. Crates that
   pass arrays to it need `ndarray` 0.17 as well. Python and GUI output are
   unchanged (#188).
@@ -38,11 +48,18 @@
   contrast in the light and dark themes. The "Viewing" label in the top bar
   is plain text (#186).
 
+### Fixed
+
+- A `sigma_map` of shape `(1, 1, 1)` applies to every slice and batch of a
+  stack. It failed after the first batch.
+- A NaN in the input no longer aborts automatic noise estimation.
+
 ### Documentation
 
 - The README, tutorial, parameter and GUI pages use the default
   `sigma_random` in their examples and describe how to recognize a value
-  that is too high. The numeric `sigma_random` guidelines are removed.
+  that is too high. The numeric `sigma_random` guidelines are removed, in
+  the tutorial notebook too.
 - The GUI page describes the Multiscale Streak input data choice,
   Transmission or Attenuation, and the result of choosing the wrong one
   (#179).

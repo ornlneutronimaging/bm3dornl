@@ -85,6 +85,57 @@ def test_stack_default_estimates_sigma_for_each_slice(monkeypatch):
     assert progress == [(1, 3), (2, 3), (3, 3)]
 
 
+def test_stack_estimates_on_the_normalized_streak_subtracted_slice(monkeypatch):
+    stack = np.stack([structured_sinogram(s) for s in range(2)])
+    seen = []
+    real_estimate = bm3d_module.bm3d_rust.estimate_noise_sigma_rust
+
+    def recording_estimate(image):
+        seen.append(image.copy())
+        return real_estimate(image)
+
+    monkeypatch.setattr(
+        bm3d_module.bm3d_rust, "estimate_noise_sigma_rust", recording_estimate
+    )
+    bm3d_ring_artifact_removal(stack)
+
+    low, high = float(stack.min()), float(stack.max())
+    for image, slice_ in zip(seen, stack):
+        normalized = (slice_ - low) / (high - low)
+        profile = bm3d_module.estimate_streak_profile(
+            normalized, sigma_smooth=3.0, iterations=2
+        )
+        np.testing.assert_allclose(image, normalized - profile, atol=1e-6)
+
+
+def test_shared_sigma_map_serves_every_slice_and_batch():
+    stack = np.stack([structured_sinogram(s) for s in range(3)])
+    shared = np.zeros((1, 1, 1), dtype=np.float32)
+    for sigma in (0.0, 0.01):
+        out = bm3d_ring_artifact_removal(
+            stack, sigma_random=sigma, sigma_map=shared, batch_size=2
+        )
+        assert out.shape == stack.shape
+
+
+@pytest.mark.parametrize("shape", [(48, 64), (2, 48, 64)])
+@pytest.mark.parametrize("kwargs", [{}, {"multiscale": True}, {"mode": "generic"}])
+def test_negative_sigma_is_rejected_everywhere(shape, kwargs):
+    with pytest.raises(ValueError, match="sigma_random must be >= 0"):
+        bm3d_ring_artifact_removal(
+            np.ones(shape, np.float32), sigma_random=-0.1, **kwargs
+        )
+
+
+def test_nan_input_does_not_abort_the_default_stack_call():
+    stack = np.stack([structured_sinogram(s) for s in range(2)])
+    stack[0, 5, 7] = np.nan
+    out = bm3d_ring_artifact_removal(
+        stack, mode="generic", sigma_map=np.zeros((1, 1, 1), np.float32)
+    )
+    assert out.shape == stack.shape
+
+
 def test_stack_with_manual_sigma_does_not_estimate(monkeypatch):
     calls = record_stack_kernels(monkeypatch)
     stack = np.stack([structured_sinogram(s) for s in range(3)])
