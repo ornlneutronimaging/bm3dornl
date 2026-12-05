@@ -75,12 +75,25 @@ jobs:
             3.14
           architecture: ${{ matrix.python-arch }}
 
+      # The runner image also carries newer Pythons; name the three that Linux and
+      # macOS build for, from the tool cache setup-python filled.
+      - name: Find interpreters
+        id: interpreters
+        shell: bash
+        run: |
+          cache=$(cygpath -u "$RUNNER_TOOL_CACHE")
+          paths=""
+          for v in 3.12 3.13 3.14; do
+            exe=$(ls -d "$cache"/Python/"$v".*/${{ matrix.python-arch }}/python.exe | sort -V | tail -1)
+            paths="$paths $(cygpath -w "$exe")"
+          done
+          echo "paths=$paths" >> "$GITHUB_OUTPUT"
+
       - name: Build wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           target: ${{ matrix.target }}
-          # Interpreters come from setup-python above; requires-python skips older ones.
-          args: --release --out dist --find-interpreter
+          args: --release --out dist -i ${{ steps.interpreters.outputs.paths }}
 
       - name: Smoke test the wheel
         shell: bash
