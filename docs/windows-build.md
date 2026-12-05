@@ -2,7 +2,8 @@
 
 Working notes for shipping bm3dornl on Windows: the GUI (`bm3dornl-gui.exe`), the
 `bm3dornl-gui` bin wheel, and the `bm3dornl` Python library wheel. Status as of
-2026-12-05, written while surveying the port. Not part of the Sphinx docs.
+2026-12-05, written while surveying the port. First native CI run (both arches, all
+jobs green): https://github.com/ornlneutronimaging/bm3dornl/actions/runs/47579798577 Not part of the Sphinx docs.
 
 ## TL;DR
 
@@ -28,9 +29,11 @@ Working notes for shipping bm3dornl on Windows: the GUI (`bm3dornl-gui.exe`), th
 | same, after the Cargo.toml fix | x64 gnu | compiles (HDF5 2.2.0 and zlib built with mingw) | Linux + mingw-w64 |
 | `cargo build -p bm3d_gui_egui --release` | x64 gnu | links: 26.7 MB PE32+ exe, imports only system DLLs | Linux + mingw-w64 |
 | eframe 0.37 + wgpu 30 + rfd 0.18 + tiff + image + bm3d_core (probe crate, same lockfile) | arm64 msvc | compiles | Linux, cross |
-| HDF5 + zlib C build | arm64 msvc | **not tried** (needs MSVC ARM64 tools / Windows SDK) | run on `windows-11-arm` or Parallels |
+| Native GUI build, `--help` runs | x64 msvc | builds in CI; 43.7 MB exe, 11 MB zip | `windows-latest` (Windows Server 2025, VS 2026, Rust 1.100.1, CMake 4.5.0) |
+| Native GUI build incl. HDF5 + zlib, `--help` runs | arm64 msvc | builds in CI in 10 min; 42.4 MB exe, 10 MB zip | `windows-11-arm` (Windows 11 26200, VS 2026, CMake 4.5.1) |
+| `bm3dornl` wheels cp312 to cp315, `bm3dornl-gui` bin wheel | x64 + arm64 msvc | build in CI (`win_amd64`, `win_arm64`) | same runners |
 | GUI on Linux after the change | x86_64 linux | clippy clean, 17 tests pass, `threadsafe` still on | Linux native |
-| Running the exe | any | **not tried**; Wine 9 crashed on start in the build container | needs real Windows |
+| Opening a window, GPU, HDF5 files | any | **not tried**: CI runners have no interactive desktop; Wine 9 crashed in the build container | your two machines |
 
 Local cross commands used (Linux host):
 
@@ -119,8 +122,10 @@ Runs on manual dispatch and on pushes to the survey branch. Two jobs, each a mat
 
 - **gui**: `cargo build -p bm3d_gui_egui --release --target <t>`, `--help` smoke test,
   zip `bm3dornl-<ver>-windows-<arch>.zip`, upload artifact.
-- **wheels**: `maturin build` for `bm3dornl` (`--find-interpreter`, 3.12 to 3.14) and for
-  `bm3dornl-gui` (bin wheel).
+- **wheels**: `maturin build` for `bm3dornl` and for `bm3dornl-gui` (bin wheel), then a
+  Python 3.12 venv installs the fresh wheels and runs a small denoise and `bm3dornl-gui --help`.
+  `--find-interpreter` also picked up the runner's CPython 3.15; for releases pass
+  `-i python3.12 python3.13 python3.14` to match `build.yml`, or decide to add 3.15.
 
 Critical environment for every Windows job:
 
