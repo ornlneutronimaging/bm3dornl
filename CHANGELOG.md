@@ -4,6 +4,8 @@
 
 ### Added
 
+- Windows wheels for x86_64 and ARM64, Python 3.12 to 3.14. The GUI is not
+  built for Windows yet.
 - GUI: TIFF stacks and TIFF sequences with 16-bit float pixels load, in the
   usual BlackIsZero layout (#185).
 - GUI keyboard shortcuts: Cmd+O opens a file, Cmd+S saves, Cmd+Enter
