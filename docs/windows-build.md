@@ -32,6 +32,7 @@ jobs green): https://github.com/ornlneutronimaging/bm3dornl/actions/runs/4757979
 | Native GUI build, `--help` runs | x64 msvc | builds in CI; 43.7 MB exe, 11 MB zip | `windows-latest` (Windows Server 2025, VS 2026, Rust 1.100.1, CMake 4.5.0) |
 | Native GUI build incl. HDF5 + zlib, `--help` runs | arm64 msvc | builds in CI in 10 min; 42.4 MB exe, 10 MB zip | `windows-11-arm` (Windows 11 26200, VS 2026, CMake 4.5.1) |
 | `bm3dornl` wheels cp312 to cp315, `bm3dornl-gui` bin wheel | x64 + arm64 msvc | build in CI (`win_amd64`, `win_arm64`) | same runners |
+| Fresh wheels installed in a 3.12 venv, 64x256 denoise, `bm3dornl-gui --help` | x64 + arm64 msvc | pass | same runners, run 47581314471 |
 | GUI on Linux after the change | x86_64 linux | clippy clean, 17 tests pass, `threadsafe` still on | Linux native |
 | Opening a window, GPU, HDF5 files | any | **not tried**: CI runners have no interactive desktop; Wine 9 crashed in the build container | your two machines |
 
