@@ -1,0 +1,130 @@
+name: Windows Build (draft)
+
+# DRAFT: native Windows builds for x86-64 and ARM64.
+# It runs on manual dispatch and on pushes to the survey branch only, so it does not
+# touch the tag-driven release yet. See docs/windows-build.md for the steps and for
+# how to fold these jobs into gui.yml / build.yml for releases.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/project-thread-uuxvp0'] # survey branch only; drop before merging
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Build zlib from source and link it statically instead of picking up a vcpkg DLL.
+  LIBZ_SYS_STATIC: "1"
+  # Static MSVC runtime everywhere, so users need no VC++ Redistributable.
+  # The Rust side and the HDF5 CMake build must agree, or the link fails (LNK2038).
+  RUSTFLAGS: "-C target-feature=+crt-static"
+  CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
+
+jobs:
+  gui:
+    name: GUI ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm # native ARM64 runner, free for public repos
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Show toolchain
+        shell: pwsh
+        run: |
+          rustc -vV
+          cmake --version
+          $env:PROCESSOR_ARCHITECTURE
+
+      - name: Build GUI
+        working-directory: src/rust_core
+        run: cargo build -p bm3d_gui_egui --release --target ${{ matrix.target }}
+
+      - name: Smoke test (--help)
+        shell: pwsh
+        run: |
+          $exe = "src/rust_core/target/${{ matrix.target }}/release/bm3dornl-gui.exe"
+          & $exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          (Get-Item $exe).Length / 1MB
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_NAME -like 'v*') { $env:GITHUB_REF_NAME.TrimStart('v') } else { 'dev' }
+          $name = "bm3dornl-$version-windows-${{ matrix.arch }}"
+          New-Item -ItemType Directory -Path $name | Out-Null
+          Copy-Item "src/rust_core/target/${{ matrix.target }}/release/bm3dornl-gui.exe" "$name/bm3dornl.exe"
+          Copy-Item LICENSE "$name/LICENSE.txt"
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+
+      - name: Upload zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-windows-${{ matrix.arch }}
+          path: "*.zip"
+
+  wheels:
+    name: Wheels ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            py-arch: x64
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            py-arch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: |
+            3.12
+            3.13
+            3.14
+          architecture: ${{ matrix.py-arch }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Install maturin
+        run: python -m pip install "maturin>=1.0,<2.0"
+
+      # bm3dornl (library): pure Rust core, one wheel per Python version.
+      - name: Build bm3dornl wheels
+        run: maturin build --release --target ${{ matrix.target }} --out dist --find-interpreter
+
+      # bm3dornl-gui: bin wheel, needs the same static-CRT/HDF5 settings as the GUI job.
+      - name: Build bm3dornl-gui wheel
+        working-directory: src/rust_core/crates/bm3d_gui_egui
+        run: maturin build --release --target ${{ matrix.target }} --out ../../../../dist
+
+      - name: Upload wheels
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-windows-${{ matrix.arch }}
+          path: dist/*.whl
