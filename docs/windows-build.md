@@ -1,9 +1,12 @@
 # Windows builds (x86-64 and ARM64)
 
-Working notes for shipping bm3dornl on Windows: the GUI (`bm3dornl-gui.exe`), the
-`bm3dornl-gui` bin wheel, and the `bm3dornl` Python library wheel. Status as of
-2026-12-05, written while surveying the port. First native CI run (both arches, all
-jobs green): https://github.com/ornlneutronimaging/bm3dornl/actions/runs/47579798577 Not part of the Sphinx docs.
+Notes for shipping bm3dornl on Windows: the GUI (`bm3dornl-gui.exe`), the
+`bm3dornl-gui` bin wheel, and the `bm3dornl` Python library wheel. Not part of the
+Sphinx docs.
+
+Status 2026-12-06: the Windows jobs are part of the release workflows (`build.yml`,
+`gui.yml`); the draft `windows.yml` is retired. First native CI run of the draft:
+https://github.com/ornlneutronimaging/bm3dornl/actions/runs/47579798577
 
 ## TL;DR
 
@@ -16,8 +19,8 @@ jobs green): https://github.com/ornlneutronimaging/bm3dornl/actions/runs/4757979
    `windows-11-arm` (ARM64). No cross-compiling in CI.
 4. Link the MSVC runtime statically (`+crt-static` plus
    `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`) so users need no VC++ Redistributable.
-5. Ship a portable zip per arch first; add an installer and code signing after testers
-   confirm it runs.
+5. A release ships a portable zip per arch, the `bm3dornl-gui` wheel and the
+   `bm3dornl` wheels. Add an installer and code signing after testers confirm it runs.
 
 ## What was verified, and how
 
@@ -115,20 +118,25 @@ or version resource. Add a `bm3dornl.ico` (16 to 256 px) to `resources/` and a W
 `build.rs` using the `winresource` (or `embed-resource`) crate to embed the icon, product
 name, version and copyright.
 
-## CI (draft: `.github/workflows/windows.yml`)
+## Release CI
 
-Runs on manual dispatch and on pushes to the survey branch. Two jobs, each a matrix over
-`windows-latest` / `x86_64-pc-windows-msvc` and `windows-11-arm` /
-`aarch64-pc-windows-msvc`:
+Windows is built by the same workflows as Linux and macOS. Both run on a `v*` tag and
+can be started by hand (`workflow_dispatch`) on any branch.
 
-- **gui**: `cargo build -p bm3d_gui_egui --release --target <t>`, `--help` smoke test,
-  zip `bm3dornl-<ver>-windows-<arch>.zip`, upload artifact.
-- **wheels**: `maturin build` for `bm3dornl` and for `bm3dornl-gui` (bin wheel), then a
-  Python 3.12 venv installs the fresh wheels and runs a small denoise and `bm3dornl-gui --help`.
-  `--find-interpreter` also picked up the runner's CPython 3.15; for releases pass
-  `-i python3.12 python3.13 python3.14` to match `build.yml`, or decide to add 3.15.
+| Workflow | Job | Runners | Produces | Goes to |
+|---|---|---|---|---|
+| `build.yml` (called by `release.yml`) | `windows` | `windows-latest` x64, `windows-11-arm` ARM64 | `bm3dornl` wheels cp312 to cp314, `win_amd64` / `win_arm64` | PyPI, GitHub release |
+| `gui.yml` | `build-windows` | same | `bm3dornl-<ver>-windows-<arch>.zip` (portable exe) and the `bm3dornl-gui` bin wheel | zip to the GitHub release, wheel to PyPI (`bm3dornl-gui`) |
 
-Critical environment for every Windows job:
+Each job smoke-tests what it built: the library wheel runs a small denoise, the exe
+and the GUI wheel run `--help`. CI runners have no interactive desktop, so the window,
+the GPU path and real HDF5 files are only checked on a real machine (test checklist below).
+
+`build.yml` picks Python 3.12, 3.13 and 3.14 by path from the tool cache. The runner
+image also carries a newer Python, which `--find-interpreter` would pick up.
+
+Critical environment for the GUI job (job level, never workflow level, because
+`+crt-static` would break the Linux and macOS builds):
 
 ```yaml
 env:
@@ -140,25 +148,20 @@ env:
 If the Rust side and the HDF5 CMake build disagree about the runtime, the link fails with
 `LNK2038: mismatch detected for 'RuntimeLibrary'`.
 
-### Folding into the release later
+To build test zips without a release, run "GUI Build" from the Actions tab on the branch
+(or `gh api -X POST repos/ornlneutronimaging/bm3dornl/actions/workflows/gui.yml/dispatches -f ref=<branch>`)
+and download the `gui-windows-x64` / `gui-windows-arm64` artifacts. The publish and
+release-upload jobs only run on a tag.
 
-1. In `gui.yml`: add the `gui` matrix as `build-windows`, add it to
-   `upload-release-assets.needs`, and download `gui-windows-*` artifacts there.
-2. In `gui.yml`: add Windows bin wheels to `publish-pypi` (`gui-wheel-windows-*`).
-3. In `build.yml`: add the library wheels job so `release.yml` publishes `win_amd64` and
-   `win_arm64` wheels. Today Windows users of `pip install bm3dornl` fall back to the sdist
-   and need a Rust toolchain.
-4. Update `pyproject.toml` classifiers for both packages with
-   `Operating System :: Microsoft :: Windows` and `Environment :: Win32 (MS Windows)`.
-5. Drop the `push: branches:` trigger from the draft workflow.
-6. Add signing (below) before the first public Windows release if possible.
+Not done yet: code signing (below), an `.ico` and version resource, hiding the console
+window, and an installer.
 
 ## Packaging options
 
 | Option | Effort | Pros | Cons |
 |---|---|---|---|
-| Portable zip per arch | low (in draft CI) | No install, no admin, easy to test | User picks the right arch; no Start menu entry |
-| `bm3dornl-gui` wheel (`pip install bm3dornl[gui]`) | low (in draft CI) | Same channel as Linux/macOS today | Needs Python |
+| Portable zip per arch | done (release CI) | No install, no admin, easy to test | User picks the right arch; no Start menu entry |
+| `bm3dornl-gui` wheel (`pip install bm3dornl[gui]`) | done (release CI) | Same channel as Linux/macOS today | Needs Python |
 | Inno Setup installer | medium | Per-user install, Start menu, one installer can carry both arches (`ArchitecturesAllowed`) | Script to maintain |
 | MSI via cargo-wix | medium | Standard for IT-managed machines | One MSI per arch, WiX toolchain |
 | MSIX | high | Clean install/uninstall | Must be signed; awkward outside the Store |
@@ -180,35 +183,29 @@ machines; winget after signing.
   GitHub Action), or an OV certificate on a cloud HSM.
 - Sign the exe inside the zip and the installer itself.
 
-## Test plan
+## Test checklist
 
-Both machines get the same zip from the CI artifact (or a local build).
+Get the zips from a "GUI Build" run's artifacts (or the release). Record pass or fail
+and what you saw for each line.
 
-### Parallels, Windows 11 ARM64
+### Parallels, Windows 11 ARM64 (`bm3dornl-<ver>-windows-arm64.zip`)
 
-1. Confirm the VM is ARM64: `echo %PROCESSOR_ARCHITECTURE%` prints `ARM64`.
-2. Unzip `bm3dornl-dev-windows-arm64.zip`, run `bm3dornl.exe --help` in a terminal.
-3. Double-click `bm3dornl.exe`; note the SmartScreen prompt and whether a console opens.
-4. Renderer: run in a terminal with `set RUST_LOG=wgpu_core=info,egui_wgpu=info` and note
-   the backend and adapter. Then repeat with `set WGPU_BACKEND=gl` and
-   `set WGPU_BACKEND=dx12`. Note which start, and whether panning/zooming feels smooth
-   (software WARP will be visibly slow).
-5. Open a known HDF5 sinogram (one you use on macOS), browse the tree, pick the dataset.
-6. Run BM3D with default parameters; compare the result with the macOS build on the same
-   file (same parameters should give the same output, to rounding).
-7. Open and save a TIFF stack; reopen the saved file.
-8. Paths with spaces and non-ASCII characters (for example `C:\Users\<you>\Données\`).
-9. Also try the x64 zip under Prism emulation, to know what happens if a user grabs the
-   wrong one.
+- [ ] `echo %PROCESSOR_ARCHITECTURE%` prints `ARM64`.
+- [ ] `bm3dornl.exe --help` in a terminal prints usage.
+- [ ] Double-click: the window opens. Note the SmartScreen prompt and whether a console window opens beside it.
+- [ ] GPU: in a terminal, `set RUST_LOG=wgpu_core=info,egui_wgpu=info` then start the exe; note the backend and adapter. Repeat with `set WGPU_BACKEND=gl` and `set WGPU_BACKEND=dx12`. Note which start and whether pan and zoom are smooth (WARP software rendering is slow).
+- [ ] Real HDF5 file: open a sinogram you use on macOS, browse the tree, pick the dataset, run BM3D with defaults. The result should match the macOS build on the same file and parameters, to rounding.
+- [ ] TIFF stack: open, process, save, reopen the saved file.
+- [ ] A path with spaces and non-ASCII characters (for example `C:\Users\<you>\Données\`).
+- [ ] Close the window: the process exits (no console left behind).
 
-### ROG Ally, Windows 11 x86-64 (desktop mode)
+### ROG Ally, Windows 11 x64, desktop mode (`bm3dornl-<ver>-windows-x64.zip`)
 
-1. `echo %PROCESSOR_ARCHITECTURE%` prints `AMD64`.
-2. Steps 2 to 8 above with `bm3dornl-dev-windows-x64.zip`. Expect D3D12 on the AMD GPU.
-3. Check the 1080p 7-inch screen at 150% scaling: text size and layout (egui follows the
-   Windows DPI setting).
-4. Timing: process the same volume as on the Mac and note wall time (AVX2 path on Zen 4).
-5. Try the arm64 zip: it should refuse to start on x64 (expected).
+- [ ] `echo %PROCESSOR_ARCHITECTURE%` prints `AMD64`.
+- [ ] The same lines as Parallels. Expect D3D12 on the AMD GPU.
+- [ ] 7-inch screen at 150% scaling: text size and layout are usable.
+- [ ] Time one volume you also ran on the Mac.
+- [ ] The arm64 zip refuses to start on x64 (expected).
 
 ### Python wheels (either machine)
 
@@ -228,7 +225,7 @@ bm3dornl-gui --help
 
 ```powershell
 git clone https://github.com/ornlneutronimaging/bm3dornl
-cd bm3dornl; git checkout claude/project-thread-uuxvp0
+cd bm3dornl; git checkout claude/project-thread-u5igxc
 $env:LIBZ_SYS_STATIC = "1"
 $env:RUSTFLAGS = "-C target-feature=+crt-static"
 $env:CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
