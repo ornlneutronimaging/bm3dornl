@@ -4,8 +4,11 @@
 
 ### Added
 
-- Windows wheels for x86_64 and ARM64, Python 3.12 to 3.14. The GUI is not
-  built for Windows yet.
+- Windows builds for x86_64 and ARM64: `bm3dornl` wheels for Python 3.12 to
+  3.14, the `bm3dornl-gui` wheel, and a portable GUI zip per architecture on
+  each GitHub release. HDF5 thread safety is off on Windows, where HDF5 does
+  not support it with a static build; the HDF5 crate already serializes every
+  call.
 - GUI: TIFF stacks and TIFF sequences with 16-bit float pixels load, in the
   usual BlackIsZero layout (#185).
 - GUI keyboard shortcuts: Cmd+O opens a file, Cmd+S saves, Cmd+Enter
