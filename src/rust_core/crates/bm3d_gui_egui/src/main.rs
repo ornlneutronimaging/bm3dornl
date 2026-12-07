@@ -68,36 +68,36 @@ fn parse_args() -> (Option<PathBuf>, Option<String>, Option<PathBuf>) {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
+                attach_parent_console();
                 print!("{USAGE}");
                 std::process::exit(0);
             }
             "-d" | "--dataset" => match args.next() {
                 Some(path) => dataset = Some(path),
-                None => {
-                    eprintln!("--dataset requires a dataset path\n\n{USAGE}");
-                    std::process::exit(2);
-                }
+                None => usage_error("--dataset requires a dataset path"),
             },
             "--called-from-app" => match args.next() {
                 Some(path) => return_path = Some(PathBuf::from(path)),
-                None => {
-                    eprintln!("--called-from-app requires an output file path\n\n{USAGE}");
-                    std::process::exit(2);
-                }
+                None => usage_error("--called-from-app requires an output file path"),
             },
-            _ if arg.starts_with('-') => {
-                eprintln!("unknown option {arg}\n\n{USAGE}");
-                std::process::exit(2);
-            }
+            _ if arg.starts_with('-') => usage_error(&format!("unknown option {arg}")),
             _ => file = Some(PathBuf::from(arg)),
         }
     }
     (file, dataset, return_path)
 }
 
-/// Windows: a GUI-subsystem exe starts without a console. When it runs from a
-/// terminal with no redirected output, attach to that terminal so `--help` and
-/// argument errors print there.
+/// Print an argument error and the usage text to stderr, then exit with code 2.
+fn usage_error(message: &str) -> ! {
+    attach_parent_console();
+    eprintln!("{message}\n\n{USAGE}");
+    std::process::exit(2);
+}
+
+/// Windows: a GUI-subsystem exe starts without a console. Attach to the terminal
+/// that started it so `--help` and argument errors print there. This runs only
+/// right before the process prints and exits, so a running GUI is never attached:
+/// closing that terminal or pressing Ctrl+C in it does not end the GUI.
 #[cfg(windows)]
 fn attach_parent_console() {
     use windows_sys::Win32::System::Console::{
@@ -115,7 +115,6 @@ fn attach_parent_console() {
 fn attach_parent_console() {}
 
 fn main() -> eframe::Result<()> {
-    attach_parent_console();
     let (startup_file, startup_dataset, return_path) = parse_args();
     let mut viewport = egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]);
 

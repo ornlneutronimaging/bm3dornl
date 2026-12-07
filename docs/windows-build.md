@@ -106,10 +106,11 @@ own thread-safety is not needed for correctness. Linux and macOS keep `threadsaf
 The exe is built as a GUI-subsystem binary (`windows_subsystem = "windows"` in
 `main.rs`), so double-clicking it opens no console.
 
-When it runs from a terminal and its output is not redirected, `main` calls
-`AttachConsole(ATTACH_PARENT_PROCESS)`. `--help` and argument errors then print in that
-terminal. The terminal does not wait for a GUI program, so the prompt may come back
-before the text. Redirected output (pipes, files, `--called-from-app` callers) works as
+`--help` and argument errors call `AttachConsole(ATTACH_PARENT_PROCESS)` right before
+they print, so the text appears in the terminal that started the exe. The terminal does
+not wait for a GUI program, so the prompt may come back before the text. A running GUI
+is never attached to a terminal: closing the terminal or pressing Ctrl+C in it does not
+end the GUI. Redirected output (pipes, files, `--called-from-app` callers) works as
 before.
 
 ## Explorer icon and version information
