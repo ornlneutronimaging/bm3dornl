@@ -42,3 +42,10 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # thread-safety is only enabled where HDF5 supports it.
 [target.'cfg(not(windows))'.dependencies]
 hdf5-metno-sys = { version = "0.12", features = ["threadsafe"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+# Embeds the icon and version information in the Windows exe.
+[build-dependencies]
+winresource = "0.1"

@@ -133,12 +133,16 @@ jobs:
         working-directory: src/rust_core
         run: cargo build -p bm3d_gui_egui --release --target ${{ matrix.target }}
 
+      # The exe is a GUI-subsystem binary, so wait for it explicitly and read its
+      # output from a file.
       - name: Smoke test (--help)
         shell: pwsh
         run: |
           $exe = "src/rust_core/target/${{ matrix.target }}/release/bm3dornl-gui.exe"
-          & $exe --help
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $p = Start-Process $exe -ArgumentList '--help' -Wait -PassThru -NoNewWindow -RedirectStandardOutput help.txt
+          Get-Content help.txt
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          if (-not (Select-String -Path help.txt -Pattern 'Usage' -Quiet)) { Write-Error 'no usage text'; exit 1 }
 
       - name: Package portable zip
         shell: pwsh
@@ -156,6 +160,13 @@ jobs:
           python-version: "3.12"
           architecture: ${{ matrix.python-arch }}
 
+      # No console window (GUI subsystem), and the icon and version info are embedded.
+      - name: Check exe subsystem, icon and version info
+        shell: pwsh
+        run: |
+          python -m pip install pefile
+          python .github/scripts/check_windows_exe.py "src/rust_core/target/${{ matrix.target }}/release/bm3dornl-gui.exe"
+
       # The GUI wheel holds only the exe, so one wheel per arch serves every Python.
       - name: Build GUI wheel
         working-directory: src/rust_core/crates/bm3d_gui_egui
@@ -167,8 +178,11 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --no-index --no-deps --find-links src/rust_core/crates/bm3d_gui_egui/dist bm3dornl-gui
-          bm3dornl-gui --help
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = (Get-Command bm3dornl-gui).Source
+          python .github/scripts/check_windows_exe.py $exe
+          $p = Start-Process $exe -ArgumentList '--help' -Wait -PassThru -NoNewWindow -RedirectStandardOutput help-wheel.txt
+          Get-Content help-wheel.txt
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
 
       - name: Upload zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

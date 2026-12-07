@@ -1,3 +1,6 @@
+// Windows: build a GUI-subsystem exe, so double-clicking it opens no console window.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod data;
 mod processing;
 mod ui;
@@ -92,7 +95,27 @@ fn parse_args() -> (Option<PathBuf>, Option<String>, Option<PathBuf>) {
     (file, dataset, return_path)
 }
 
+/// Windows: a GUI-subsystem exe starts without a console. When it runs from a
+/// terminal with no redirected output, attach to that terminal so `--help` and
+/// argument errors print there.
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    // SAFETY: Win32 calls with constant arguments and no pointers passed in.
+    unsafe {
+        if GetStdHandle(STD_OUTPUT_HANDLE).is_null() && GetStdHandle(STD_ERROR_HANDLE).is_null() {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console() {}
+
 fn main() -> eframe::Result<()> {
+    attach_parent_console();
     let (startup_file, startup_dataset, return_path) = parse_args();
     let mut viewport = egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]);
 

@@ -9,6 +9,8 @@
   each GitHub release. HDF5 thread safety is off on Windows, where HDF5 does
   not support it with a static build; the HDF5 crate already serializes every
   call.
+- Windows GUI: the exe carries the bm3dornl icon and version information, and
+  opens no console window. Run from a terminal, `--help` still prints there.
 - GUI: TIFF stacks and TIFF sequences with 16-bit float pixels load, in the
   usual BlackIsZero layout (#185).
 - GUI keyboard shortcuts: Cmd+O opens a file, Cmd+S saves, Cmd+Enter

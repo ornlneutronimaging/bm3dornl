@@ -12,14 +12,16 @@ https://github.com/ornlneutronimaging/bm3dornl/actions/runs/47579798577
 
 1. Targets: `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`. Use MSVC, not GNU,
    for releases (Python wheels must be MSVC-ABI and it is what Windows users expect).
-2. One code change was required: HDF5 refuses `threadsafe` with a static build on
-   Windows. `bm3d_gui_egui/Cargo.toml` now enables `threadsafe` only off Windows.
-   Safe because the `hdf5-metno` crate wraps every HDF5 call in its own global lock.
-3. Build natively on GitHub's free runners: `windows-latest` (x64) and
+2. HDF5 refuses `threadsafe` with a static build on Windows.
+   `bm3d_gui_egui/Cargo.toml` enables `threadsafe` only off Windows. This is safe
+   because the `hdf5-metno` crate wraps every HDF5 call in its own global lock.
+3. The exe has the bm3dornl icon and version information, and opens no console
+   window (see below).
+4. Build natively on GitHub's free runners: `windows-latest` (x64) and
    `windows-11-arm` (ARM64). No cross-compiling in CI.
-4. Link the MSVC runtime statically (`+crt-static` plus
+5. Link the MSVC runtime statically (`+crt-static` plus
    `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`) so users need no VC++ Redistributable.
-5. A release ships a portable zip per arch, the `bm3dornl-gui` wheel and the
+6. A release ships a portable zip per arch, the `bm3dornl-gui` wheel and the
    `bm3dornl` wheels. Add an installer and code signing after testers confirm it runs.
 
 ## What was verified, and how
@@ -101,22 +103,36 @@ own thread-safety is not needed for correctness. Linux and macOS keep `threadsaf
 
 ## Console window
 
-The exe is a console-subsystem binary, so double-clicking it opens a terminal next to
-the GUI. Options:
+The exe is built as a GUI-subsystem binary (`windows_subsystem = "windows"` in
+`main.rs`), so double-clicking it opens no console.
 
-- Add `#![cfg_attr(windows, windows_subsystem = "windows")]` to `main.rs`. Then
-  `--help` prints nothing when run from a terminal, unless `main` first calls
-  `AttachConsole(ATTACH_PARENT_PROCESS)` (windows-sys) on Windows. Recommended for the
-  zip/installer build.
-- Keep the console for the pip-installed `bm3dornl-gui` entry point if `--called-from-app`
-  integration relies on stdout/stderr.
+When it runs from a terminal and its output is not redirected, `main` calls
+`AttachConsole(ATTACH_PARENT_PROCESS)`. `--help` and argument errors then print in that
+terminal. The terminal does not wait for a GUI program, so the prompt may come back
+before the text. Redirected output (pipes, files, `--called-from-app` callers) works as
+before.
 
-## Explorer icon and metadata
+## Explorer icon and version information
 
-The window icon is set at runtime from the embedded PNG. The exe file itself has no icon
-or version resource. Add a `bm3dornl.ico` (16 to 256 px) to `resources/` and a Windows-only
-`build.rs` using the `winresource` (or `embed-resource`) crate to embed the icon, product
-name, version and copyright.
+`resources/bm3dornl.ico` (16 to 256 px) is made from the same artwork as the macOS
+icon. `bm3d_gui_egui/build.rs` embeds it, with the product name, version and copyright,
+using the `winresource` crate, for Windows targets only. The window and taskbar icon is
+still set at runtime from the embedded PNG.
+
+To rebuild the `.ico` after the artwork changes:
+
+```bash
+python3 -c "
+from PIL import Image
+im = Image.open('resources/bm3dornl_icon.png').convert('RGBA')
+n = max(im.size); sq = Image.new('RGBA', (n, n))
+sq.paste(im, ((n - im.width) // 2, (n - im.height) // 2), im)
+sq.resize((256, 256), Image.LANCZOS).save('resources/bm3dornl.ico',
+    sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])"
+```
+
+CI checks every Windows exe with `.github/scripts/check_windows_exe.py`: GUI subsystem,
+icon resource and version resource.
 
 ## Release CI
 
@@ -153,8 +169,7 @@ To build test zips without a release, run "GUI Build" from the Actions tab on th
 and download the `gui-windows-x64` / `gui-windows-arm64` artifacts. The publish and
 release-upload jobs only run on a tag.
 
-Not done yet: code signing (below), an `.ico` and version resource, hiding the console
-window, and an installer.
+Not done yet: code signing (below) and an installer.
 
 ## Packaging options
 
@@ -192,12 +207,13 @@ and what you saw for each line.
 
 - [ ] `echo %PROCESSOR_ARCHITECTURE%` prints `ARM64`.
 - [ ] `bm3dornl.exe --help` in a terminal prints usage.
-- [ ] Double-click: the window opens. Note the SmartScreen prompt and whether a console window opens beside it.
+- [ ] Double-click: the window opens with no console window. Note the SmartScreen prompt.
+- [ ] Explorer shows the bm3dornl icon on the exe, and the taskbar shows it while it runs. Properties > Details shows the product name and version.
 - [ ] GPU: in a terminal, `set RUST_LOG=wgpu_core=info,egui_wgpu=info` then start the exe; note the backend and adapter. Repeat with `set WGPU_BACKEND=gl` and `set WGPU_BACKEND=dx12`. Note which start and whether pan and zoom are smooth (WARP software rendering is slow).
 - [ ] Real HDF5 file: open a sinogram you use on macOS, browse the tree, pick the dataset, run BM3D with defaults. The result should match the macOS build on the same file and parameters, to rounding.
 - [ ] TIFF stack: open, process, save, reopen the saved file.
 - [ ] A path with spaces and non-ASCII characters (for example `C:\Users\<you>\Données\`).
-- [ ] Close the window: the process exits (no console left behind).
+- [ ] Close the window: the process exits (Task Manager shows no bm3dornl left).
 
 ### ROG Ally, Windows 11 x64, desktop mode (`bm3dornl-<ver>-windows-x64.zip`)
 
