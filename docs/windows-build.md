@@ -133,7 +133,8 @@ sq.resize((256, 256), Image.LANCZOS).save('resources/bm3dornl.ico',
 ```
 
 CI checks every Windows exe with `.github/scripts/check_windows_exe.py`: GUI subsystem,
-icon resource and version resource.
+icon and version resources, a FileVersion that matches the Cargo workspace version, the
+CPU architecture of the job, and no imports of the C runtime, zlib or HDF5 DLLs.
 
 ## Release CI
 
