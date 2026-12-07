@@ -7,6 +7,10 @@ Requirements
 - Python 3.12 or later
 - NumPy, SciPy, scikit-image (installed automatically)
 
+Wheels are built for Python 3.12, 3.13 and 3.14. On a newer Python, pip builds
+the library from the source distribution, which needs a Rust toolchain. On
+Windows it also needs the Visual Studio C++ build tools.
+
 Installing from PyPI
 --------------------
 
@@ -73,6 +77,12 @@ section.
 
 Each ``pixi run`` command installs the environment on demand. Run
 ``pixi install`` first only to create the environment separately.
+
+Pixi in this repository supports only Linux x86_64 and macOS ARM64, so these
+steps do not work on Windows. On Windows, follow
+`Building on a Windows machine by hand <https://github.com/ornlneutronimaging/bm3dornl/blob/next/docs/windows-build.md#building-on-a-windows-machine-by-hand>`_
+to build the GUI. To build the library, run ``pip install .`` in the clone from a
+Developer PowerShell for Visual Studio with Rust installed.
 
 Verifying the Installation
 --------------------------
