@@ -183,6 +183,7 @@ jobs:
           $p = Start-Process $exe -ArgumentList '--help' -Wait -PassThru -NoNewWindow -RedirectStandardOutput help-wheel.txt
           Get-Content help-wheel.txt
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          if (-not (Select-String -Path help-wheel.txt -Pattern 'Usage' -Quiet)) { Write-Error 'no usage text'; exit 1 }
 
       - name: Upload zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
