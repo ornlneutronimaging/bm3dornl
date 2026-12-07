@@ -114,8 +114,10 @@ jobs:
             target: aarch64-pc-windows-msvc
             python-arch: arm64
     env:
-      # Build zlib from source and link it statically, never a vcpkg DLL.
+      # Build zlib from source and link it statically. libz-sys tries vcpkg first on
+      # Windows even with LIBZ_SYS_STATIC, so turn the vcpkg lookup off as well.
       LIBZ_SYS_STATIC: "1"
+      ZLIB_NO_VCPKG: "1"
       # Static MSVC runtime, so users need no VC++ Redistributable. The Rust side and
       # the HDF5 CMake build must agree, or the link fails with LNK2038.
       RUSTFLAGS: "-C target-feature=+crt-static"

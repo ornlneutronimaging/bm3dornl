@@ -70,7 +70,7 @@ Only two dependencies compile C code; everything else is pure Rust.
 | `eframe` 0.37 (wgpu renderer by default) | ok | ok | wgpu 30 compiled with DX12, Vulkan and GLES backends. |
 | `rfd` 0.18 | ok | ok | Native Win32 file dialogs via windows-rs. |
 | `tiff`, `image` (png) | ok | ok | Pure Rust. |
-| `libz-sys` (via `hdf5-metno-sys`, `zlib` feature) | builds from source | expected ok | Set `LIBZ_SYS_STATIC=1` so it never links a vcpkg zlib DLL. |
+| `libz-sys` (via `hdf5-metno-sys`, `zlib` feature) | builds from source | expected ok | Set `LIBZ_SYS_STATIC=1` and `ZLIB_NO_VCPKG=1`. libz-sys tries vcpkg first on Windows, even with `LIBZ_SYS_STATIC`. |
 | `hdf5-metno-src` 0.10.5 (HDF5 2.2.0, CMake, `static`) | builds (mingw, verified) | **unverified** | Needs CMake + MSVC ARM64 tools. Native build avoids HDF5's `try_run` cross-compile problems. `threadsafe` must stay off on Windows. |
 
 ## The HDF5 change
@@ -160,6 +160,7 @@ Critical environment for the GUI job (job level, never workflow level, because
 ```yaml
 env:
   LIBZ_SYS_STATIC: "1"
+  ZLIB_NO_VCPKG: "1"
   RUSTFLAGS: "-C target-feature=+crt-static"
   CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
 ```
@@ -246,6 +247,7 @@ bm3dornl-gui --help
 git clone https://github.com/ornlneutronimaging/bm3dornl
 cd bm3dornl; git checkout claude/project-thread-u5igxc
 $env:LIBZ_SYS_STATIC = "1"
+$env:ZLIB_NO_VCPKG = "1"
 $env:RUSTFLAGS = "-C target-feature=+crt-static"
 $env:CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
 cd src\rust_core
