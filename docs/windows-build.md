@@ -4,10 +4,6 @@ Notes for shipping bm3dornl on Windows: the GUI (`bm3dornl-gui.exe`), the
 `bm3dornl-gui` bin wheel, and the `bm3dornl` Python library wheel. Not part of the
 Sphinx docs.
 
-Status 2026-12-06: the Windows jobs are part of the release workflows (`build.yml`,
-`gui.yml`); the draft `windows.yml` is retired. First native CI run of the draft:
-https://github.com/ornlneutronimaging/bm3dornl/actions/runs/47579798577
-
 ## TL;DR
 
 1. Targets: `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`. Use MSVC, not GNU,
@@ -24,40 +20,20 @@ https://github.com/ornlneutronimaging/bm3dornl/actions/runs/47579798577
 6. A release ships a portable zip per arch, the `bm3dornl-gui` wheel and the
    `bm3dornl` wheels. Add an installer and code signing after testers confirm it runs.
 
-## What was verified, and how
+## What CI verifies
 
-| Check | Target | Result | Where |
-|---|---|---|---|
-| `cargo check -p bm3d_core` | x64 msvc, arm64 msvc | compiles | Linux, cross |
-| `cargo check -p bm3d_python` (`PYO3_CROSS_PYTHON_VERSION=3.12`) | x64 msvc, arm64 msvc | compiles | Linux, cross |
-| `cargo check -p bm3d_gui_egui` | x64 gnu | **failed** in HDF5 CMake: `thread-safety option not supported with static library` | Linux + mingw-w64 |
-| same, after the Cargo.toml fix | x64 gnu | compiles (HDF5 2.2.0 and zlib built with mingw) | Linux + mingw-w64 |
-| `cargo build -p bm3d_gui_egui --release` | x64 gnu | links: 26.7 MB PE32+ exe, imports only system DLLs | Linux + mingw-w64 |
-| eframe 0.37 + wgpu 30 + rfd 0.18 + tiff + image + bm3d_core (probe crate, same lockfile) | arm64 msvc | compiles | Linux, cross |
-| Native GUI build, `--help` runs | x64 msvc | builds in CI; 43.7 MB exe, 11 MB zip | `windows-latest` (Windows Server 2025, VS 2026, Rust 1.100.1, CMake 4.5.0) |
-| Native GUI build incl. HDF5 + zlib, `--help` runs | arm64 msvc | builds in CI in 10 min; 42.4 MB exe, 10 MB zip | `windows-11-arm` (Windows 11 26200, VS 2026, CMake 4.5.1) |
-| `bm3dornl` wheels cp312 to cp315, `bm3dornl-gui` bin wheel | x64 + arm64 msvc | build in CI (`win_amd64`, `win_arm64`) | same runners |
-| Fresh wheels installed in a 3.12 venv, 64x256 denoise, `bm3dornl-gui --help` | x64 + arm64 msvc | pass | same runners, run 47581314471 |
-| GUI on Linux after the change | x86_64 linux | clippy clean, 17 tests pass, `threadsafe` still on | Linux native |
-| Opening a window, GPU, HDF5 files | any | **not tried**: CI runners have no interactive desktop; Wine 9 crashed in the build container | your two machines |
+| Check | x64 | ARM64 |
+|---|---|---|
+| `bm3dornl` wheels cp312 to cp314 build, and each runs a 64x64 denoise under its own Python | pass | pass |
+| `bm3dornl-gui` wheel builds; its exe runs `--help` and passes the PE check below | pass | pass |
+| The installed GUI wheel runs `--help` | pass | pass |
 
-Local cross commands used (Linux host):
+Runners: `windows-latest` (Windows Server 2025, VS 2026) for x64 and `windows-11-arm`
+(Windows 11) for ARM64. The Linux GUI still builds with `threadsafe` on, and its clippy
+and tests pass.
 
-```bash
-rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc x86_64-pc-windows-gnu
-cd src/rust_core
-cargo check -p bm3d_core --release --target aarch64-pc-windows-msvc
-PYO3_CROSS_PYTHON_VERSION=3.12 cargo check -p bm3d_python --release --target aarch64-pc-windows-msvc
-sudo apt-get install -y mingw-w64          # x86_64-w64-mingw32-gcc
-cargo build -p bm3d_gui_egui --release --target x86_64-pc-windows-gnu
-x86_64-w64-mingw32-objdump -p target/x86_64-pc-windows-gnu/release/bm3dornl-gui.exe | grep "DLL Name"
-```
-
-Why the MSVC GUI build can't be finished from Linux here: `libz-sys` and the HDF5 CMake
-build need an MSVC-compatible C compiler plus the Windows SDK headers and libs.
-`cargo-xwin` can download those, but it requires accepting the Microsoft SDK license,
-which was not done on your behalf. An ARM64 GNU build would need the llvm-mingw toolchain,
-which isn't packaged by Ubuntu.
+CI runners have no interactive desktop, so opening a window, the GPU path and real
+HDF5 files are checked by hand (test checklist below).
 
 ## Dependency audit
 
@@ -70,8 +46,8 @@ Only two dependencies compile C code; everything else is pure Rust.
 | `eframe` 0.37 (wgpu renderer by default) | ok | ok | wgpu 30 compiled with DX12, Vulkan and GLES backends. |
 | `rfd` 0.18 | ok | ok | Native Win32 file dialogs via windows-rs. |
 | `tiff`, `image` (png) | ok | ok | Pure Rust. |
-| `libz-sys` (via `hdf5-metno-sys`, `zlib` feature) | builds from source | expected ok | Set `LIBZ_SYS_STATIC=1` and `ZLIB_NO_VCPKG=1`. libz-sys tries vcpkg first on Windows, even with `LIBZ_SYS_STATIC`. |
-| `hdf5-metno-src` 0.10.5 (HDF5 2.2.0, CMake, `static`) | builds (mingw, verified) | **unverified** | Needs CMake + MSVC ARM64 tools. Native build avoids HDF5's `try_run` cross-compile problems. `threadsafe` must stay off on Windows. |
+| `libz-sys` (via `hdf5-metno-sys`, `zlib` feature) | ok | ok | Set `LIBZ_SYS_STATIC=1` and `ZLIB_NO_VCPKG=1`. libz-sys tries vcpkg first on Windows, even with `LIBZ_SYS_STATIC`. |
+| `hdf5-metno-src` 0.10.5 (HDF5 2.2.0, CMake, `static`) | ok | ok | Needs CMake and the MSVC tools for the target. Built natively, which avoids HDF5's `try_run` cross-compile problems. `threadsafe` must stay off on Windows. |
 
 ## The HDF5 change
 
@@ -148,8 +124,7 @@ can be started by hand (`workflow_dispatch`) on any branch.
 
 The GUI job builds once with maturin. The zip and the wheel ship the same stripped exe.
 Each job smoke-tests what it built: each library wheel runs a small denoise under its own
-Python, and the exe and the installed GUI wheel run `--help`. CI runners have no interactive desktop, so the window,
-the GPU path and real HDF5 files are only checked on a real machine (test checklist below).
+Python, and the exe and the installed GUI wheel run `--help`.
 
 `build.yml` picks Python 3.12, 3.13 and 3.14 by path from the tool cache. The runner
 image also carries a newer Python, which `--find-interpreter` would pick up.
@@ -186,8 +161,8 @@ Not done yet: code signing (below) and an installer.
 | MSIX | high | Clean install/uninstall | Must be signed; awkward outside the Store |
 | winget | after an installer exists | `winget install bm3dornl` | Manifest PR to microsoft/winget-pkgs; better with signed binaries |
 
-Recommendation: zip now for testers; Inno Setup or MSI once the zip is confirmed on both
-machines; winget after signing.
+Recommendation: zip now for testers; Inno Setup or MSI once testers confirm the zip on
+x64 and ARM64; winget after signing.
 
 ## Code signing and SmartScreen
 
@@ -245,7 +220,7 @@ bm3dornl-gui --help
 
 ```powershell
 git clone https://github.com/ornlneutronimaging/bm3dornl
-cd bm3dornl; git checkout claude/project-thread-u5igxc
+cd bm3dornl; git checkout v<version>   # the release tag under test
 $env:LIBZ_SYS_STATIC = "1"
 $env:ZLIB_NO_VCPKG = "1"
 $env:RUSTFLAGS = "-C target-feature=+crt-static"
