@@ -71,8 +71,8 @@ Unzip it and run `bm3dornl.exe`. No install or admin rights are needed.
 
 The Windows build is not code-signed yet, so the first launch shows "Windows
 protected your PC". Click **More info**, then **Run anyway**. Windows remembers
-the choice for that file. If Smart App Control is on, it may block the file
-outright; use `pip install bm3dornl[gui]` instead.
+the choice for that file. If Smart App Control is on, Windows may block the
+file with no Run anyway option until the build is signed.
 
 Usage
 -----
