@@ -65,7 +65,7 @@ pip install bm3dornl[gui]
 
 **Windows standalone GUI**
 
-Each GitHub release also has a portable GUI zip per architecture,
+Releases after 0.12.1 also have a portable GUI zip per architecture,
 `bm3dornl-<version>-windows-x64.zip` and `bm3dornl-<version>-windows-arm64.zip`.
 Unzip it and run `bm3dornl.exe`. No install or admin rights are needed.
 
@@ -212,7 +212,7 @@ BM3DORNL includes a standalone GUI application for interactive ring artifact rem
 
 ### Installation
 
-Released binaries (Linux x86_64 and macOS Apple Silicon):
+Released binaries (Linux x86_64, macOS Apple Silicon, Windows x64 and ARM64):
 
 ```bash
 pip install bm3dornl[gui]

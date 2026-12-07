@@ -31,6 +31,8 @@ section.
 
 - Linux x86_64
 - macOS ARM64 (Apple Silicon)
+- Windows x64
+- Windows ARM64
 
 Quick Start
 -----------

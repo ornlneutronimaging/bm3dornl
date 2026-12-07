@@ -46,7 +46,7 @@ Supported Platforms
 Windows Standalone GUI
 ----------------------
 
-Each GitHub release also has a portable GUI zip per architecture,
+Releases after 0.12.1 also have a portable GUI zip per architecture,
 ``bm3dornl-<version>-windows-x64.zip`` and
 ``bm3dornl-<version>-windows-arm64.zip``. Unzip it and run ``bm3dornl.exe``.
 No install or admin rights are needed.
