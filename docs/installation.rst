@@ -38,6 +38,23 @@ Supported Platforms
 +----------+-----------------------+---------+-----+
 | macOS    | ARM64 (Apple Silicon) | Yes     | Yes |
 +----------+-----------------------+---------+-----+
+| Windows  | x86_64                | Yes     | Yes |
++----------+-----------------------+---------+-----+
+| Windows  | ARM64                 | Yes     | Yes |
++----------+-----------------------+---------+-----+
+
+Windows Standalone GUI
+----------------------
+
+Each GitHub release also has a portable GUI zip per architecture,
+``bm3dornl-<version>-windows-x64.zip`` and
+``bm3dornl-<version>-windows-arm64.zip``. Unzip it and run ``bm3dornl.exe``.
+No install or admin rights are needed.
+
+The Windows build is not code-signed yet, so the first launch shows "Windows
+protected your PC". Click **More info**, then **Run anyway**. Windows remembers
+the choice for that file. If Smart App Control is on, it may block the file
+outright; use ``pip install bm3dornl[gui]`` instead.
 
 Working in a Clone
 ------------------
