@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "bm3d_core"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "criterion",
  "libc",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "bm3d_gui_egui"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "bm3d_core",
  "eframe",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "bm3d_python"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "bm3d_core",
  "ndarray",

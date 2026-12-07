@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 - 2026-12-07
 
 ### Added
 
@@ -10,8 +10,8 @@
   not support it with a static build; the HDF5 crate already serializes every
   call (#190).
 - Windows GUI: the exe carries the bm3dornl icon and version information, and
-  opens no console window. Run from a terminal, `--help` still prints there
-  (#190).
+  opens no console window. Run from a terminal, `--help` and argument errors
+  still print there, and closing that terminal does not close the GUI (#190).
 - GUI: TIFF stacks and TIFF sequences with 16-bit float pixels load, in the
   usual BlackIsZero layout (#185).
 - GUI keyboard shortcuts: Cmd+O opens a file, Cmd+S saves, Cmd+Enter
@@ -22,6 +22,9 @@
   the full message behind a Details toggle, a Copy button that writes the
   home folder as `~`, and a dismiss button. The HDF5 dataset tooltip names
   the data type (#186).
+- GUI: setting `RUST_LOG` writes log records to stderr, for example
+  `RUST_LOG=egui_wgpu=debug` names the graphics backend and adapter. Logging
+  is off when `RUST_LOG` is unset (#190).
 
 ### Changed
 
@@ -76,6 +79,10 @@
 - The GUI page describes the Multiscale Streak input data choice,
   Transmission or Attenuation, and the result of choosing the wrong one
   (#179).
+- The README and installation page list the Windows platforms, the
+  standalone GUI zip and how to start it past SmartScreen. The installation
+  page says Pixi does not support Windows and links the Windows build notes,
+  `docs/windows-build.md` (#190).
 
 ### Internal
 
@@ -95,6 +102,13 @@
   1.14; h5py with HDF5 1.14 reads its exports. Building the GUI from source
   needs CMake 3.26 or newer. A unit test round-trips an HDF5 export through
   the loader (#185).
+- CI builds the Windows wheels and GUI on x86_64 and ARM64 runners, smoke
+  tests each library wheel under its own Python, and checks the version,
+  architecture and static linking of the Windows exe (#190).
+- CI action updates: `Swatinem/rust-cache` 2.9.2 to 2.9.3,
+  `pypa/gh-action-pypi-publish` 1.14.2 to 1.14.3, `prefix-dev/setup-pixi`
+  0.11.2 to 0.11.3 and `softprops/action-gh-release` 3.0.3 to 3.0.4 (#181,
+  #182, #183, #184).
 
 ## 0.12.1 - 2026-10-23
 
