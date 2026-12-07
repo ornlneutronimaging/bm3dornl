@@ -88,8 +88,8 @@ The exe is built as a GUI-subsystem binary (`windows_subsystem = "windows"` in
 they print, so the text appears in the terminal that started the exe. The terminal does
 not wait for a GUI program, so the prompt may come back before the text. A running GUI
 is never attached to a terminal: closing the terminal or pressing Ctrl+C in it does not
-end the GUI. Redirected output (pipes, files, `--called-from-app` callers) works as
-before.
+end the GUI. Redirected output (pipes, files, `--called-from-app` callers) goes where the
+caller sent it.
 
 ## Explorer icon and version information
 

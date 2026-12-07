@@ -26,6 +26,7 @@ Use pip for published packages:
 For a clone, use Pixi. Follow the README's
 `How to install <https://github.com/ornlneutronimaging/bm3dornl#how-to-install>`_
 section.
+Pixi does not run on Windows; :doc:`installation` gives the Windows build steps.
 
 **Supported Platforms**
 
