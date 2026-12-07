@@ -147,7 +147,9 @@ jobs:
       - name: Package portable zip
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_NAME -like 'v*') { $env:GITHUB_REF_NAME.TrimStart('v') } else { 'dev' }
+          # A tag drops its leading v. A branch keeps its name, with / made into -.
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { $env:GITHUB_REF_NAME }
+          $version = $version -replace '/', '-'
           $name = "bm3dornl-$version-windows-${{ matrix.arch }}"
           New-Item -ItemType Directory -Path $name | Out-Null
           Copy-Item "src/rust_core/target/${{ matrix.target }}/release/bm3dornl-gui.exe" "$name/bm3dornl.exe"
@@ -190,6 +192,7 @@ jobs:
         with:
           name: gui-windows-${{ matrix.arch }}
           path: "*.zip"
+          if-no-files-found: error
 
       - name: Upload wheel
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
