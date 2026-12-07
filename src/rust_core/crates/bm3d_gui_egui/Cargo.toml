@@ -44,7 +44,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 hdf5-metno-sys = { version = "0.12", features = ["threadsafe"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 # Embeds the icon and version information in the Windows exe.
 [build-dependencies]

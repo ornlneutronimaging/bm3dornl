@@ -68,7 +68,7 @@ fn parse_args() -> (Option<PathBuf>, Option<String>, Option<PathBuf>) {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
-                attach_parent_console();
+                attach_parent_console(Stream::Stdout);
                 print!("{USAGE}");
                 std::process::exit(0);
             }
@@ -89,30 +89,44 @@ fn parse_args() -> (Option<PathBuf>, Option<String>, Option<PathBuf>) {
 
 /// Print an argument error and the usage text to stderr, then exit with code 2.
 fn usage_error(message: &str) -> ! {
-    attach_parent_console();
+    attach_parent_console(Stream::Stderr);
     eprintln!("{message}\n\n{USAGE}");
     std::process::exit(2);
+}
+
+/// The standard stream about to be written.
+#[derive(Clone, Copy)]
+enum Stream {
+    Stdout,
+    Stderr,
 }
 
 /// Windows: a GUI-subsystem exe starts without a console. Attach to the terminal
 /// that started it so `--help` and argument errors print there. This runs only
 /// right before the process prints and exits, so a running GUI is never attached:
-/// closing that terminal or pressing Ctrl+C in it does not end the GUI.
+/// closing that terminal or pressing Ctrl+C in it does not end the GUI. A stream
+/// the caller already set (a pipe or a file) is left alone.
 #[cfg(windows)]
-fn attach_parent_console() {
+fn attach_parent_console(stream: Stream) {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Console::{
         ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
     };
+    let id = match stream {
+        Stream::Stdout => STD_OUTPUT_HANDLE,
+        Stream::Stderr => STD_ERROR_HANDLE,
+    };
     // SAFETY: Win32 calls with constant arguments and no pointers passed in.
     unsafe {
-        if GetStdHandle(STD_OUTPUT_HANDLE).is_null() && GetStdHandle(STD_ERROR_HANDLE).is_null() {
+        let handle = GetStdHandle(id);
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             AttachConsole(ATTACH_PARENT_PROCESS);
         }
     }
 }
 
 #[cfg(not(windows))]
-fn attach_parent_console() {}
+fn attach_parent_console(_stream: Stream) {}
 
 fn main() -> eframe::Result<()> {
     let (startup_file, startup_dataset, return_path) = parse_args();
