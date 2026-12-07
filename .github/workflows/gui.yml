@@ -129,20 +129,42 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
 
-      - name: Build GUI
-        working-directory: src/rust_core
-        run: cargo build -p bm3d_gui_egui --release --target ${{ matrix.target }}
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+          architecture: ${{ matrix.python-arch }}
+
+      # One build per runner. The GUI wheel holds only the exe, so one wheel per arch
+      # serves every Python, and the zip ships the same exe.
+      - name: Build GUI wheel
+        working-directory: src/rust_core/crates/bm3d_gui_egui
+        run: |
+          python -m pip install "maturin>=1.0,<2.0"
+          maturin build --release --target ${{ matrix.target }} --out dist
+
+      - name: Extract the exe from the wheel
+        shell: pwsh
+        run: |
+          $wheel = Get-ChildItem src/rust_core/crates/bm3d_gui_egui/dist/*.whl
+          python -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); m = [n for n in z.namelist() if n.endswith('.data/scripts/bm3dornl-gui.exe')]; assert len(m) == 1, m; open('bm3dornl-gui.exe', 'wb').write(z.read(m[0]))" $wheel.FullName
 
       # The exe is a GUI-subsystem binary, so wait for it explicitly and read its
       # output from a file.
       - name: Smoke test (--help)
         shell: pwsh
         run: |
-          $exe = "src/rust_core/target/${{ matrix.target }}/release/bm3dornl-gui.exe"
-          $p = Start-Process $exe -ArgumentList '--help' -Wait -PassThru -NoNewWindow -RedirectStandardOutput help.txt
+          $p = Start-Process ./bm3dornl-gui.exe -ArgumentList '--help' -Wait -PassThru -NoNewWindow -RedirectStandardOutput help.txt
           Get-Content help.txt
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
           if (-not (Select-String -Path help.txt -Pattern 'Usage' -Quiet)) { Write-Error 'no usage text'; exit 1 }
+
+      # No console window (GUI subsystem), and the icon and version info are embedded.
+      - name: Check exe subsystem, icon and version info
+        shell: pwsh
+        run: |
+          python -m pip install pefile
+          python .github/scripts/check_windows_exe.py bm3dornl-gui.exe
 
       - name: Package portable zip
         shell: pwsh
@@ -152,36 +174,15 @@ jobs:
           $version = $version -replace '/', '-'
           $name = "bm3dornl-$version-windows-${{ matrix.arch }}"
           New-Item -ItemType Directory -Path $name | Out-Null
-          Copy-Item "src/rust_core/target/${{ matrix.target }}/release/bm3dornl-gui.exe" "$name/bm3dornl.exe"
+          Copy-Item bm3dornl-gui.exe "$name/bm3dornl.exe"
           Copy-Item LICENSE "$name/LICENSE.txt"
           Compress-Archive -Path $name -DestinationPath "$name.zip"
 
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with:
-          python-version: "3.12"
-          architecture: ${{ matrix.python-arch }}
-
-      # No console window (GUI subsystem), and the icon and version info are embedded.
-      - name: Check exe subsystem, icon and version info
-        shell: pwsh
-        run: |
-          python -m pip install pefile
-          python .github/scripts/check_windows_exe.py "src/rust_core/target/${{ matrix.target }}/release/bm3dornl-gui.exe"
-
-      # The GUI wheel holds only the exe, so one wheel per arch serves every Python.
-      - name: Build GUI wheel
-        working-directory: src/rust_core/crates/bm3d_gui_egui
-        run: |
-          python -m pip install "maturin>=1.0,<2.0"
-          maturin build --release --target ${{ matrix.target }} --out dist
-
-      - name: Smoke test the wheel
+      - name: Smoke test the wheel install
         shell: pwsh
         run: |
           python -m pip install --no-index --no-deps --find-links src/rust_core/crates/bm3d_gui_egui/dist bm3dornl-gui
           $exe = (Get-Command bm3dornl-gui).Source
-          python .github/scripts/check_windows_exe.py $exe
           $p = Start-Process $exe -ArgumentList '--help' -Wait -PassThru -NoNewWindow -RedirectStandardOutput help-wheel.txt
           Get-Content help-wheel.txt
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }

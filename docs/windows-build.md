@@ -145,8 +145,9 @@ can be started by hand (`workflow_dispatch`) on any branch.
 | `build.yml` (called by `release.yml`) | `windows` | `windows-latest` x64, `windows-11-arm` ARM64 | `bm3dornl` wheels cp312 to cp314, `win_amd64` / `win_arm64` | PyPI, GitHub release |
 | `gui.yml` | `build-windows` | same | `bm3dornl-<ver>-windows-<arch>.zip` (portable exe) and the `bm3dornl-gui` bin wheel | zip to the GitHub release, wheel to PyPI (`bm3dornl-gui`) |
 
-Each job smoke-tests what it built: the library wheel runs a small denoise, the exe
-and the GUI wheel run `--help`. CI runners have no interactive desktop, so the window,
+The GUI job builds once with maturin. The zip and the wheel ship the same stripped exe.
+Each job smoke-tests what it built: each library wheel runs a small denoise under its own
+Python, and the exe and the installed GUI wheel run `--help`. CI runners have no interactive desktop, so the window,
 the GPU path and real HDF5 files are only checked on a real machine (test checklist below).
 
 `build.yml` picks Python 3.12, 3.13 and 3.14 by path from the tool cache. The runner
