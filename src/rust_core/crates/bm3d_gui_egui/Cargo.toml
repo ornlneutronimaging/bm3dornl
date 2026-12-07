@@ -35,6 +35,8 @@ tiff = "0.11"
 ndarray = { workspace = true }
 bm3d_core = { path = "../bm3d_core" }
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Logging is off unless RUST_LOG is set, for example RUST_LOG=egui_wgpu=debug.
+env_logger = { version = "0.11", default-features = false }
 
 # HDF5's CMake refuses `threadsafe` together with a static build on Windows
 # ("thread-safety option not supported with static library"). The hdf5-metno crate

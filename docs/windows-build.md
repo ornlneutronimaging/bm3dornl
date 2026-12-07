@@ -68,8 +68,10 @@ own thread-safety is not needed for correctness. Linux and macOS keep `threadsaf
 
 - eframe 0.37 uses wgpu only (glow is not enabled). egui-wgpu asks wgpu for
   `PRIMARY | GL` backends, so on Windows it can pick D3D12, Vulkan or OpenGL.
-- Override at runtime with `WGPU_BACKEND=dx12|vulkan|gl`, and see the chosen adapter
-  with `RUST_LOG=wgpu_core=info,egui_wgpu=info`.
+- Override at runtime with `WGPU_BACKEND=dx12|vulkan|gl`. To see the chosen adapter,
+  set `RUST_LOG=egui_wgpu=debug` and redirect stderr to a file
+  (`bm3dornl.exe 2> log.txt`). The GUI has no console, so log output only reaches a
+  redirected stream. Logging is off when `RUST_LOG` is unset.
 - Parallels on Apple silicon: Parallels' KB says 3D acceleration is "DirectX 11.1 and
   OpenGL 4.3"; it does not mention D3D12 or Vulkan. Expect wgpu to land on OpenGL there,
   or on WARP (Microsoft's software D3D12 rasterizer, slow). Test both (see test plan).
@@ -188,10 +190,12 @@ and what you saw for each line.
 - [ ] `bm3dornl.exe --help` in a terminal prints usage.
 - [ ] Double-click: the window opens with no console window. Note the SmartScreen prompt.
 - [ ] Explorer shows the bm3dornl icon on the exe, and the taskbar shows it while it runs. Properties > Details shows the product name and version.
-- [ ] GPU: in a terminal, `set RUST_LOG=wgpu_core=info,egui_wgpu=info` then start the exe; note the backend and adapter. Repeat with `set WGPU_BACKEND=gl` and `set WGPU_BACKEND=dx12`. Note which start and whether pan and zoom are smooth (WARP software rendering is slow).
+- [ ] GPU: in a terminal, `set RUST_LOG=egui_wgpu=debug`, then `bm3dornl.exe 2> log.txt`. Close the window and note the backend and adapter in `log.txt`. Repeat with `set WGPU_BACKEND=gl` and `set WGPU_BACKEND=dx12`. Note which start and whether pan and zoom are smooth (WARP software rendering is slow).
 - [ ] Real HDF5 file: open a sinogram you use on macOS, browse the tree, pick the dataset, run BM3D with defaults. The result should match the macOS build on the same file and parameters, to rounding.
 - [ ] TIFF stack: open, process, save, reopen the saved file.
 - [ ] A path with spaces and non-ASCII characters (for example `C:\Users\<you>\Données\`).
+- [ ] Start `bm3dornl.exe` from a terminal, then close the terminal: the GUI stays open.
+- [ ] Start it from a terminal again and press Ctrl+C in that terminal: the GUI stays open.
 - [ ] Close the window: the process exits (Task Manager shows no bm3dornl left).
 
 ### ROG Ally, Windows 11 x64, desktop mode (`bm3dornl-<ver>-windows-x64.zip`)
@@ -206,7 +210,10 @@ and what you saw for each line.
 
 ```powershell
 py -3.12 -m venv .venv; .venv\Scripts\activate
-pip install <path>\bm3dornl-*-win_*.whl <path>\bm3dornl_gui-*-win_*.whl
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'win_arm64' } else { 'win_amd64' }
+$lib = Get-ChildItem <path>\bm3dornl-*-cp312-cp312-$arch.whl
+$gui = Get-ChildItem <path>\bm3dornl_gui-*-py3-none-$arch.whl
+pip install $lib.FullName $gui.FullName
 python -c "import bm3dornl, numpy as np; print(bm3dornl.bm3d_ring_artifact_removal(np.random.rand(64,64).astype('float32')).shape)"
 bm3dornl-gui --help
 ```

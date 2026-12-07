@@ -130,6 +130,8 @@ fn attach_parent_console(_stream: Stream) {}
 
 fn main() -> eframe::Result<()> {
     let (startup_file, startup_dataset, return_path) = parse_args();
+    // Writes log records to stderr only when RUST_LOG asks for them.
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("off")).init();
     let mut viewport = egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]);
 
     // Set application icon if available
