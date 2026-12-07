@@ -4,11 +4,19 @@
 
 ### Added
 
+- Windows builds for x86_64 and ARM64: `bm3dornl` wheels for Python 3.12 to
+  3.14, the `bm3dornl-gui` wheel, and a portable GUI zip per architecture on
+  each GitHub release. HDF5 thread safety is off on Windows, where HDF5 does
+  not support it with a static build; the HDF5 crate already serializes every
+  call (#190).
+- Windows GUI: the exe carries the bm3dornl icon and version information, and
+  opens no console window. Run from a terminal, `--help` still prints there
+  (#190).
 - GUI: TIFF stacks and TIFF sequences with 16-bit float pixels load, in the
   usual BlackIsZero layout (#185).
 - GUI keyboard shortcuts: Cmd+O opens a file, Cmd+S saves, Cmd+Enter
   processes, Esc cancels processing, and the left and right arrows step
-  through slices. Linux uses Ctrl in place of Cmd. Button tooltips show the
+  through slices. Linux and Windows use Ctrl in place of Cmd. Button tooltips show the
   shortcuts (#186).
 - GUI: error messages say what to do next. A load or return error also has
   the full message behind a Details toggle, a Copy button that writes the

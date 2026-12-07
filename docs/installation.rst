@@ -7,6 +7,10 @@ Requirements
 - Python 3.12 or later
 - NumPy, SciPy, scikit-image (installed automatically)
 
+Wheels are built for Python 3.12, 3.13 and 3.14. On a newer Python, pip builds
+the library from the source distribution, which needs a Rust toolchain. On
+Windows it also needs the Visual Studio C++ build tools.
+
 Installing from PyPI
 --------------------
 
@@ -38,6 +42,23 @@ Supported Platforms
 +----------+-----------------------+---------+-----+
 | macOS    | ARM64 (Apple Silicon) | Yes     | Yes |
 +----------+-----------------------+---------+-----+
+| Windows  | x86_64                | Yes     | Yes |
++----------+-----------------------+---------+-----+
+| Windows  | ARM64                 | Yes     | Yes |
++----------+-----------------------+---------+-----+
+
+Windows Standalone GUI
+----------------------
+
+Releases after 0.12.1 also have a portable GUI zip per architecture,
+``bm3dornl-<version>-windows-x64.zip`` and
+``bm3dornl-<version>-windows-arm64.zip``. Unzip it and run ``bm3dornl.exe``.
+No install or admin rights are needed.
+
+The Windows build is not code-signed yet, so the first launch shows "Windows
+protected your PC". Click **More info**, then **Run anyway**. Windows remembers
+the choice for that file. If Smart App Control is on, Windows may block the
+file with no Run anyway option until the build is signed.
 
 Working in a Clone
 ------------------
@@ -56,6 +77,12 @@ section.
 
 Each ``pixi run`` command installs the environment on demand. Run
 ``pixi install`` first only to create the environment separately.
+
+Pixi in this repository supports only Linux x86_64 and macOS ARM64, so these
+steps do not work on Windows. On Windows, follow
+`Building on a Windows machine by hand <https://github.com/ornlneutronimaging/bm3dornl/blob/next/docs/windows-build.md#building-on-a-windows-machine-by-hand>`_
+to build the GUI. To build the library, run ``pip install .`` in the clone from a
+Developer PowerShell for Visual Studio with Rust installed.
 
 Verifying the Installation
 --------------------------

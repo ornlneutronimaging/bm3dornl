@@ -1,3 +1,6 @@
+// Windows: build a GUI-subsystem exe, so double-clicking it opens no console window.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod data;
 mod processing;
 mod ui;
@@ -65,35 +68,70 @@ fn parse_args() -> (Option<PathBuf>, Option<String>, Option<PathBuf>) {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
+                attach_parent_console(Stream::Stdout);
                 print!("{USAGE}");
                 std::process::exit(0);
             }
             "-d" | "--dataset" => match args.next() {
                 Some(path) => dataset = Some(path),
-                None => {
-                    eprintln!("--dataset requires a dataset path\n\n{USAGE}");
-                    std::process::exit(2);
-                }
+                None => usage_error("--dataset requires a dataset path"),
             },
             "--called-from-app" => match args.next() {
                 Some(path) => return_path = Some(PathBuf::from(path)),
-                None => {
-                    eprintln!("--called-from-app requires an output file path\n\n{USAGE}");
-                    std::process::exit(2);
-                }
+                None => usage_error("--called-from-app requires an output file path"),
             },
-            _ if arg.starts_with('-') => {
-                eprintln!("unknown option {arg}\n\n{USAGE}");
-                std::process::exit(2);
-            }
+            _ if arg.starts_with('-') => usage_error(&format!("unknown option {arg}")),
             _ => file = Some(PathBuf::from(arg)),
         }
     }
     (file, dataset, return_path)
 }
 
+/// Print an argument error and the usage text to stderr, then exit with code 2.
+fn usage_error(message: &str) -> ! {
+    attach_parent_console(Stream::Stderr);
+    eprintln!("{message}\n\n{USAGE}");
+    std::process::exit(2);
+}
+
+/// The standard stream about to be written.
+#[derive(Clone, Copy)]
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
+/// Windows: a GUI-subsystem exe starts without a console. Attach to the terminal
+/// that started it so `--help` and argument errors print there. This runs only
+/// right before the process prints and exits, so a running GUI is never attached:
+/// closing that terminal or pressing Ctrl+C in it does not end the GUI. A stream
+/// the caller already set (a pipe or a file) is left alone.
+#[cfg(windows)]
+fn attach_parent_console(stream: Stream) {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    let id = match stream {
+        Stream::Stdout => STD_OUTPUT_HANDLE,
+        Stream::Stderr => STD_ERROR_HANDLE,
+    };
+    // SAFETY: Win32 calls with constant arguments and no pointers passed in.
+    unsafe {
+        let handle = GetStdHandle(id);
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console(_stream: Stream) {}
+
 fn main() -> eframe::Result<()> {
     let (startup_file, startup_dataset, return_path) = parse_args();
+    // Writes log records to stderr only when RUST_LOG asks for them.
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("off")).init();
     let mut viewport = egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]);
 
     // Set application icon if available

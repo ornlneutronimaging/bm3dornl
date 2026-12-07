@@ -34,7 +34,7 @@ bm3dornl-gui
 
 ## Requirements
 
-- Linux x86_64 or macOS ARM64
+- Linux x86_64, macOS ARM64, Windows x64 or Windows ARM64
 - No additional dependencies (HDF5 is bundled)
 
 ## License

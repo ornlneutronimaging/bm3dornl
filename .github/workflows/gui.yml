@@ -98,9 +98,114 @@ jobs:
           name: gui-macos-app
           path: "*.dmg"
 
+  build-windows:
+    name: Build Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            python-arch: x64
+          - arch: arm64
+            runner: windows-11-arm # native ARM64 runner
+            target: aarch64-pc-windows-msvc
+            python-arch: arm64
+    env:
+      # Build zlib from source and link it statically. libz-sys tries vcpkg first on
+      # Windows even with LIBZ_SYS_STATIC, so turn the vcpkg lookup off as well.
+      LIBZ_SYS_STATIC: "1"
+      ZLIB_NO_VCPKG: "1"
+      # Static MSVC runtime, so users need no VC++ Redistributable. The Rust side and
+      # the HDF5 CMake build must agree, or the link fails with LNK2038.
+      RUSTFLAGS: "-C target-feature=+crt-static"
+      CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+          architecture: ${{ matrix.python-arch }}
+
+      # One build per runner. The GUI wheel holds only the exe, so one wheel per arch
+      # serves every Python, and the zip ships the same exe.
+      - name: Build GUI wheel
+        working-directory: src/rust_core/crates/bm3d_gui_egui
+        run: |
+          python -m pip install "maturin>=1.0,<2.0"
+          maturin build --release --target ${{ matrix.target }} --out dist
+
+      - name: Extract the exe from the wheel
+        shell: pwsh
+        run: |
+          $wheel = Get-ChildItem src/rust_core/crates/bm3d_gui_egui/dist/*.whl
+          python -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); m = [n for n in z.namelist() if n.endswith('.data/scripts/bm3dornl-gui.exe')]; assert len(m) == 1, m; open('bm3dornl-gui.exe', 'wb').write(z.read(m[0]))" $wheel.FullName
+
+      # The exe is a GUI-subsystem binary, so wait for it explicitly and read its
+      # output from a file.
+      - name: Smoke test (--help)
+        shell: pwsh
+        run: |
+          $p = Start-Process ./bm3dornl-gui.exe -ArgumentList '--help' -Wait -PassThru -NoNewWindow -RedirectStandardOutput help.txt
+          Get-Content help.txt
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          if (-not (Select-String -Path help.txt -Pattern 'Usage' -Quiet)) { Write-Error 'no usage text'; exit 1 }
+
+      # No console window (GUI subsystem), and the icon and version info are embedded.
+      - name: Check exe subsystem, icon and version info
+        shell: pwsh
+        run: |
+          python -m pip install pefile
+          python .github/scripts/check_windows_exe.py bm3dornl-gui.exe --arch ${{ matrix.arch }}
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          # A tag drops its leading v. A branch keeps its name, with / made into -.
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { $env:GITHUB_REF_NAME }
+          $version = $version -replace '/', '-'
+          $name = "bm3dornl-$version-windows-${{ matrix.arch }}"
+          New-Item -ItemType Directory -Path $name | Out-Null
+          Copy-Item bm3dornl-gui.exe "$name/bm3dornl.exe"
+          Copy-Item LICENSE "$name/LICENSE.txt"
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+
+      - name: Smoke test the wheel install
+        shell: pwsh
+        run: |
+          python -m pip install --no-index --no-deps --find-links src/rust_core/crates/bm3d_gui_egui/dist bm3dornl-gui
+          $exe = (Get-Command bm3dornl-gui).Source
+          $p = Start-Process $exe -ArgumentList '--help' -Wait -PassThru -NoNewWindow -RedirectStandardOutput help-wheel.txt
+          Get-Content help-wheel.txt
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          if (-not (Select-String -Path help-wheel.txt -Pattern 'Usage' -Quiet)) { Write-Error 'no usage text'; exit 1 }
+
+      - name: Upload zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-windows-${{ matrix.arch }}
+          path: "*.zip"
+          if-no-files-found: error
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-wheel-windows-${{ matrix.arch }}
+          path: src/rust_core/crates/bm3d_gui_egui/dist/*.whl
+
   publish-pypi:
     name: Publish GUI to PyPI
-    needs: [build-linux, build-macos]
+    needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     environment:
@@ -124,7 +229,7 @@ jobs:
 
   upload-release-assets:
     name: Upload to GitHub Release
-    needs: [build-linux, build-macos, build-macos-app]
+    needs: [build-linux, build-macos, build-macos-app, build-windows]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
@@ -142,6 +247,13 @@ jobs:
         with:
           path: dist
           pattern: gui-macos-app
+          merge-multiple: true
+
+      - name: Download Windows zip artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: gui-windows-*
           merge-multiple: true
 
       - name: List all artifacts

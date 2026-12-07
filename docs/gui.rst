@@ -6,7 +6,8 @@ BM3DORNL includes a standalone GUI for processing tomography data.
 Installation
 ------------
 
-Install a released binary for Linux x86_64 or macOS Apple Silicon:
+Install a released binary for Linux x86_64, macOS Apple Silicon, or Windows x64
+and ARM64:
 
 .. code-block:: bash
 
@@ -16,9 +17,13 @@ Install a released binary for Linux x86_64 or macOS Apple Silicon:
     # Or install separately
     pip install bm3dornl-gui
 
+On Windows, releases after 0.12.1 also have a portable zip that needs no Python.
+See :doc:`installation`.
+
 For a clone, use Pixi. Follow the README's
 `How to install <https://github.com/ornlneutronimaging/bm3dornl#how-to-install>`_
 section.
+Pixi does not run on Windows; :doc:`installation` gives the Windows build steps.
 
 .. code-block:: bash
 
@@ -77,11 +82,11 @@ Keyboard Shortcuts
 
    * - Shortcut
      - Action
-   * - Cmd+O (Ctrl+O on Linux)
+   * - Cmd+O (Ctrl+O on Linux and Windows)
      - Open a file
-   * - Cmd+S (Ctrl+S on Linux)
+   * - Cmd+S (Ctrl+S on Linux and Windows)
      - Save
-   * - Cmd+Enter (Ctrl+Enter on Linux)
+   * - Cmd+Enter (Ctrl+Enter on Linux and Windows)
      - Process with the current parameters
    * - Esc
      - Cancel processing
