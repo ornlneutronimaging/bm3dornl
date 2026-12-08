@@ -62,6 +62,8 @@ impl<F: Bm3dFloat> Bm4dStageParams<F> {
 pub struct Bm4dConfig<F: Bm3dFloat> {
     /// Noise standard deviation in input units. Zero selects automatic estimation.
     pub sigma: F,
+    /// Signal range in input units. Defaults to the 1st–99th percentile span, with full-span fallback if zero.
+    pub signal_range: Option<F>,
     /// Hard threshold multiplier (lambda in Eq. 5).
     pub threshold: F,
     /// Hard thresholding uses an orthonormal Haar basis for power-of-two cube sizes.
@@ -75,6 +77,7 @@ impl<F: Bm3dFloat> Default for Bm4dConfig<F> {
     fn default() -> Self {
         Self {
             sigma: F::zero(),
+            signal_range: None,
             threshold: F::from_f64_c(2.7),
             hard: Bm4dStageParams::default(),
             wiener: Bm4dStageParams::table_i(4, 32, 0.4),
@@ -100,6 +103,12 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
         self.wiener.validate()?;
         check_haar_cube(self.hard.cube_size)?;
         check_nonnegative(self.sigma, "sigma")?;
+        if self
+            .signal_range
+            .is_some_and(|range| !range.is_finite() || range <= F::zero())
+        {
+            return Err("signal_range must be finite and positive".into());
+        }
         check_nonnegative(self.threshold, "threshold")
     }
 }

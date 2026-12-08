@@ -1,6 +1,6 @@
 use ndarray::ArrayView3;
 
-use crate::Bm3dFloat;
+use crate::{Bm3dFloat, pipeline::Bm3dMode};
 
 use super::Bm4dStageParams;
 
@@ -10,6 +10,7 @@ pub(super) fn group_origins<F: Bm3dFloat>(
     volume: ArrayView3<F>,
     reference: Origin,
     params: &Bm4dStageParams<F>,
+    mode: Bm3dMode,
 ) -> Vec<Origin> {
     let size = params.cube_size;
     let radius = params.search_window / 2;
@@ -40,7 +41,9 @@ pub(super) fn group_origins<F: Bm3dFloat>(
                     }
                 }
                 let distance = squared_error / F::usize_as(size.pow(3));
-                if distance <= params.match_threshold {
+                if distance < params.match_threshold
+                    || (mode == Bm3dMode::HardThreshold && distance == params.match_threshold)
+                {
                     matches.push((distance, [z, y, x]));
                 }
             }
@@ -68,6 +71,27 @@ mod tests {
     use ndarray::Array3;
 
     #[test]
+    fn only_hard_thresholding_accepts_exact_distance_ties() {
+        let volume = Array3::from_shape_vec((1, 1, 2), vec![0.0_f64, 0.5]).unwrap();
+        let params = Bm4dStageParams {
+            cube_size: 1,
+            step_size: 1,
+            max_matches: 2,
+            search_window: 3,
+            match_threshold: 0.25,
+        };
+        let reference = [0, 0, 0];
+        assert_eq!(
+            group_origins(volume.view(), reference, &params, Bm3dMode::HardThreshold),
+            vec![reference, [0, 0, 1]],
+        );
+        assert_eq!(
+            group_origins(volume.view(), reference, &params, Bm3dMode::Wiener),
+            vec![reference],
+        );
+    }
+
+    #[test]
     fn group_cap_applies_with_loose_threshold_and_preserves_reference() {
         let volume = Array3::from_elem((16, 16, 16), 1.0);
         let params = Bm4dStageParams {
@@ -77,7 +101,7 @@ mod tests {
             ..Bm4dStageParams::default()
         };
         let reference = [6, 6, 6];
-        let group = group_origins(volume.view(), reference, &params);
+        let group = group_origins(volume.view(), reference, &params, Bm3dMode::HardThreshold);
         assert_eq!(group.len(), 8);
         assert_eq!(group[0], reference);
         assert!(!group[1..].contains(&reference));

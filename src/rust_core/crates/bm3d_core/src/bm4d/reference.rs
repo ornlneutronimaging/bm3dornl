@@ -39,10 +39,12 @@ pub fn bm4d_denoise<F: Bm3dFloat>(
                 }
                 Ok((min.min(value), max.max(value)))
             })?;
-    let range = max - min;
-    if range == F::zero() {
+    if max == min {
         return identity(volume, total, progress);
     }
+    let range = config
+        .signal_range
+        .unwrap_or_else(|| robust_signal_range(volume, max - min));
     if !range.is_finite() {
         return Err("volume intensity range must be finite".into());
     }
@@ -78,6 +80,21 @@ pub fn bm4d_denoise<F: Bm3dFloat>(
         Some(&wiener_progress),
     )?;
     Ok(estimate.mapv(|value| value * range + min))
+}
+
+fn robust_signal_range<F: Bm3dFloat>(volume: ArrayView3<F>, full_span: F) -> F {
+    let trim = (volume.len() - 1) / 100;
+    if trim == 0 {
+        return full_span;
+    }
+
+    let mut values: Vec<_> = volume.iter().copied().collect();
+    let upper_rank = values.len() - 1 - trim;
+    let compare = |a: &F, b: &F| a.partial_cmp(b).expect("finite input values");
+    let (_, low, above) = values.select_nth_unstable_by(trim, compare);
+    let (_, high, _) = above.select_nth_unstable_by(upper_rank - trim - 1, compare);
+    let span = *high - *low;
+    if span == F::zero() { full_span } else { span }
 }
 
 /// Filter a volume on its current intensity scale, with sigma on that scale.
@@ -133,7 +150,7 @@ pub fn run_bm4d_stage<F: Bm3dFloat>(
     for &z in zs {
         for &y in ys {
             for &x in xs {
-                let origins = group_origins(matching_volume, [z, y, x], params);
+                let origins = group_origins(matching_volume, [z, y, x], params, mode);
                 let group_basis = haar(origins.len());
                 let mut group = extract_group(noisy, &origins, size);
                 transform(&mut group, &spatial, &group_basis, false);
@@ -442,6 +459,41 @@ mod tests {
         let sigma = 0.3;
         let volume = white_noise(32, sigma);
         assert!((estimate_noise_sigma_3d(volume.view()) / sigma - 1.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn fixed_signal_range_isolates_a_distant_outlier() {
+        let volume = white_noise(16, 0.12);
+        let mut outlier = volume.clone();
+        outlier[[0, 0, 0]] = 20.0;
+        let mut config = Bm4dConfig {
+            sigma: 0.12,
+            signal_range: Some(1.0),
+            ..lean_config()
+        };
+        config.hard.match_threshold = 0.01;
+        config.wiener.match_threshold = 0.0004;
+
+        let baseline = bm4d_denoise(volume.view(), &config, None).unwrap();
+        let estimate = bm4d_denoise(outlier.view(), &config, None).unwrap();
+        let distant = ndarray::s![12.., 12.., 12..];
+        assert_eq!(baseline.slice(distant), estimate.slice(distant));
+    }
+
+    #[test]
+    fn inferred_signal_range_ignores_an_isolated_extreme() {
+        let mut volume = Array3::from_shape_fn((16, 16, 16), |(_, _, x)| x as f64);
+        let baseline = robust_signal_range(volume.view(), 15.0);
+        volume[[0, 0, 0]] = 20.0;
+        assert_eq!(baseline, 15.0);
+        assert_eq!(robust_signal_range(volume.view(), 20.0), baseline);
+        for range in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let config = Bm4dConfig {
+                signal_range: Some(range),
+                ..lean_config()
+            };
+            assert!(config.validate().is_err());
+        }
     }
 
     #[test]
