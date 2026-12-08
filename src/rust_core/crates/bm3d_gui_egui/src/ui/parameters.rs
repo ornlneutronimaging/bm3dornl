@@ -9,7 +9,7 @@ pub struct Bm3dParameters {
     pub mode: RingRemovalMode,
 
     // Common parameters
-    /// Random noise standard deviation (maps to Rust core's sigma_random).
+    /// Manual sigma in slice-range fractions or multiscale log-data units.
     pub sigma_random: f32,
     /// Automatically estimate sigma from image data
     pub auto_sigma: bool,
@@ -42,20 +42,22 @@ pub struct Bm3dParameters {
 fn sigma_tooltip(mode: RingRemovalMode) -> &'static str {
     match mode {
         RingRemovalMode::Generic => {
-            "Random noise level of the normalized image (sigma_random).\n\
+            "Noise standard deviation as a fraction of the processing slice range.\n\
+             The 0.5 limit corresponds to half that range.\n\
              Set it by hand for this mode: Auto measures streak amplitude,\n\
              which is too low to remove white noise.\n\
              Too high a value removes sample detail.\n\
              Supports scientific notation (e.g., 5e-3)"
         }
         RingRemovalMode::MultiscaleStreak => {
-            "Streak level in log-data units (sigma_random).\n\
+            "Streak level in log-data units (GUI limit: 0.5 log units).\n\
              Auto, or a manual value of 0, estimates it from the data.\n\
              A manual value sets the streak-detection thresholds.\n\
              Supports scientific notation (e.g., 5e-3)"
         }
         RingRemovalMode::Streak | RingRemovalMode::FourierSvd => {
-            "Random noise level of the normalized image (sigma_random).\n\
+            "Noise standard deviation as a fraction of the processing slice range.\n\
+             The 0.5 limit corresponds to half that range.\n\
              Auto, or a manual value of 0, estimates it from the data.\n\
              A manual value also denoises the image itself;\n\
              too high a value removes sample detail.\n\
@@ -66,6 +68,16 @@ fn sigma_tooltip(mode: RingRemovalMode) -> &'static str {
 
 /// A manual sigma at or below this value is estimated from the data.
 const AUTO_SIGMA_MAX: f32 = 1e-6;
+
+/// Format sigma in data units using the input volume span.
+fn sigma_in_data_units(sigma: f32, intensity_span: f64) -> String {
+    let units = f64::from(sigma) * intensity_span;
+    if units == 0.0 || (1e-3..1e6).contains(&units) {
+        egui::emath::format_with_decimals_in_range(units, 0..=4)
+    } else {
+        format!("{units:.3e}")
+    }
+}
 
 impl Default for Bm3dParameters {
     fn default() -> Self {
@@ -136,7 +148,7 @@ impl Bm3dParameters {
     }
 
     /// Show parameter controls. Returns true if any parameter changed.
-    pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
+    pub fn show(&mut self, ui: &mut egui::Ui, volume_span: Option<f64>) -> bool {
         let mut changed = false;
 
         ui.heading("Processing Parameters");
@@ -160,7 +172,7 @@ impl Bm3dParameters {
                 changed |= self.show_multiscale_streak_params(ui);
             }
             RingRemovalMode::Streak | RingRemovalMode::Generic => {
-                changed |= self.show_bm3d_params(ui);
+                changed |= self.show_bm3d_params(ui, volume_span);
             }
         }
 
@@ -275,7 +287,7 @@ impl Bm3dParameters {
         let mut changed = false;
 
         // Tier 1: Sigma and Scales
-        changed |= self.show_sigma_control(ui);
+        changed |= self.show_sigma_control(ui, None);
 
         ui.horizontal(|ui| {
             ui.label("Scales:").on_hover_text(
@@ -344,11 +356,11 @@ impl Bm3dParameters {
     }
 
     /// Show BM3D parameters for Streak and Generic modes
-    fn show_bm3d_params(&mut self, ui: &mut egui::Ui) -> bool {
+    fn show_bm3d_params(&mut self, ui: &mut egui::Ui, volume_span: Option<f64>) -> bool {
         let mut changed = false;
 
         // Tier 1: Sigma only
-        changed |= self.show_sigma_control(ui);
+        changed |= self.show_sigma_control(ui, volume_span);
 
         ui.add_space(4.0);
 
@@ -359,12 +371,17 @@ impl Bm3dParameters {
     }
 
     /// Show sigma control with auto checkbox
-    fn show_sigma_control(&mut self, ui: &mut egui::Ui) -> bool {
+    fn show_sigma_control(&mut self, ui: &mut egui::Ui, volume_span: Option<f64>) -> bool {
         let mut changed = false;
 
-        ui.horizontal(|ui| {
-            ui.label("Sigma:").on_hover_text(sigma_tooltip(self.mode));
-
+        let tooltip = sigma_tooltip(self.mode);
+        let label = if self.uses_multiscale() {
+            "Sigma (log-data units)"
+        } else {
+            "Sigma (fraction of slice range)"
+        };
+        ui.label(label).on_hover_text(tooltip);
+        ui.horizontal_wrapped(|ui| {
             // Auto sigma checkbox
             if ui
                 .checkbox(&mut self.auto_sigma, "Auto")
@@ -382,14 +399,23 @@ impl Bm3dParameters {
                         .range(0.0..=0.5)
                         .max_decimals(4),
                 );
-                if sigma_response.changed() {
+                if sigma_response.on_hover_text(tooltip).on_disabled_hover_text(tooltip).changed() {
                     changed = true;
                 }
             });
             if !self.auto_sigma && self.sigma_random <= AUTO_SIGMA_MAX {
                 ui.weak("0 = estimated");
+            } else if !self.auto_sigma && let Some(span) = volume_span {
+                let value = sigma_in_data_units(self.sigma_random, span);
+                ui.weak(format!("≤ {value} data units (volume range)"))
+                    .on_hover_text("Sigma × (volume maximum − minimum). Filtering uses the range of each plane along the process axis.");
             }
         });
+        if self.mode == RingRemovalMode::Generic
+            && (self.auto_sigma || self.sigma_random <= AUTO_SIGMA_MAX)
+        {
+            ui.label("Auto estimates streak noise. Set a positive sigma for white noise.");
+        }
 
         changed
     }
@@ -539,6 +565,15 @@ impl Bm3dParameters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sigma_conversion_uses_volume_span() {
+        assert_eq!(sigma_in_data_units(0.125, 4000.0), "500");
+        assert_eq!(sigma_in_data_units(0.5, 0.0), "0");
+        assert_eq!(sigma_in_data_units(0.5, 2e-3), "0.001");
+        assert_eq!(sigma_in_data_units(0.5, 2e-5), "1.000e-5");
+        assert_eq!(sigma_in_data_units(0.5, 2e6), "1.000e6");
+    }
 
     /// Any patch size the slider offers must flow through to the core config
     /// unaltered, with the stride derived as half the patch size.

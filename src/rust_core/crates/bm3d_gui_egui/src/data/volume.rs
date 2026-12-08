@@ -44,6 +44,7 @@ impl AxisMapping {
 pub struct Volume3D {
     /// Raw data stored as f32, shape is [D0, D1, D2]
     data: Array3<f32>,
+    intensity_span: Option<f64>,
     /// Current axis mapping
     axis_mapping: AxisMapping,
     /// Original shape before any permutation
@@ -57,9 +58,30 @@ impl Volume3D {
         let original_shape = [shape[0], shape[1], shape[2]];
         Self {
             data,
+            intensity_span: None,
             axis_mapping: AxisMapping::default(),
             original_shape,
         }
+    }
+
+    /// Measure the intensity span of a loaded volume.
+    pub fn from_input(data: Array3<f32>) -> Self {
+        let mut volume = Self::new(data);
+        let (min, max) = volume
+            .data
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), v| {
+                (min.min(v), max.max(v))
+            });
+        volume.intensity_span = (min <= max).then(|| f64::from(max) - f64::from(min));
+        volume
+    }
+
+    /// Maximum minus minimum over finite input voxels, when available.
+    pub fn intensity_span(&self) -> Option<f64> {
+        self.intensity_span
     }
 
     /// Get the original shape [D0, D1, D2].
@@ -130,5 +152,25 @@ impl Volume3D {
         } else {
             Some(slice_owned)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intensity_span_uses_finite_voxels_across_slices() {
+        let volume =
+            Volume3D::from_input(ndarray::array![[[-5.0, f32::NAN]], [[f32::INFINITY, 15.0]]]);
+        assert_eq!(volume.intensity_span, Some(20.0));
+        assert_eq!(
+            Volume3D::from_input(ndarray::array![[[2.0]]]).intensity_span,
+            Some(0.0)
+        );
+        assert_eq!(
+            Volume3D::from_input(ndarray::array![[[f32::NAN]]]).intensity_span,
+            None
+        );
     }
 }

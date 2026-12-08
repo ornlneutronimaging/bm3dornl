@@ -528,7 +528,8 @@ impl App {
         ui.separator();
 
         // Parameters
-        self.bm3d_params.show(ui);
+        self.bm3d_params
+            .show(ui, self.volume.as_ref().and_then(Volume3D::intensity_span));
 
         ui.add_space(10.0);
 
