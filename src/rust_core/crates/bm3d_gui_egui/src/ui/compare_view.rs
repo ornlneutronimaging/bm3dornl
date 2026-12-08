@@ -2,7 +2,7 @@ use crate::data::Volume3D;
 use crate::ui::colormap::{Colormap, DivergingColormap};
 use crate::ui::colors;
 use crate::ui::slice_view::{ImageRoi, RoiState, slice_keys};
-use crate::ui::window_level::WindowLevel;
+use crate::ui::window_level::{INTERVALS, WindowLevel, difference_limit};
 use eframe::egui;
 use ndarray::Array2;
 
@@ -53,6 +53,7 @@ pub struct CompareView {
 
     // Difference range (symmetric around zero)
     diff_max: f32,
+    diff_percent: u8,
 
     // Cursor tracking
     cursor_info: CompareCursorInfo,
@@ -89,7 +90,8 @@ impl CompareView {
             cached_slice_index: None,
             cached_colormap: None,
             cached_window_level: None,
-            diff_max: 1.0,
+            diff_max: 0.0,
+            diff_percent: 95,
             cursor_info: CompareCursorInfo::default(),
             roi_state: RoiState::new(),
             roi_mode: false,
@@ -113,7 +115,7 @@ impl CompareView {
         self.cached_slice_index = None;
         self.cached_colormap = None;
         self.cached_window_level = None;
-        self.diff_max = 1.0;
+        self.diff_max = 0.0;
         self.cursor_info.clear();
         self.roi_state.clear();
         self.roi_mode = false;
@@ -139,19 +141,13 @@ impl CompareView {
         self.roi_state.clear();
     }
 
-    /// Show comparison view with optional slice data for cursor tracking.
-    /// Returns true if slice changed.
-    pub fn show_with_slice_data(
-        &mut self,
-        ui: &mut egui::Ui,
-        original: &Volume3D,
-        processed: &Volume3D,
-        orig_slice: Option<&Array2<f32>>,
-        proc_slice: Option<&Array2<f32>>,
-        colormap: Colormap,
-        window_level: &WindowLevel,
-        keep_aspect_ratio: bool,
-    ) -> bool {
+    /// Discard textures when processing replaces the displayed volume.
+    pub fn invalidate_textures(&mut self) {
+        self.cached_slice_index = None;
+    }
+
+    /// Show slice and difference-range controls and report a change of slice.
+    pub fn show_navigation(&mut self, ui: &mut egui::Ui, original: &Volume3D) -> bool {
         let num_slices = original.num_slices();
         let mut slice_changed = false;
 
@@ -161,7 +157,7 @@ impl CompareView {
         }
 
         // Navigation controls (shared for all panels)
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let (prev_key, next_key) = slice_keys(ui);
             if (ui.button("◄").on_hover_text("Previous slice (←)").clicked() || prev_key)
                 && self.current_slice > 0
@@ -195,18 +191,34 @@ impl CompareView {
                 self.current_slice + 1,
                 num_slices
             ));
+            ui.separator();
+            ui.label("Difference |Δ|");
+            for percent in INTERVALS {
+                if ui
+                    .selectable_value(&mut self.diff_percent, percent, format!("{percent}%"))
+                    .on_hover_text(
+                        "Symmetric range from the percentile of absolute differences in this slice",
+                    )
+                    .changed()
+                {
+                    self.cached_slice_index = None;
+                }
+            }
         });
+        slice_changed
+    }
 
-        let wl_key = (window_level.min, window_level.max);
-        let needs_update = self.cached_slice_index != Some(self.current_slice)
-            || self.cached_colormap != Some(colormap)
-            || self.cached_window_level != Some(wl_key)
-            || self.original_texture.is_none();
-
-        if needs_update {
-            self.update_textures(ui.ctx(), original, processed, colormap, window_level);
-        }
-
+    /// Display the comparison images and inspect the values under the cursor.
+    pub fn show_with_slice_data(
+        &mut self,
+        ui: &mut egui::Ui,
+        original: &Volume3D,
+        orig_slice: &Array2<f32>,
+        proc_slice: &Array2<f32>,
+        colormap: Colormap,
+        window_level: &WindowLevel,
+        keep_aspect_ratio: bool,
+    ) {
         // Get image dimensions for aspect ratio calculation
         let (img_width, img_height) = original.display_dimensions();
         let img_aspect = img_width as f32 / img_height as f32;
@@ -328,26 +340,13 @@ impl CompareView {
                 self.cursor_info.x = Some(x);
                 self.cursor_info.y = Some(y);
 
-                // Look up intensities
-                if let Some(orig_data) = orig_slice
-                    && y < orig_data.nrows()
-                    && x < orig_data.ncols()
-                {
-                    self.cursor_info.orig_intensity = Some(orig_data[[y, x]]);
-                }
-                if let Some(proc_data) = proc_slice
-                    && y < proc_data.nrows()
-                    && x < proc_data.ncols()
-                {
-                    self.cursor_info.proc_intensity = Some(proc_data[[y, x]]);
-                }
-                // Compute difference
-                if let (Some(orig_val), Some(proc_val)) = (
-                    self.cursor_info.orig_intensity,
-                    self.cursor_info.proc_intensity,
-                ) {
-                    self.cursor_info.diff_intensity = Some(orig_val - proc_val);
-                }
+                self.cursor_info.orig_intensity = orig_slice.get([y, x]).copied();
+                self.cursor_info.proc_intensity = proc_slice.get([y, x]).copied();
+                self.cursor_info.diff_intensity = self
+                    .cursor_info
+                    .orig_intensity
+                    .zip(self.cursor_info.proc_intensity)
+                    .map(|(orig, proc)| orig - proc);
                 break; // Only process the first hovered panel
             }
         }
@@ -378,8 +377,6 @@ impl CompareView {
             // Difference colorbar (RdBu)
             self.draw_horizontal_diff_colorbar(ui, panel_width, colorbar_height);
         });
-
-        slice_changed
     }
 
     /// Get image coordinates from hover position.
@@ -616,29 +613,33 @@ impl CompareView {
                 egui::StrokeKind::Middle,
             );
 
-            // Labels row: -max | 0 | +max
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("{:.2}", -self.diff_max)).small());
-                ui.add_space((width - 60.0) / 2.0 - 10.0);
-                ui.label(egui::RichText::new("0").small());
-                ui.add_space((width - 60.0) / 2.0 - 10.0);
-                ui.label(egui::RichText::new(format!("+{:.2}", self.diff_max)).small());
+            ui.set_width(width);
+            ui.columns_const(|[left, center, right]| {
+                left.small(difference_label(-self.diff_max));
+                center.vertical_centered(|ui| ui.small("0"));
+                right.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                    ui.small(difference_label(self.diff_max));
+                });
             });
         });
     }
 
-    fn update_textures(
+    /// Update the displayed images and return the symmetric difference limit.
+    pub fn prepare_textures(
         &mut self,
         ctx: &egui::Context,
-        original: &Volume3D,
-        processed: &Volume3D,
+        orig: &Array2<f32>,
+        proc: &Array2<f32>,
         colormap: Colormap,
         window_level: &WindowLevel,
-    ) {
-        let orig_slice = original.get_slice(self.current_slice);
-        let proc_slice = processed.get_slice(self.current_slice);
+    ) -> f32 {
+        let wl_key = (window_level.min, window_level.max);
+        let needs_update = self.cached_slice_index != Some(self.current_slice)
+            || self.cached_colormap != Some(colormap)
+            || self.cached_window_level != Some(wl_key)
+            || self.original_texture.is_none();
 
-        if let (Some(orig), Some(proc)) = (orig_slice, proc_slice) {
+        if needs_update {
             let (height, width) = (orig.nrows(), orig.ncols());
             let lut = colormap.generate_lut();
 
@@ -679,31 +680,18 @@ impl CompareView {
             ));
 
             // Difference: Original - Processed
-            let diff: Array2<f32> = &orig - &proc;
+            let diff = orig - proc;
 
-            // Find max absolute value for symmetric range
-            let mut max_abs = 0.0f32;
-            for &val in diff.iter() {
-                if val.is_finite() {
-                    max_abs = max_abs.max(val.abs());
-                }
+            if self.cached_slice_index != Some(self.current_slice) {
+                self.diff_max = difference_limit(&diff, self.diff_percent);
             }
-            self.diff_max = if max_abs > 0.0 { max_abs } else { 1.0 };
 
             // Difference texture with RdBu colormap
             let rdbu_lut = DivergingColormap::generate_lut();
             let diff_rgba: Vec<u8> = diff
                 .iter()
                 .flat_map(|&val| {
-                    // Normalize to [-1, 1] based on symmetric range
-                    let normalized = if self.diff_max > 0.0 {
-                        val / self.diff_max
-                    } else {
-                        0.0
-                    };
-                    // Map [-1, 1] to [0, 255] for LUT lookup
-                    let lut_index = ((normalized + 1.0) * 0.5 * 255.0) as usize;
-                    let [r, g, b] = rdbu_lut[lut_index.clamp(0, 255)];
+                    let [r, g, b] = rdbu_lut[difference_lut_index(val, self.diff_max)];
                     [r, g, b, 255]
                 })
                 .collect();
@@ -718,8 +706,9 @@ impl CompareView {
             // Update cache
             self.cached_slice_index = Some(self.current_slice);
             self.cached_colormap = Some(colormap);
-            self.cached_window_level = Some((window_level.min, window_level.max));
+            self.cached_window_level = Some(wl_key);
         }
+        self.diff_max
     }
 
     /// Convert screen position to image pixel coordinates.
@@ -902,5 +891,48 @@ impl CompareView {
                 egui::StrokeKind::Middle,
             );
         }
+    }
+}
+
+fn difference_label(value: f32) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    let magnitude = value.abs();
+    if !(1e-4..1e4).contains(&magnitude) {
+        return format!("{value:+.2e}");
+    }
+    let decimals = (2 - magnitude.log10().floor() as i32).max(0) as usize;
+    format!("{value:+.decimals$}")
+}
+
+fn difference_lut_index(value: f32, limit: f32) -> usize {
+    let normalized = if limit > 0.0 {
+        value / limit
+    } else if value == 0.0 {
+        0.0
+    } else {
+        value.signum()
+    };
+    ((normalized.clamp(-1.0, 1.0) + 1.0) * 0.5 * 255.0) as usize
+}
+
+#[cfg(test)]
+mod difference_tests {
+    use super::{difference_label, difference_lut_index};
+
+    #[test]
+    fn difference_labels_distinguish_small_limits_from_zero() {
+        assert_eq!(difference_label(-0.0), "0");
+        assert_eq!(difference_label(-0.001), "-0.00100");
+        assert_eq!(difference_label(0.001), "+0.00100");
+        assert_eq!(difference_label(1e-7), "+1.00e-7");
+    }
+
+    #[test]
+    fn sparse_differences_saturate_at_zero_limit() {
+        assert_eq!(difference_lut_index(-1.0, 0.0), 0);
+        assert_eq!(difference_lut_index(0.0, 0.0), 127);
+        assert_eq!(difference_lut_index(1.0, 0.0), 255);
     }
 }

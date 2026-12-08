@@ -401,7 +401,11 @@ impl App {
             self.slice_viewer.current_slice()
         };
 
-        let vol = self.current_volume();
+        let vol = if self.display_mode == DisplayMode::Compare {
+            self.volume.as_ref()
+        } else {
+            self.current_volume()
+        };
         if let Some(vol) = vol
             && let Some(slice) = vol.get_slice(slice_index)
         {
@@ -656,6 +660,8 @@ impl App {
                     .on_hover_text("View the original input data")
                     .clicked()
                 {
+                    self.slice_viewer.invalidate_texture();
+                    self.single_histogram.reset();
                     self.update_window_level_for_slice();
                 }
 
@@ -665,6 +671,8 @@ impl App {
                         .on_hover_text("View the BM3D-processed data")
                         .clicked()
                     {
+                        self.slice_viewer.invalidate_texture();
+                        self.single_histogram.reset();
                         self.update_window_level_for_slice();
                     }
                 });
@@ -817,6 +825,10 @@ impl eframe::App for App {
             } else {
                 self.processed_volume = Some(processed_vol);
             }
+            self.slice_viewer.invalidate_texture();
+            self.compare_view.invalidate_textures();
+            self.single_histogram.reset();
+            self.compare_histogram.reset();
             self.view_mode = ViewMode::Processed;
             self.update_window_level_for_slice();
         }
@@ -975,6 +987,8 @@ impl eframe::App for App {
                             vol.set_axis_mapping(mapping);
                         }
                     }
+                    self.single_histogram.reset();
+                    self.compare_histogram.reset();
                     self.compare_view.reset(); // Reset compare view textures
                     self.update_window_level_for_slice();
                 }
@@ -982,10 +996,11 @@ impl eframe::App for App {
                 ui.separator();
 
                 // Visualization controls row
-                ui.horizontal(|ui| {
+                let mut interval = None;
+                ui.horizontal_wrapped(|ui| {
                     self.colormap_selector.show(ui);
                     ui.separator();
-                    self.window_level.show(ui);
+                    interval = self.window_level.show(ui);
                     ui.separator();
                     ui.checkbox(&mut self.keep_aspect_ratio, "1:1 Aspect")
                         .on_hover_text("Maintain equal aspect ratio for image display");
@@ -1014,6 +1029,11 @@ impl eframe::App for App {
                             // Get ROI from slice viewer
                             let roi = self.slice_viewer.roi().copied();
 
+                            if let (Some(percent), Some(slice)) = (interval, slice_data.as_ref()) {
+                                self.window_level
+                                    .apply_interval(slice, roi.as_ref(), percent);
+                            }
+
                             // Show histogram panel with ROI support
                             let mut clear_roi_clicked = false;
                             let cursor_in_roi = self.slice_viewer.is_cursor_in_roi();
@@ -1025,6 +1045,7 @@ impl eframe::App for App {
                                 &mut clear_roi_clicked,
                                 &mut self.slice_viewer.roi_mode,
                                 cursor_in_roi,
+                                (self.window_level.min, self.window_level.max),
                             );
 
                             // Handle Clear ROI button click
@@ -1049,6 +1070,12 @@ impl eframe::App for App {
                     }
                     DisplayMode::Compare => {
                         // Three-panel comparison view
+                        if self.processed_volume.is_some()
+                            && let Some(orig) = &self.volume
+                            && self.compare_view.show_navigation(ui, orig)
+                        {
+                            self.update_window_level_for_slice();
+                        }
                         if let (Some(orig), Some(proc)) = (&self.volume, &self.processed_volume) {
                             let colormap = self.colormap_selector.current();
                             let slice_index = self.compare_view.current_slice();
@@ -1057,21 +1084,44 @@ impl eframe::App for App {
                             let orig_slice = orig.get_slice(slice_index);
                             let proc_slice = proc.get_slice(slice_index);
 
+                            let (Some(orig_slice), Some(proc_slice)) = (orig_slice, proc_slice)
+                            else {
+                                ui.label("No slice available for comparison.");
+                                return;
+                            };
+
                             // Get ROI from compare view
                             let roi = self.compare_view.roi().copied();
+
+                            if let Some(percent) = interval {
+                                self.window_level.apply_interval(
+                                    &orig_slice,
+                                    roi.as_ref(),
+                                    percent,
+                                );
+                            }
+                            let diff_limit = self.compare_view.prepare_textures(
+                                ui.ctx(),
+                                &orig_slice,
+                                &proc_slice,
+                                colormap,
+                                &self.window_level,
+                            );
 
                             // Show histogram panel with ROI support
                             let mut clear_roi_clicked = false;
                             let cursor_in_roi = self.compare_view.is_cursor_in_roi();
                             self.compare_histogram.show_with_roi(
                                 ui,
-                                orig_slice.as_ref(),
-                                proc_slice.as_ref(),
+                                Some(&orig_slice),
+                                Some(&proc_slice),
                                 slice_index,
                                 roi.as_ref(),
                                 &mut clear_roi_clicked,
                                 &mut self.compare_view.roi_mode,
                                 cursor_in_roi,
+                                (self.window_level.min, self.window_level.max),
+                                diff_limit,
                             );
 
                             // Handle Clear ROI button click
@@ -1080,20 +1130,15 @@ impl eframe::App for App {
                             }
 
                             // Show compare view with cursor tracking
-                            let slice_changed = self.compare_view.show_with_slice_data(
+                            self.compare_view.show_with_slice_data(
                                 ui,
                                 orig,
-                                proc,
-                                orig_slice.as_ref(),
-                                proc_slice.as_ref(),
+                                &orig_slice,
+                                &proc_slice,
                                 colormap,
                                 &self.window_level,
                                 self.keep_aspect_ratio,
                             );
-
-                            if slice_changed {
-                                self.update_window_level_for_slice();
-                            }
                         }
                     }
                 }
