@@ -62,7 +62,8 @@ impl<F: Bm3dFloat> Bm4dStageParams<F> {
 pub struct Bm4dConfig<F: Bm3dFloat> {
     /// Noise standard deviation in input units. Zero selects automatic estimation.
     pub sigma: F,
-    /// Signal range in input units. Defaults to the 1st–99th percentile span, with full-span fallback if zero.
+    /// Signal range in input units, anchored at zero when supplied.
+    /// Otherwise the 1st and 99th percentiles set the endpoints, with full-span fallback if equal.
     pub signal_range: Option<F>,
     /// Hard threshold multiplier (lambda in Eq. 5).
     pub threshold: F,

@@ -12,6 +12,9 @@ pub(super) fn group_origins<F: Bm3dFloat>(
     params: &Bm4dStageParams<F>,
     mode: Bm3dMode,
 ) -> Vec<Origin> {
+    if params.max_matches == 1 {
+        return vec![reference];
+    }
     let size = params.cube_size;
     let radius = params.search_window / 2;
     let bounds = [0, 1, 2].map(|axis| {
