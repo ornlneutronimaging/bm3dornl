@@ -154,9 +154,9 @@ struct HistogramScale {
 impl HistogramScale {
     fn show(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.log, "Log")
-            .on_hover_text("Plot log10(1 + bin height)");
+            .on_hover_text("Plot log10(1 + count)");
         ui.checkbox(&mut self.normalized, "Normalized")
-            .on_hover_text("Divide each histogram by its peak count");
+            .on_hover_text("Scale the tallest bar in each histogram to 1");
     }
 
     fn label(self) -> &'static str {
@@ -164,13 +164,20 @@ impl HistogramScale {
             (false, false) => "Count",
             (false, true) => "Count / peak",
             (true, false) => "log10(1 + count)",
-            (true, true) => "log10(1 + count / peak)",
+            (true, true) => "log10(1 + count) / log10(1 + peak)",
         }
     }
 
     fn bars(self, hist: &HistogramData, width: f64) -> Vec<Bar> {
+        let height = |count: usize| {
+            if self.log {
+                (1.0 + count as f64).log10()
+            } else {
+                count as f64
+            }
+        };
         let divisor = if self.normalized {
-            hist.counts.iter().copied().max().unwrap_or(1).max(1) as f64
+            height(hist.counts.iter().copied().max().unwrap_or(1).max(1))
         } else {
             1.0
         };
@@ -180,14 +187,8 @@ impl HistogramScale {
             .iter()
             .enumerate()
             .map(|(i, &count)| {
-                let height = count as f64 / divisor;
-                let height = if self.log {
-                    (1.0 + height).log10()
-                } else {
-                    height
-                };
                 let center = f64::from(hist.min_val) + (i as f64 + 0.5) * bin_width;
-                Bar::new(center, height).width(if bin_width > 0.0 {
+                Bar::new(center, height(count) / divisor).width(if bin_width > 0.0 {
                     bin_width * width
                 } else {
                     1.0
@@ -678,11 +679,24 @@ mod tests {
             (false, false, 3.0),
             (true, false, 1.0),
             (false, true, 4_f64.log10()),
-            (true, true, 2_f64.log10()),
+            (true, true, 1.0),
         ] {
             let bars = HistogramScale { normalized, log }.bars(&hist, 1.0);
             assert_eq!(bars[0].value, expected);
         }
+        let sparse = HistogramData {
+            counts: vec![100_000, 10, 0],
+            ..hist
+        };
+        let bars = HistogramScale {
+            normalized: true,
+            log: true,
+        }
+        .bars(&sparse, 1.0);
+        assert_eq!(bars[0].value, 1.0);
+        assert!((bars[1].value - 0.20828).abs() < 0.00001);
+        assert_eq!(bars[2].value, 0.0);
+
         let constant = HistogramData::compute_with_roi(&array![[0.0, 0.0]], 256, None);
         assert_eq!(constant.counts, [2]);
         let empty = HistogramData::compute_with_roi(&array![[f32::NAN]], 256, None);

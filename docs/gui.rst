@@ -51,8 +51,8 @@ Features
 **Visualization**
 
 - Interactive slice viewer with a slice slider and scroll-wheel zoom
-- The histogram shows pixel counts by default. **Normalized** divides by the
-  peak count of each histogram. **Log** plots log10(1 + bin height).
+- The histogram shows pixel counts by default. **Log** plots log10(1 + count).
+  **Normalized** scales the tallest bar to one after any log transform.
 - Vertical lines mark the display limits. **95%**, **98%** and **99%** set
   the window to the central interval of the slice or selected ROI. Compare
   uses the original slice for this interval. **Auto** restores the full range.

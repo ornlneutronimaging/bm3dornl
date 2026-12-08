@@ -613,13 +613,13 @@ impl CompareView {
                 egui::StrokeKind::Middle,
             );
 
-            // Labels row: -max | 0 | +max
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("{:.2}", -self.diff_max)).small());
-                ui.add_space((width - 60.0) / 2.0 - 10.0);
-                ui.label(egui::RichText::new("0").small());
-                ui.add_space((width - 60.0) / 2.0 - 10.0);
-                ui.label(egui::RichText::new(format!("+{:.2}", self.diff_max)).small());
+            ui.set_width(width);
+            ui.columns_const(|[left, center, right]| {
+                left.small(difference_label(-self.diff_max));
+                center.vertical_centered(|ui| ui.small("0"));
+                right.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                    ui.small(difference_label(self.diff_max));
+                });
             });
         });
     }
@@ -894,6 +894,18 @@ impl CompareView {
     }
 }
 
+fn difference_label(value: f32) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    let magnitude = value.abs();
+    if !(1e-4..1e4).contains(&magnitude) {
+        return format!("{value:+.2e}");
+    }
+    let decimals = (2 - magnitude.log10().floor() as i32).max(0) as usize;
+    format!("{value:+.decimals$}")
+}
+
 fn difference_lut_index(value: f32, limit: f32) -> usize {
     let normalized = if limit > 0.0 {
         value / limit
@@ -907,7 +919,15 @@ fn difference_lut_index(value: f32, limit: f32) -> usize {
 
 #[cfg(test)]
 mod difference_tests {
-    use super::difference_lut_index;
+    use super::{difference_label, difference_lut_index};
+
+    #[test]
+    fn difference_labels_distinguish_small_limits_from_zero() {
+        assert_eq!(difference_label(-0.0), "0");
+        assert_eq!(difference_label(-0.001), "-0.00100");
+        assert_eq!(difference_label(0.001), "+0.00100");
+        assert_eq!(difference_label(1e-7), "+1.00e-7");
+    }
 
     #[test]
     fn sparse_differences_saturate_at_zero_limit() {
