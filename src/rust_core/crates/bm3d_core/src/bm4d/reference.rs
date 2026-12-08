@@ -182,6 +182,9 @@ pub fn run_bm4d_stage<F: Bm3dFloat>(
             }
         }
     }
+    if denominator.iter().any(|weight| !weight.is_finite()) {
+        return Err("BM4D produced a nonfinite aggregation weight".into());
+    }
     finite_estimate(
         Zip::from(&numerator)
             .and(&denominator)
@@ -526,6 +529,28 @@ mod tests {
             None,
         );
         assert_eq!(result.unwrap_err(), "BM4D produced a nonfinite estimate");
+    }
+
+    #[test]
+    fn wiener_rejects_nonfinite_weights_from_finite_input() {
+        let volume = Array3::from_elem((4, 4, 4), 1e308_f64);
+        let params = Bm4dStageParams {
+            max_matches: 1,
+            ..Bm4dStageParams::default()
+        };
+        let result = run_bm4d_stage(
+            volume.view(),
+            volume.view(),
+            Bm3dMode::Wiener,
+            1.0,
+            &params,
+            0.0,
+            None,
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            "BM4D produced a nonfinite aggregation weight"
+        );
     }
 
     #[test]
