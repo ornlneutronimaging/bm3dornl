@@ -278,12 +278,13 @@ fn wiener_filter<F: Bm3dFloat>(group: &mut Array4<F>, pilot: &Array4<F>, sigma: 
         *observed *= gain;
         squared_gain += gain * gain;
     }
-    let floor = F::from_f64_c(1e-20);
-    if squared_gain == F::zero() {
-        // Give zero estimates a positive weight small enough to preserve overlapping signal.
-        return floor;
+    let negligible_weight = F::from_f64_c(1e-20);
+    if squared_gain <= negligible_weight {
+        group.fill(F::zero());
+        // A positive fallback preserves zero wherever only negligible groups contribute.
+        return negligible_weight;
     }
-    F::one() / squared_gain.max(floor)
+    F::one() / squared_gain
 }
 
 #[cfg(test)]
@@ -481,29 +482,31 @@ mod tests {
     }
 
     #[test]
-    fn zero_gain_wiener_group_does_not_mask_a_signal_bearing_neighbor() {
+    fn negligible_wiener_gain_does_not_mask_a_signal_bearing_neighbor() {
         let noisy =
             Array3::from_shape_fn((2, 2, 3), |(_, _, x)| if x == 0 { 0.0 } else { 1.0_f64 });
-        let pilot =
-            Array3::from_shape_fn((2, 2, 3), |(_, _, x)| if x == 2 { 1.0_f64 } else { 0.0 });
         let params = Bm4dStageParams {
             cube_size: 2,
             max_matches: 1,
             step_size: 1,
             ..Bm4dStageParams::default()
         };
-        let estimate = run_bm4d_stage(
-            noisy.view(),
-            pilot.view(),
-            Bm3dMode::Wiener,
-            1.0,
-            &params,
-            0.0,
-            None,
-        )
-        .unwrap();
-        assert_eq!(estimate[[0, 0, 0]], 0.0);
-        assert!((estimate[[0, 0, 1]] - 2.0 / 3.0).abs() < 1e-12);
+        for background in [0.0, 1e-12] {
+            let pilot =
+                Array3::from_shape_fn((2, 2, 3), |(_, _, x)| if x == 2 { 1.0 } else { background });
+            let estimate = run_bm4d_stage(
+                noisy.view(),
+                pilot.view(),
+                Bm3dMode::Wiener,
+                1.0,
+                &params,
+                0.0,
+                None,
+            )
+            .unwrap();
+            assert_eq!(estimate[[0, 0, 0]], 0.0);
+            assert!((estimate[[0, 0, 1]] - 2.0 / 3.0).abs() < 1e-11);
+        }
     }
 
     #[test]
