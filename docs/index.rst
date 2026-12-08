@@ -10,6 +10,14 @@ Both workflows are available in Python and in the standalone :doc:`gui`.
 
 `Source code <https://github.com/ornlneutronimaging/bm3dornl>`_
 
+Features
+--------
+
+- **Generic denoising:** Reduce white noise within reconstructed image planes.
+- **Streak removal:** Remove detector streaks from sinograms before reconstruction.
+- **Stack processing:** Filter reconstructed volumes and sinogram stacks one plane at a time.
+- **GUI application:** Load HDF5 or TIFF data and compare original and filtered slices.
+
 Installation
 ------------
 

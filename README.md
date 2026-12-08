@@ -32,8 +32,8 @@ Documentation
 
 Full documentation: <https://bm3dornl.readthedocs.io>
 
-See [Denoising a reconstructed volume](https://bm3dornl.readthedocs.io/en/latest/generic-volume.html)
-for process-axis and sigma selection in Python and the GUI. The docs also cover
+See `docs/generic-volume.rst` in the source tree for process-axis and sigma
+selection in Python and the GUI. The docs also cover
 installation, the streak-removal tutorial, parameters and the API.
 
 How to install

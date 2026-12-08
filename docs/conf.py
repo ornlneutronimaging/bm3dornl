@@ -1,5 +1,7 @@
 import os
+import subprocess
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.abspath("../src"))
 
@@ -15,11 +17,23 @@ extensions = [
 ]
 
 html_theme = "sphinx_rtd_theme"
+github_ref = os.environ.get("READTHEDOCS_GIT_COMMIT_HASH")
+if not github_ref:
+    try:
+        github_ref = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).resolve().parent,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        github_ref = None
+
 html_context = {
-    "display_github": True,
+    "display_github": bool(github_ref),
     "github_user": "ornlneutronimaging",
     "github_repo": "bm3dornl",
-    "github_version": "next",
+    "github_version": github_ref,
     "conf_py_path": "/docs/",
 }
 

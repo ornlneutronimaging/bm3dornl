@@ -5,6 +5,11 @@ Choose Generic mode to reduce random noise in a reconstructed volume. BM3D
 matches patches within each 2D plane. Slices are filtered independently, so
 the choice of plane determines which neighbouring voxels contribute.
 
+Python normalizes a 3D input by the range of the whole volume, while the GUI
+normalizes each processing slice by its own range. The GUI's **≤** hint
+multiplies sigma by the volume range, giving an upper bound on the sigma
+applied to any slice in data units.
+
 Python
 ------
 
@@ -23,6 +28,8 @@ data units. Divide by the intensity range of the **whole volume** for
     from bm3dornl import bm3d_ring_artifact_removal
 
     volume = np.load("reconstruction.npy").astype(np.float32)
+    if not np.isfinite(volume).all():
+        raise ValueError("The reconstruction contains NaN or infinite values.")
     slice_axis = 0  # z in [z, y, x]
     planes = np.moveaxis(volume, slice_axis, 0)
     span = float(planes.max()) - float(planes.min())
@@ -43,9 +50,8 @@ GUI
    filters XZ planes and axis 2 filters YZ planes. The display axis controls
    which plane you inspect.
 3. Clear **Auto** and enter a manual **Sigma**. Auto estimates streak noise.
-   The GUI normalizes each slice using its own minimum and maximum, so divide
-   the measured noise standard deviation by the range of a representative
-   slice. The same setting corresponds to fewer data units on narrower-range
-   slices.
+   Divide the measured noise standard deviation by the range of a representative
+   processing slice. The same setting corresponds to fewer data units on
+   narrower-range slices.
 4. Click **Process**. Inspect the **Difference** panel for sample structures
    removed by the filter. If edges appear there, lower sigma and compare again.

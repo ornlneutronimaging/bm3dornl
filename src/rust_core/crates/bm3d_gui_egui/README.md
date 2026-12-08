@@ -2,7 +2,7 @@
 
 Denoise reconstructed volumes with Generic mode or remove ring-producing streaks
 from neutron-imaging sinograms. For slice orientation and noise settings, see
-[Denoising a reconstructed volume](https://bm3dornl.readthedocs.io/en/latest/generic-volume.html).
+`docs/generic-volume.rst` in the bm3dornl source tree.
 
 ## Installation
 
