@@ -426,11 +426,9 @@ impl Bm3dParameters {
 
         ui.horizontal(|ui| {
             ui.label("Process Axis:").on_hover_text(
-                "Which dimension to iterate over for processing.\n\
-                 For [angles, Y, X] data:\n\
-                   Axis 0: Process [Y, X] slices (unusual)\n\
-                   Axis 1: Process [angles, X] sinograms (default)\n\
-                   Axis 2: Process [angles, Y] slices (unusual)",
+                "Filter planes perpendicular to the selected axis.\n\
+                 For [Z, Y, X] volumes, axes 0, 1 and 2 filter XY, XZ and YZ planes, respectively.\n\
+                 For [angle, Y, X] projection stacks, axis 1 (default) filters [angle, X] sinograms.",
             );
 
             egui::ComboBox::from_id_salt("processing_axis")

@@ -12,13 +12,15 @@
 BM3D ORNL
 =========
 
-BM3D ORNL removes streak and ring artifacts from neutron-imaging sinograms.
+BM3D ORNL denoises reconstructed volumes slice by slice and removes ring-producing
+streaks from neutron-imaging sinograms.
 BM3D means block-matching and three-dimensional filtering.
 
 The BM3D algorithm was proposed by K. Dabov, A. Foi, V. Katkovnik, and K. Egiazarian in the paper "Image Denoising by Sparse 3D Transform-Domain Collaborative Filtering" (2007).
 
 The library provides a Python API backed by Rust. Features include:
 
+- **Generic denoising** reduces white noise in each image plane.
 - **Streak removal** targets vertical detector artifacts.
 - **Multiscale processing** handles streaks wider than one scale can capture.
 - **Fourier-SVD** combines frequency detection with rank-one matrix decomposition.
@@ -30,8 +32,9 @@ Documentation
 
 Full documentation: <https://bm3dornl.readthedocs.io>
 
-It covers the installation guide, a tutorial, the parameter reference, the GUI
-guide, and the API reference.
+See [Denoising a reconstructed volume](https://bm3dornl.readthedocs.io/en/latest/generic-volume.html)
+for process-axis and sigma selection in Python and the GUI. The docs also cover
+installation, the streak-removal tutorial, parameters and the API.
 
 How to install
 --------------
@@ -208,7 +211,7 @@ remains a small text pointer. The `lfs pull` step can take time.
 GUI Application
 ---------------
 
-BM3DORNL includes a standalone GUI application for interactive ring artifact removal.
+The standalone GUI denoises reconstructed volumes and removes ring-producing streaks from sinograms.
 
 ### Installation
 

@@ -28,7 +28,7 @@ fn load_icon() -> Option<egui::IconData> {
 }
 
 const USAGE: &str = "\
-bm3dornl-gui — BM3D ring artifact removal
+bm3dornl-gui — BM3D volume denoising and ring removal
 
 USAGE:
   bm3dornl-gui [OPTIONS] [FILE]

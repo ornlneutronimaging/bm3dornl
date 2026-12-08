@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 This pure Rust crate implements block-matching and three-dimensional filtering
-(BM3D). It includes processing for streak and ring artifacts in tomography data.
+(BM3D). It denoises individual image planes and removes ring-producing streaks from tomography sinograms.
 
 ## Features
 
@@ -50,7 +50,7 @@ let denoised = bm3d_ring_artifact_removal(image.view(), RingRemovalMode::Streak,
 
 ### High-Level Functions
 
-- `bm3d_ring_artifact_removal` - Main entry point for ring and streak removal
+- `bm3d_ring_artifact_removal` - Denoise a 2D image or remove sinogram streaks
 - `multiscale_bm3d_streak_removal` - Multiscale processing for wide streaks
 
 ### Configuration
