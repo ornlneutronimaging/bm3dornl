@@ -51,8 +51,14 @@ Features
 **Visualization**
 
 - Interactive slice viewer with a slice slider and scroll-wheel zoom
-- Real-time histogram display
-- Adjustable window/level (contrast) controls
+- The histogram shows pixel counts by default. **Normalized** divides by the
+  peak count of each histogram. **Log** plots log10(1 + bin height).
+- Vertical lines mark the display limits. **95%**, **98%** and **99%** set
+  the window to the central interval of the slice or selected ROI. Compare
+  uses the original slice for this interval. **Auto** restores the full range.
+- The Difference panel uses symmetric limits around zero. **Difference |Δ|**
+  selects the percentile of absolute differences across the whole slice.
+  The default is 95% so a few extreme differences do not hide smaller ones.
 - Side-by-side comparison of original and processed images
 
 **Processing**

@@ -1,7 +1,7 @@
 use crate::ui::colors;
 use crate::ui::slice_view::ImageRoi;
 use eframe::egui;
-use egui_plot::{Bar, BarChart, Corner, Legend, Plot};
+use egui_plot::{Bar, BarChart, Corner, Legend, Plot, PlotUi, VLine};
 use ndarray::Array2;
 
 /// Statistics computed from image data.
@@ -79,8 +79,8 @@ impl ImageStats {
 /// Histogram data with bin counts and range.
 #[derive(Debug, Clone)]
 pub struct HistogramData {
-    /// Normalized bin counts (0 to 1)
-    pub counts: Vec<f32>,
+    /// Number of finite pixels in each intensity bin.
+    pub counts: Vec<usize>,
     /// Value at start of first bin
     pub min_val: f32,
     /// Value at end of last bin
@@ -94,20 +94,25 @@ impl HistogramData {
     pub fn compute_with_roi(data: &Array2<f32>, num_bins: usize, roi: Option<&ImageRoi>) -> Self {
         let stats = ImageStats::compute_with_roi(data, roi);
 
-        // Handle edge case where all values are the same
-        let range = stats.max - stats.min;
-        if range < f32::EPSILON || num_bins == 0 {
+        let range = f64::from(stats.max) - f64::from(stats.min);
+        if stats.pixel_count == 0 || num_bins == 0 {
             return Self {
-                counts: vec![1.0],
+                counts: Vec::new(),
+                min_val: 0.0,
+                max_val: 0.0,
+                stats,
+            };
+        }
+        if range == 0.0 {
+            return Self {
+                counts: vec![stats.pixel_count],
                 min_val: stats.min,
                 max_val: stats.max,
                 stats,
             };
         }
-
-        // Compute bin counts
         let mut counts = vec![0usize; num_bins];
-        let bin_width = range / num_bins as f32;
+        let bin_width = range / num_bins as f64;
 
         // Iterate over ROI or full image
         let (row_range, col_range) = if let Some(r) = roi {
@@ -122,7 +127,7 @@ impl HistogramData {
             for col in col_range.clone() {
                 let val = data[[row, col]];
                 if val.is_finite() {
-                    let bin_idx = ((val - stats.min) / bin_width) as usize;
+                    let bin_idx = ((f64::from(val) - f64::from(stats.min)) / bin_width) as usize;
                     // Clamp to valid range (handle edge case where val == max)
                     let bin_idx = bin_idx.min(num_bins - 1);
                     counts[bin_idx] += 1;
@@ -130,17 +135,73 @@ impl HistogramData {
             }
         }
 
-        // Find max count for normalization
-        let max_count = counts.iter().copied().max().unwrap_or(1) as f32;
-
-        // Normalize counts to [0, 1]
-        let normalized: Vec<f32> = counts.iter().map(|&c| c as f32 / max_count).collect();
-
         Self {
-            counts: normalized,
+            counts,
             min_val: stats.min,
             max_val: stats.max,
             stats,
+        }
+    }
+}
+
+/// Histogram height transforms applied to the raw bin counts.
+#[derive(Debug, Clone, Copy, Default)]
+struct HistogramScale {
+    log: bool,
+    normalized: bool,
+}
+
+impl HistogramScale {
+    fn show(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.log, "Log")
+            .on_hover_text("Plot log10(1 + bin height)");
+        ui.checkbox(&mut self.normalized, "Normalized")
+            .on_hover_text("Divide each histogram by its peak count");
+    }
+
+    fn label(self) -> &'static str {
+        match (self.log, self.normalized) {
+            (false, false) => "Count",
+            (false, true) => "Count / peak",
+            (true, false) => "log10(1 + count)",
+            (true, true) => "log10(1 + count / peak)",
+        }
+    }
+
+    fn bars(self, hist: &HistogramData, width: f64) -> Vec<Bar> {
+        let divisor = if self.normalized {
+            hist.counts.iter().copied().max().unwrap_or(1).max(1) as f64
+        } else {
+            1.0
+        };
+        let bin_width =
+            (f64::from(hist.max_val) - f64::from(hist.min_val)) / hist.counts.len().max(1) as f64;
+        hist.counts
+            .iter()
+            .enumerate()
+            .map(|(i, &count)| {
+                let height = count as f64 / divisor;
+                let height = if self.log {
+                    (1.0 + height).log10()
+                } else {
+                    height
+                };
+                let center = f64::from(hist.min_val) + (i as f64 + 0.5) * bin_width;
+                Bar::new(center, height).width(if bin_width > 0.0 {
+                    bin_width * width
+                } else {
+                    1.0
+                })
+            })
+            .collect()
+    }
+}
+
+/// Mark the lower and upper display limits on the intensity axis.
+fn window_lines(plot: &mut PlotUi<'_>, window: (f32, f32), color: egui::Color32) {
+    for value in [window.0, window.1] {
+        if value.is_finite() {
+            plot.vline(VLine::new("", value).color(color));
         }
     }
 }
@@ -149,6 +210,7 @@ impl HistogramData {
 #[derive(Debug, Clone, Default)]
 pub struct SingleViewHistogram {
     pub show: bool,
+    scale: HistogramScale,
     cached_slice_index: Option<usize>,
     cached_roi: Option<ImageRoi>,
     cached_histogram: Option<HistogramData>,
@@ -158,6 +220,7 @@ impl SingleViewHistogram {
     pub fn new() -> Self {
         Self {
             show: false,
+            scale: HistogramScale::default(),
             cached_slice_index: None,
             cached_roi: None,
             cached_histogram: None,
@@ -185,14 +248,18 @@ impl SingleViewHistogram {
         clear_roi_clicked: &mut bool,
         roi_mode: &mut bool,
         cursor_in_roi: bool,
+        window: (f32, f32),
     ) -> f32 {
         let mut height_used = 0.0;
 
         // Top row: histogram toggle, ROI mode button, and ROI info
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.show, "Show Histogram")
                 .on_hover_text("Toggle histogram display for current slice");
 
+            if self.show {
+                self.scale.show(ui);
+            }
             ui.separator();
 
             // ROI mode toggle button
@@ -261,17 +328,7 @@ impl SingleViewHistogram {
             let bar_color = colors::histogram_bar(ui, 180);
 
             // Draw histogram plot
-            let bars: Vec<Bar> = histogram
-                .counts
-                .iter()
-                .enumerate()
-                .map(|(i, &count)| {
-                    let bin_width =
-                        (histogram.max_val - histogram.min_val) / histogram.counts.len() as f32;
-                    let x = histogram.min_val + (i as f32 + 0.5) * bin_width;
-                    Bar::new(x as f64, count as f64).width(bin_width as f64 * 0.9)
-                })
-                .collect();
+            let bars = self.scale.bars(histogram, 0.9);
 
             let chart_name = if roi.is_some() {
                 "ROI Intensity"
@@ -280,6 +337,7 @@ impl SingleViewHistogram {
             };
             let chart = BarChart::new(chart_name, bars).color(bar_color);
 
+            let line_color = ui.visuals().text_color();
             Plot::new("single_histogram")
                 .height(plot_height)
                 .show_axes([true, true])
@@ -289,9 +347,10 @@ impl SingleViewHistogram {
                 .allow_scroll(false)
                 .allow_boxed_zoom(false)
                 .x_axis_label("Intensity")
-                .y_axis_label("Count")
+                .y_axis_label(self.scale.label())
                 .show(ui, |plot_ui| {
                     plot_ui.bar_chart(chart);
+                    window_lines(plot_ui, window, line_color);
                 });
 
             // Statistics line
@@ -320,6 +379,7 @@ impl SingleViewHistogram {
 #[derive(Debug, Clone, Default)]
 pub struct CompareViewHistogram {
     pub show: bool,
+    scale: HistogramScale,
     pub show_original: bool,
     pub show_processed: bool,
     pub show_difference: bool,
@@ -334,6 +394,7 @@ impl CompareViewHistogram {
     pub fn new() -> Self {
         Self {
             show: false,
+            scale: HistogramScale::default(),
             show_original: true,
             show_processed: true,
             show_difference: false,
@@ -369,11 +430,13 @@ impl CompareViewHistogram {
         clear_roi_clicked: &mut bool,
         roi_mode: &mut bool,
         cursor_in_roi: bool,
+        window: (f32, f32),
+        diff_limit: f32,
     ) -> f32 {
         let mut height_used = 0.0;
 
         // Toggle controls
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.show, "Show Histogram")
                 .on_hover_text("Toggle histogram display");
 
@@ -385,8 +448,8 @@ impl CompareViewHistogram {
                     .on_hover_text("Show processed image histogram");
                 ui.checkbox(&mut self.show_difference, "Diff")
                     .on_hover_text("Show difference histogram");
+                self.scale.show(ui);
             }
-
             ui.separator();
 
             // ROI mode toggle button
@@ -464,17 +527,17 @@ impl CompareViewHistogram {
             // Stacked layout: main histogram on top, difference below
             ui.vertical(|ui| {
                 ui.label(egui::RichText::new("Intensity Distribution").small());
-                self.show_main_histogram(ui, plot_height * 0.8);
+                self.show_main_histogram(ui, plot_height * 0.8, window);
 
                 ui.add_space(5.0);
 
                 ui.label(egui::RichText::new("Difference Distribution").small());
-                self.show_difference_histogram(ui, plot_height * 0.8);
+                self.show_difference_histogram(ui, plot_height * 0.8, diff_limit);
             });
         } else if show_main {
-            self.show_main_histogram(ui, plot_height);
+            self.show_main_histogram(ui, plot_height, window);
         } else if show_diff {
-            self.show_difference_histogram(ui, plot_height);
+            self.show_difference_histogram(ui, plot_height, diff_limit);
         }
 
         // Statistics
@@ -483,7 +546,7 @@ impl CompareViewHistogram {
         height_used
     }
 
-    fn show_main_histogram(&self, ui: &mut egui::Ui, height: f32) {
+    fn show_main_histogram(&self, ui: &mut egui::Ui, height: f32, window: (f32, f32)) {
         let mut charts = Vec::new();
 
         // Get theme-aware colors
@@ -493,16 +556,7 @@ impl CompareViewHistogram {
         if self.show_original
             && let Some(hist) = &self.cached_original
         {
-            let bars: Vec<Bar> = hist
-                .counts
-                .iter()
-                .enumerate()
-                .map(|(i, &count)| {
-                    let bin_width = (hist.max_val - hist.min_val) / hist.counts.len() as f32;
-                    let x = hist.min_val + (i as f32 + 0.5) * bin_width;
-                    Bar::new(x as f64, count as f64).width(bin_width as f64 * 0.8)
-                })
-                .collect();
+            let bars = self.scale.bars(hist, 0.8);
 
             charts.push(BarChart::new("Original", bars).color(original_color));
         }
@@ -510,21 +564,14 @@ impl CompareViewHistogram {
         if self.show_processed
             && let Some(hist) = &self.cached_processed
         {
-            let bars: Vec<Bar> = hist
-                .counts
-                .iter()
-                .enumerate()
-                .map(|(i, &count)| {
-                    let bin_width = (hist.max_val - hist.min_val) / hist.counts.len() as f32;
-                    let x = hist.min_val + (i as f32 + 0.5) * bin_width;
-                    Bar::new(x as f64, count as f64).width(bin_width as f64 * 0.8)
-                })
-                .collect();
+            let bars = self.scale.bars(hist, 0.8);
 
             charts.push(BarChart::new("Processed", bars).color(processed_color));
         }
 
+        let line_color = ui.visuals().text_color();
         Plot::new("compare_main_histogram")
+            .y_axis_label(self.scale.label())
             .height(height)
             .show_axes([true, true])
             .show_grid(true)
@@ -537,28 +584,22 @@ impl CompareViewHistogram {
                 for chart in charts {
                     plot_ui.bar_chart(chart);
                 }
+                window_lines(plot_ui, window, line_color);
             });
     }
 
-    fn show_difference_histogram(&self, ui: &mut egui::Ui, height: f32) {
+    fn show_difference_histogram(&self, ui: &mut egui::Ui, height: f32, limit: f32) {
         if let Some(hist) = &self.cached_difference {
             // Get theme-aware color
             let diff_color = colors::difference_bar(ui, 150);
 
-            let bars: Vec<Bar> = hist
-                .counts
-                .iter()
-                .enumerate()
-                .map(|(i, &count)| {
-                    let bin_width = (hist.max_val - hist.min_val) / hist.counts.len() as f32;
-                    let x = hist.min_val + (i as f32 + 0.5) * bin_width;
-                    Bar::new(x as f64, count as f64).width(bin_width as f64 * 0.8)
-                })
-                .collect();
+            let bars = self.scale.bars(hist, 0.8);
 
             let chart = BarChart::new("Difference", bars).color(diff_color);
 
+            let line_color = ui.visuals().text_color();
             Plot::new("compare_diff_histogram")
+                .y_axis_label(self.scale.label())
                 .height(height)
                 .show_axes([true, true])
                 .show_grid(true)
@@ -569,6 +610,7 @@ impl CompareViewHistogram {
                 .legend(Legend::default().position(Corner::LeftTop))
                 .show(ui, |plot_ui| {
                     plot_ui.bar_chart(chart);
+                    window_lines(plot_ui, (-limit, limit), line_color);
                 });
         }
     }
@@ -619,5 +661,31 @@ impl CompareViewHistogram {
                 );
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::array;
+
+    #[test]
+    fn raw_counts_and_scaled_heights() {
+        let hist =
+            HistogramData::compute_with_roi(&array![[1.0, 1.0, 1.0, 2.0, f32::NAN]], 2, None);
+        assert_eq!(hist.counts, [3, 1]);
+        for (normalized, log, expected) in [
+            (false, false, 3.0),
+            (true, false, 1.0),
+            (false, true, 4_f64.log10()),
+            (true, true, 2_f64.log10()),
+        ] {
+            let bars = HistogramScale { normalized, log }.bars(&hist, 1.0);
+            assert_eq!(bars[0].value, expected);
+        }
+        let constant = HistogramData::compute_with_roi(&array![[0.0, 0.0]], 256, None);
+        assert_eq!(constant.counts, [2]);
+        let empty = HistogramData::compute_with_roi(&array![[f32::NAN]], 256, None);
+        assert!(empty.counts.is_empty());
     }
 }

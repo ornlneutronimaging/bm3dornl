@@ -285,6 +285,11 @@ impl SliceViewer {
         self.current_slice
     }
 
+    /// Refresh the slice when the displayed volume changes.
+    pub fn invalidate_texture(&mut self) {
+        self.cached_slice_index = None;
+    }
+
     /// Reset viewer state (call when loading new data).
     pub fn reset(&mut self) {
         self.current_slice = 0;

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- GUI histograms show raw counts with optional peak normalization and log
+  scaling. Window markers and 95%, 98% and 99% display intervals help inspect
+  contrast. The difference view defaults to the 95th percentile of absolute
+  differences (#194).
+
 ## 0.13.0 - 2026-12-07
 
 ### Added
