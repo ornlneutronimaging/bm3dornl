@@ -144,7 +144,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "bm3dornl - BM3D Ring Artifact Removal",
+        "bm3dornl - BM3D Denoising and Ring Removal",
         options,
         Box::new(move |_cc| {
             let mut app = App {

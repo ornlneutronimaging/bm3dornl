@@ -1,14 +1,14 @@
 BM3D ORNL Documentation
 ========================
 
-BM3DORNL removes streak and ring artifacts from neutron-imaging sinograms.
+BM3DORNL denoises reconstructed volumes and removes detector streaks from
+neutron-imaging sinograms before reconstruction. Use :doc:`generic-volume`
+for random noise in image slices or the :doc:`tutorial` for streaks that
+would otherwise appear as rings in the reconstruction.
 
-Features
---------
+Both workflows are available in Python and in the standalone :doc:`gui`.
 
-- **Streak removal:** Streak mode removes vertical detector artifacts.
-- **Stack processing:** Batch three-dimensional sinogram stacks.
-- **GUI application:** Process HDF5 tomography data interactively.
+`Source code <https://github.com/ornlneutronimaging/bm3dornl>`_
 
 Installation
 ------------
@@ -69,8 +69,17 @@ Quick Start
    installation
    parameters
    gui
+   generic-volume
    tutorial
    api
+
+Citing
+------
+
+Cite the software using the Zenodo concept DOI
+`10.5281/zenodo.18226145 <https://doi.org/10.5281/zenodo.18226145>`_
+(all versions) and the JOSS paper
+`10.21105/joss.11132 <https://doi.org/10.21105/joss.11132>`_.
 
 Indices and tables
 ==================

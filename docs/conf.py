@@ -15,6 +15,13 @@ extensions = [
 ]
 
 html_theme = "sphinx_rtd_theme"
+html_context = {
+    "display_github": True,
+    "github_user": "ornlneutronimaging",
+    "github_repo": "bm3dornl",
+    "github_version": "next",
+    "conf_py_path": "/docs/",
+}
 
 # Napoleon settings for Google-style docstrings
 napoleon_google_docstring = True
