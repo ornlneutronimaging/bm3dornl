@@ -85,7 +85,11 @@ pub struct Bm3dKernelConfig<F: Bm3dFloat> {
 /// When that grid misses `extent - patch_size`, it is added once, so the
 /// last rows and columns are covered. An extent smaller than the patch gets
 /// one reference at 0.
-fn reference_positions(extent: usize, patch_size: usize, step_size: usize) -> Vec<usize> {
+pub(crate) fn reference_positions(
+    extent: usize,
+    patch_size: usize,
+    step_size: usize,
+) -> Vec<usize> {
     let last = extent.saturating_sub(patch_size);
     let mut positions: Vec<usize> = (0..=last).step_by(step_size).collect();
     if positions.last() != Some(&last) {

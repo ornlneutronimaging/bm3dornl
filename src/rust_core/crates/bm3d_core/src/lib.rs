@@ -9,6 +9,7 @@
 //! All public functions are generic over this trait.
 
 pub mod block_matching;
+pub mod bm4d;
 pub mod filtering;
 pub mod float_trait;
 pub mod fourier_svd;
