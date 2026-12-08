@@ -112,25 +112,25 @@ pub fn load_hdf5_dataset(path: &Path, dataset_path: &str) -> Result<Volume3D, Da
 
     // Try to read as various types and convert to f32
     if let Ok(arr) = dataset.read::<f32, ndarray::Ix3>() {
-        return Ok(Volume3D::new(arr));
+        return Ok(Volume3D::from_input(arr));
     }
     if let Ok(arr) = dataset.read::<f64, ndarray::Ix3>() {
-        return Ok(Volume3D::new(arr.mapv(|v| v as f32)));
+        return Ok(Volume3D::from_input(arr.mapv(|v| v as f32)));
     }
     if let Ok(arr) = dataset.read::<u16, ndarray::Ix3>() {
-        return Ok(Volume3D::new(arr.mapv(|v| v as f32)));
+        return Ok(Volume3D::from_input(arr.mapv(|v| v as f32)));
     }
     if let Ok(arr) = dataset.read::<i16, ndarray::Ix3>() {
-        return Ok(Volume3D::new(arr.mapv(|v| v as f32)));
+        return Ok(Volume3D::from_input(arr.mapv(|v| v as f32)));
     }
     if let Ok(arr) = dataset.read::<u32, ndarray::Ix3>() {
-        return Ok(Volume3D::new(arr.mapv(|v| v as f32)));
+        return Ok(Volume3D::from_input(arr.mapv(|v| v as f32)));
     }
     if let Ok(arr) = dataset.read::<i32, ndarray::Ix3>() {
-        return Ok(Volume3D::new(arr.mapv(|v| v as f32)));
+        return Ok(Volume3D::from_input(arr.mapv(|v| v as f32)));
     }
     if let Ok(arr) = dataset.read::<u8, ndarray::Ix3>() {
-        return Ok(Volume3D::new(arr.mapv(|v| v as f32)));
+        return Ok(Volume3D::from_input(arr.mapv(|v| v as f32)));
     }
     Err(DataLoadError::UnsupportedDataType(
         "Could not read dataset as f32, f64, u16, i16, u32, i32, or u8".to_string(),
@@ -193,7 +193,7 @@ fn load_hdf5_dataset_with_progress(
         done.fetch_add(i1 - i0, Ordering::Relaxed);
         i0 = i1;
     }
-    Ok(Volume3D::new(data))
+    Ok(Volume3D::from_input(data))
 }
 
 /// Paths of every 3-D dataset in the file, in tree order — used to auto-load
@@ -376,7 +376,7 @@ pub fn load_tiff_stack(path: &Path) -> Result<Volume3D, DataLoadError> {
         }
     }
 
-    Ok(Volume3D::new(data))
+    Ok(Volume3D::from_input(data))
 }
 
 /// Load a sequence of TIFF files from a folder as a 3D volume.
@@ -506,7 +506,7 @@ pub fn load_tiff_sequence(folder: &Path) -> Result<Volume3D, DataLoadError> {
         }
     }
 
-    Ok(Volume3D::new(data))
+    Ok(Volume3D::from_input(data))
 }
 
 /// Information about an HDF5 entry for tree display.
