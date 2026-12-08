@@ -245,3 +245,36 @@ def test_stack_multiscale_threshold_default_delegates_to_multiscale_binding(
     bm3d_ring_artifact_removal(stack, multiscale=True)
 
     assert calls == [None, None]
+
+
+def test_bm4d_denoise_defaults():
+    from bm3dornl import bm4d_denoise
+
+    defaults = {
+        name: parameter.default
+        for name, parameter in inspect.signature(bm4d_denoise).parameters.items()
+        if parameter.default is not inspect.Parameter.empty
+    }
+    assert defaults == {
+        "sigma": None,
+        "profile": "normal",
+        "cube_size": None,
+        "step_size": 3,
+        "search_window": 11,
+        "max_matches": None,
+        "threshold": None,
+        "signal_range": None,
+        "slab_depth": None,
+        "precision": "float32",
+        "progress": False,
+    }
+    for name in ("bm4d_denoise_3d", "bm4d_denoise_3d_f64"):
+        binding = getattr(bm3d_module.bm3d_rust, name)
+        assert {
+            key: parameter.default
+            for key, parameter in inspect.signature(binding).parameters.items()
+            if parameter.default is not inspect.Parameter.empty
+        } == {
+            **{key: value for key, value in defaults.items() if key not in ("precision", "progress")},
+            "progress_callback": None,
+        }

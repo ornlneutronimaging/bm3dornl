@@ -8,9 +8,12 @@
 //! accept and return float64 numpy arrays.
 
 use ndarray::{Array2, Array3, ArrayView, ArrayView2, ArrayView3, CowArray, Dimension};
-use numpy::{PyArray1, PyArray2, PyArray3, PyReadonlyArray2, PyReadonlyArray3, ToPyArray};
+use numpy::{
+    IntoPyArray, PyArray1, PyArray2, PyArray3, PyReadonlyArray2, PyReadonlyArray3, ToPyArray,
+};
 use pyo3::prelude::*;
 
+use bm3d_core::bm4d::{Bm4dConfig, bm4d_denoise, estimate_noise_sigma_3d};
 use bm3d_core::pipeline::check_image_size;
 use bm3d_core::{Bm3dConfig, RingRemovalMode, bm3d_ring_artifact_removal};
 use bm3d_core::{Bm3dFloat, Bm3dKernelConfig, Bm3dPlans};
@@ -1161,9 +1164,68 @@ pub fn multiscale_bm3d_streak_removal_2d_f64<'py>(
     Ok(output.to_pyarray(py))
 }
 
+macro_rules! bm4d_bindings {
+    ($denoise:ident, $estimate:ident, $float:ty) => {
+        /// Denoise a reconstructed volume using BM4D.
+        #[pyfunction]
+        #[pyo3(signature = (volume, sigma=None, profile="normal", cube_size=None, step_size=3, search_window=11, max_matches=None, threshold=None, signal_range=None, slab_depth=None, progress_callback=None))]
+        fn $denoise<'py>(
+            py: Python<'py>,
+            volume: PyReadonlyArray3<'py, $float>,
+            sigma: Option<$float>,
+            profile: &str,
+            cube_size: Option<usize>,
+            step_size: usize,
+            search_window: usize,
+            max_matches: Option<usize>,
+            threshold: Option<$float>,
+            signal_range: Option<$float>,
+            slab_depth: Option<usize>,
+            progress_callback: Option<Py<PyAny>>,
+        ) -> PyResult<Bound<'py, PyArray3<$float>>> {
+            let mut config = match profile {
+                "normal" => Bm4dConfig::default(),
+                "modified" => Bm4dConfig::modified_profile(),
+                _ => return Err(pyo3::exceptions::PyValueError::new_err("profile must be 'normal' or 'modified'")),
+            };
+            config.sigma = sigma.unwrap_or(config.sigma);
+            config.threshold = threshold.unwrap_or(config.threshold);
+            config.signal_range = signal_range;
+            config.slab_depth = slab_depth.unwrap_or(config.slab_depth);
+            for stage in [&mut config.hard, &mut config.wiener] {
+                stage.cube_size = cube_size.unwrap_or(stage.cube_size);
+                stage.step_size = step_size;
+                stage.search_window = search_window;
+                stage.max_matches = max_matches.unwrap_or(stage.max_matches);
+            }
+            let volume = volume.as_array().to_owned();
+            let output = py.detach(|| {
+                let progress = progress_callback.map(make_progress_fn);
+                bm4d_denoise(volume.view(), &config, progress.as_deref())
+            });
+            Ok(map_stack_error(output)?.into_pyarray(py))
+        }
+
+        /// Estimate white-noise sigma in the volume's intensity units.
+        #[pyfunction]
+        fn $estimate(py: Python<'_>, volume: PyReadonlyArray3<'_, $float>) -> $float {
+            let volume = volume.as_array().to_owned();
+            py.detach(|| estimate_noise_sigma_3d(volume.view()))
+        }
+    };
+}
+
+bm4d_bindings!(bm4d_denoise_3d, estimate_noise_sigma_3d_rust, f32);
+bm4d_bindings!(bm4d_denoise_3d_f64, estimate_noise_sigma_3d_rust_f64, f64);
+
 /// BM3D Rust module
 #[pymodule]
 fn bm3d_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(bm4d_denoise_3d, m)?)?;
+    m.add_function(wrap_pyfunction!(bm4d_denoise_3d_f64, m)?)?;
+    m.add_function(wrap_pyfunction!(estimate_noise_sigma_3d_rust, m)?)?;
+    m.add_function(wrap_pyfunction!(estimate_noise_sigma_3d_rust_f64, m)?)?;
+
     // f32 (single precision) functions
     m.add_function(wrap_pyfunction!(bm3d_hard_thresholding, m)?)?;
     m.add_function(wrap_pyfunction!(bm3d_wiener_filtering, m)?)?;

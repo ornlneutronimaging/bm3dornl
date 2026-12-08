@@ -43,7 +43,17 @@ pub(super) fn transform<F: Bm3dFloat>(
     group: &Array2<F>,
     inverse: bool,
 ) {
-    let mut scratch = vec![F::zero(); spatial.nrows().max(group.nrows())];
+    transform_with_scratch(coefficients, spatial, group, inverse, &mut Vec::new());
+}
+
+pub(super) fn transform_with_scratch<F: Bm3dFloat>(
+    coefficients: &mut Array4<F>,
+    spatial: &Array2<F>,
+    group: &Array2<F>,
+    inverse: bool,
+    scratch: &mut Vec<F>,
+) {
+    scratch.resize(spatial.nrows().max(group.nrows()), F::zero());
     for (axis, basis) in [group, spatial, spatial, spatial].into_iter().enumerate() {
         let matrix = if inverse { basis.t() } else { basis.view() };
         for mut lane in coefficients.lanes_mut(Axis(axis)) {

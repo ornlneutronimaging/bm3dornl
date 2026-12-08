@@ -1,7 +1,8 @@
 Denoising a reconstructed volume
 ================================
 
-Choose Generic mode to reduce random noise in a reconstructed volume. BM3D
+Choose BM4D or slice-wise Generic mode to reduce random noise in a reconstructed
+volume. BM3D
 matches patches within each 2D plane. Slices are filtered independently, so
 the choice of plane determines which neighbouring voxels contribute.
 
@@ -39,6 +40,30 @@ data units. Divide by the intensity range of the **whole volume** for
             planes, mode="generic", sigma_random=noise_std / span
         )
     denoised = np.moveaxis(planes, 0, slice_axis)
+
+Volumetric BM4D
+---------------
+
+Use :func:`~bm3dornl.bm4d.bm4d_denoise` for additive white Gaussian noise on a
+volume with isotropic voxel spacing, especially if independent slice filtering
+creates visible seams in perpendicular views. BM4D matches cubes across all
+three axes. Use slice-wise Generic mode when filtering along a chosen plane.
+
+The CPU filter accepts sigma in the original data units and estimates it from
+the volume when omitted. It returns float32 by default. Automatic intensity
+normalization uses the 1st and 99th percentiles. If they coincide, normalization
+subtracts the volume minimum and divides by the full intensity span.
+
+.. code-block:: python
+
+    import numpy as np
+    from bm3dornl import bm4d_denoise
+
+    z, y, x = np.ogrid[-8:8, -8:8, -8:8]
+    clean = (z**2 + y**2 + x**2 <= 25).astype(np.float32)
+    sigma = 0.1
+    noisy = clean + np.random.default_rng(42).normal(0, sigma, clean.shape)
+    denoised = bm4d_denoise(noisy, sigma=sigma, search_window=5)
 
 GUI
 ---

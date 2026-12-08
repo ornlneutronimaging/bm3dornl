@@ -9,6 +9,11 @@ Main API
    :undoc-members:
    :show-inheritance:
 
+Volumetric BM4D
+---------------
+
+.. autofunction:: bm3dornl.bm4d.bm4d_denoise
+
 Fourier-SVD Streak Removal
 --------------------------
 
