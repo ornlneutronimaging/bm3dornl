@@ -407,7 +407,7 @@ impl Bm3dParameters {
                 ui.weak("0 = estimated");
             } else if !self.auto_sigma && let Some(span) = volume_span {
                 let value = sigma_in_data_units(self.sigma_random, span);
-                ui.weak(format!("≈ {value} data units (volume range)"))
+                ui.weak(format!("≤ {value} data units (volume range)"))
                     .on_hover_text("Sigma × (volume maximum − minimum). Filtering uses the range of each plane along the process axis.");
             }
         });
