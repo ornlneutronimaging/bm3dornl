@@ -2,7 +2,7 @@
 name = "bm3d_gui_egui"
 version.workspace = true
 edition.workspace = true
-description = "GUI application for BM3D ring artifact removal"
+description = "GUI for BM3D volume denoising and ring removal"
 license = "MIT"
 repository = "https://github.com/ornlneutronimaging/bm3dornl"
 
@@ -16,11 +16,11 @@ path = "src/main.rs"
 name = "bm3dornl"
 identifier = "com.ornl.bm3dornl"
 icon = ["../../../../resources/bm3dornl.icns"]
-short_description = "BM3D Ring Artifact Removal for Neutron Imaging"
+short_description = "BM3D volume denoising and ring removal for neutron imaging"
 long_description = """
-bm3dornl is a high-performance tool for removing ring artifacts from
-neutron and X-ray computed tomography sinograms using BM3D-based
-algorithms including multiscale streak removal and Fourier-SVD methods.
+bm3dornl denoises reconstructed volumes slice by slice with BM3D. It removes
+ring-producing streaks from neutron and X-ray computed tomography sinograms
+using BM3D, multiscale streak removal or Fourier-SVD.
 """
 category = "public.app-category.graphics-design"
 copyright = "Copyright © 2024 Oak Ridge National Laboratory"

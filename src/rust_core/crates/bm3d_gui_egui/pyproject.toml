@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "bm3dornl-gui"
 version = "0.13.0"
-description = "GUI application for BM3D ring artifact removal in neutron imaging"
+description = "BM3D volume denoising and ring removal for neutron imaging"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

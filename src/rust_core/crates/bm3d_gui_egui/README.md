@@ -1,6 +1,8 @@
 # BM3D GUI
 
-GUI application for BM3D ring artifact removal in neutron imaging.
+Denoise reconstructed volumes with Generic mode or remove ring-producing streaks
+from neutron-imaging sinograms. For slice orientation and noise settings, see
+`docs/generic-volume.rst` in the bm3dornl source tree.
 
 ## Installation
 

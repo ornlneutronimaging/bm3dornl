@@ -1,7 +1,7 @@
 [project]
 name = "bm3dornl"
 version = "0.13.0"
-description = "BM3D for streak artifact removal in neutron imaging"
+description = "BM3D for streak artifact removal and volume denoising in neutron imaging"
 requires-python = ">=3.12"
 dependencies = [
   "numpy",
