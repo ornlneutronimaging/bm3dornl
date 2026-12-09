@@ -129,16 +129,24 @@ def test_rejects_output_without_a_writable_file_mapping(tmp_path, mode):
         bm4d_denoise(volume, out=destination)
 
 
-def test_rejects_overlapping_output_before_copy_through(tmp_path):
+@pytest.mark.parametrize("layout", ["reversed", "zero-stride"])
+def test_rejects_noncontiguous_output_before_copy_through(tmp_path, layout):
     volume = np.ones((4, 4, 4), dtype=np.float32)
-    target = np.memmap(tmp_path / "output.dat", mode="w+", dtype=volume.dtype, shape=volume.shape)
-    overlap = np.lib.stride_tricks.as_strided(
-        target, strides=(0, *target.strides[1:]), subok=True
-    )
-    assert isinstance(overlap, np.memmap) and overlap.flags.writeable
+    path = tmp_path / "output.dat"
+    target = np.memmap(path, mode="w+", dtype=volume.dtype, shape=volume.shape)
+    target.fill(-1)
+    target.flush()
+    original = path.read_bytes()
+    if layout == "reversed":
+        destination = target[::-1]
+    else:
+        destination = np.lib.stride_tricks.as_strided(
+            target, strides=(0, *target.strides[1:]), subok=True
+        )
+    assert isinstance(destination, np.memmap) and destination.flags.writeable
     with pytest.raises(ValueError, match="contiguous"):
-        bm4d_denoise(volume, out=overlap)
-    assert not np.any(target)
+        bm4d_denoise(volume, out=destination)
+    assert path.read_bytes() == original
 
 
 def test_rejects_unidentifiable_mmap_input_without_writing(tmp_path):
