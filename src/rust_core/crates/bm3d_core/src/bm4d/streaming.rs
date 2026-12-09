@@ -84,9 +84,10 @@ pub fn bm4d_denoise_streaming<F: Bm3dFloat>(
     if !span.is_finite() {
         return Err("volume intensity range must be finite".into());
     }
+    let normalize = |value: F| (value - origin) / span;
     let mut read_normalized = |planes| -> Result<Array3<F>, String> {
         let mut slab = read(planes)?;
-        slab.mapv_inplace(|value| (value - origin) / span);
+        slab.mapv_inplace(normalize);
         if slab.iter().any(|value| !value.is_finite()) {
             return Err("stage inputs must contain only finite values".into());
         }
@@ -119,6 +120,9 @@ pub fn bm4d_denoise_streaming<F: Bm3dFloat>(
             write(planes, slab)?;
         }
         return Ok(());
+    }
+    if !normalize(min).is_finite() || !normalize(max).is_finite() {
+        return Err("normalized volume intensities must be finite".into());
     }
     let mut completed = 0;
     let mut pilot = RollingPilot::new(rows, cols, depth, slab_depth, wiener.halo);

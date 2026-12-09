@@ -1,5 +1,7 @@
 """Tests for volumetric BM4D through the Python API."""
 
+import mmap
+
 import numpy as np
 import pytest
 
@@ -112,12 +114,46 @@ def test_memmap_input_and_output_match_in_memory(tmp_path, precision):
     alias = np.load(target.filename, mmap_mode="r")
     with pytest.raises(ValueError, match="separate file"):
         bm4d_denoise(np.asarray(alias), out=target, **options)
-    with pytest.raises(ValueError, match="writable"):
-        bm4d_denoise(volume, out=alias, **options)
 
-    copy_on_write = np.load(target.filename, mmap_mode="c")
+
+@pytest.mark.parametrize("mode", ["r", "c", "copy"])
+def test_rejects_output_without_a_writable_file_mapping(tmp_path, mode):
+    volume = np.full((4, 4, 4), 3, dtype=np.float32)
+    path = tmp_path / "output.dat"
+    target = np.memmap(path, mode="w+", dtype=volume.dtype, shape=volume.shape)
+    if mode == "copy":
+        destination = target.copy()
+    else:
+        destination = np.memmap(path, mode=mode, dtype=volume.dtype, shape=volume.shape)
     with pytest.raises(ValueError, match="writable file"):
-        bm4d_denoise(volume, out=copy_on_write, **options)
+        bm4d_denoise(volume, out=destination)
+
+
+def test_rejects_unidentifiable_mmap_input_without_writing(tmp_path):
+    volume = np.random.default_rng(31).normal(size=(31, 11, 14)).astype(np.float32)
+    path = tmp_path / "volume.dat"
+    original = volume.tobytes()
+    path.write_bytes(original)
+    target = np.memmap(path, mode="r+", dtype=volume.dtype, shape=volume.shape)
+    with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as mapping:
+        source = np.frombuffer(mapping, dtype=volume.dtype).reshape(volume.shape)
+        with pytest.raises(ValueError, match="cannot establish the backing file"):
+            bm4d_denoise(source, out=target, slab_depth=3)
+        del source
+    assert path.read_bytes() == original
+
+
+def test_normalization_overflow_leaves_output_untouched(tmp_path):
+    volume = np.ones((31, 4, 4), dtype=np.float32)
+    volume[-1, -1, -1] = 1e30
+    path = tmp_path / "output.dat"
+    target = np.memmap(path, mode="w+", dtype=volume.dtype, shape=volume.shape)
+    target.fill(-1)
+    target.flush()
+    original = path.read_bytes()
+    with pytest.raises(ValueError, match="normalized volume intensities must be finite"):
+        bm4d_denoise(volume, out=target, sigma=0.01, signal_range=1e-10, slab_depth=3)
+    assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize("failing_callback", ["read", "write"])

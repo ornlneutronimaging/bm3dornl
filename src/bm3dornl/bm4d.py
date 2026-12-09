@@ -1,11 +1,27 @@
 """Volumetric denoising for additive white Gaussian noise."""
 
+from mmap import mmap
 from operator import index
 from os.path import samefile
 
 import numpy as np
 
 from . import bm3d_rust
+
+
+def _backing_memmap(array):
+    """Find the file mapping or confirm that the backing buffer is in memory."""
+    mapping = None
+    while isinstance(array, (np.ndarray, memoryview)):
+        if isinstance(array, np.memmap) and array.filename is not None:
+            mapping = array
+        array = array.obj if isinstance(array, memoryview) else array.base
+
+    if array is None or isinstance(array, (bytes, bytearray)):
+        return None
+    if isinstance(array, mmap) and mapping is not None and array is mapping._mmap and not array.closed:
+        return mapping
+    raise ValueError("cannot establish the backing file of the input or output buffer")
 
 
 def bm4d_denoise(
@@ -31,7 +47,8 @@ def bm4d_denoise(
     volume : array_like
         Finite real intensities on a 3D grid. Each axis must fit the largest
         cube used by the selected profile. NumPy memmaps are read by slab.
-        Keep the input unchanged until filtering completes.
+        Keep the input unchanged until filtering completes. When using out,
+        the backing store of any input buffer must be identifiable.
     sigma : float or None
         White-noise standard deviation in data units. None or zero estimates
         sigma from the volume. A zero estimate leaves the volume unchanged.
@@ -64,9 +81,10 @@ def bm4d_denoise(
         A callable receives completed and total reference counts.
     out : numpy.memmap or None
         Optional writable destination of the input shape and selected dtype.
-        Use a separate file from the input. The mapping must support writes
-        to disk. An interrupted run may leave previously written slabs in
-        the destination. Call out.flush() to save pending writes to disk.
+        Use a separate file from the input and keep the backing file paths
+        unchanged during filtering. An error or interruption may leave
+        earlier slabs written.
+        Call out.flush() to save pending writes to disk.
 
     Returns
     -------
@@ -83,7 +101,6 @@ def bm4d_denoise(
 
     if np.ma.isMaskedArray(volume):
         raise ValueError("volume must not be a masked array")
-    source = volume
     volume = np.asarray(volume)
     if volume.ndim != 3:
         raise ValueError("volume must be 3D")
@@ -116,23 +133,21 @@ def bm4d_denoise(
     else:
         if not isinstance(out, np.memmap):
             raise ValueError("out must be a NumPy memmap")
-        if not out.flags.writeable or out.mode == "c":
+        destination = _backing_memmap(out)
+        if destination is None or not out.flags.writeable or destination.mode not in ("r+", "w+"):
             raise ValueError("out must be a writable memmap backed by a writable file")
         if out.shape != volume.shape or out.dtype != np.dtype(precision):
             raise ValueError("out must match the input shape and selected dtype")
         if np.may_share_memory(volume, out):
             raise ValueError("out must use a separate file from the input")
-        # Views can hide the memmap subclass while retaining it as a base.
-        while isinstance(source, np.ndarray):
-            if isinstance(source, np.memmap) and source.filename is not None and out.filename is not None:
-                try:
-                    overlaps = samefile(source.filename, out.filename)
-                except FileNotFoundError:
-                    overlaps = source.filename == out.filename
-                if overlaps:
-                    raise ValueError("out must use a separate file from the input")
-                break
-            source = source.base
+        source = _backing_memmap(volume)
+        if source is not None:
+            try:
+                overlaps = samefile(source.filename, destination.filename)
+            except OSError as exc:
+                raise ValueError("cannot establish that input and out use separate files") from exc
+            if overlaps:
+                raise ValueError("out must use a separate file from the input")
 
     def read_slab(start, stop):
         return np.asarray(volume[start:stop], dtype=precision, order="C")
