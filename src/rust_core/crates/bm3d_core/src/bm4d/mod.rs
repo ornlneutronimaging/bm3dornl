@@ -1,17 +1,20 @@
-//! Single-threaded BM4D for additive white Gaussian noise.
+//! BM4D for additive white Gaussian noise.
 //!
 //! Maggioni, Katkovnik, Egiazarian and Foi, IEEE TIP 22(1), 119–133 (2013).
 //! Table I thresholds use a factor of 1000/255², a convention inferred from BM3D thresholds.
 
 mod matching;
 mod reference;
+mod stage;
+mod tiling;
 mod transforms;
 
 use ndarray::ArrayView3;
 
 use crate::{Bm3dFloat, pipeline::check_step_size};
 
-pub use reference::{ProgressCallback, bm4d_denoise, run_bm4d_stage};
+pub use reference::{ProgressCallback, bm4d_denoise as bm4d_denoise_reference, run_bm4d_stage};
+pub use stage::bm4d_denoise;
 
 /// Cube matching parameters for one BM4D stage.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,7 +73,7 @@ pub struct Bm4dConfig<F: Bm3dFloat> {
     /// Hard thresholding uses an orthonormal Haar basis for power-of-two cube sizes.
     pub hard: Bm4dStageParams<F>,
     pub wiener: Bm4dStageParams<F>,
-    /// Requested slab depth for a slab driver. The whole-volume path ignores it.
+    /// Axis-0 slab depth. Set to the volume depth to process one slab.
     pub slab_depth: usize,
 }
 
@@ -100,6 +103,9 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
 
     /// Validate both stages and the noise parameters.
     pub fn validate(&self) -> Result<(), String> {
+        if self.slab_depth == 0 {
+            return Err("slab_depth must be positive".into());
+        }
         self.hard.validate()?;
         self.wiener.validate()?;
         check_haar_cube(self.hard.cube_size)?;

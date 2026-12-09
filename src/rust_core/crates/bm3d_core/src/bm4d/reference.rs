@@ -24,6 +24,23 @@ pub fn bm4d_denoise<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     progress: Option<&ProgressCallback<'_>>,
 ) -> Result<Array3<F>, String> {
+    denoise_with(volume, config, progress, run_bm4d_stage)
+}
+
+pub(super) fn denoise_with<F: Bm3dFloat>(
+    volume: ArrayView3<F>,
+    config: &Bm4dConfig<F>,
+    progress: Option<&ProgressCallback<'_>>,
+    stage: impl Fn(
+        ArrayView3<F>,
+        ArrayView3<F>,
+        Bm3dMode,
+        F,
+        &Bm4dStageParams<F>,
+        F,
+        Option<&ProgressCallback<'_>>,
+    ) -> Result<Array3<F>, String>,
+) -> Result<Array3<F>, String> {
     config.validate()?;
     let hard_grid = reference_grid(volume, &config.hard)?;
     let wiener_grid = reference_grid(volume, &config.wiener)?;
@@ -62,7 +79,7 @@ pub fn bm4d_denoise<F: Bm3dFloat>(
 
     let hard_progress = |completed, _| report_progress(progress, completed, total);
     let wiener_progress = |completed, _| report_progress(progress, hard_count + completed, total);
-    let basic = run_bm4d_stage(
+    let basic = stage(
         noisy.view(),
         noisy.view(),
         Bm3dMode::HardThreshold,
@@ -71,7 +88,7 @@ pub fn bm4d_denoise<F: Bm3dFloat>(
         config.threshold,
         Some(&hard_progress),
     )?;
-    let estimate = run_bm4d_stage(
+    let estimate = stage(
         noisy.view(),
         basic.view(),
         Bm3dMode::Wiener,
@@ -199,14 +216,14 @@ pub fn run_bm4d_stage<F: Bm3dFloat>(
     )
 }
 
-fn finite_estimate<F: Bm3dFloat>(estimate: Array3<F>) -> Result<Array3<F>, String> {
+pub(super) fn finite_estimate<F: Bm3dFloat>(estimate: Array3<F>) -> Result<Array3<F>, String> {
     if estimate.iter().any(|value| !value.is_finite()) {
         return Err("BM4D produced a nonfinite estimate".into());
     }
     Ok(estimate)
 }
 
-fn reference_grid<F: Bm3dFloat>(
+pub(super) fn reference_grid<F: Bm3dFloat>(
     volume: ArrayView3<F>,
     params: &Bm4dStageParams<F>,
 ) -> Result<[Vec<usize>; 3], String> {
@@ -224,11 +241,11 @@ fn reference_grid<F: Bm3dFloat>(
         .map(|axis| reference_positions(volume.shape()[axis], params.cube_size, params.step_size)))
 }
 
-fn reference_count(grid: &[Vec<usize>; 3]) -> usize {
+pub(super) fn reference_count(grid: &[Vec<usize>; 3]) -> usize {
     grid.iter().map(Vec::len).product()
 }
 
-fn report_progress(
+pub(super) fn report_progress(
     progress: Option<&ProgressCallback<'_>>,
     completed: usize,
     total: usize,
@@ -245,7 +262,7 @@ fn identity<F: Bm3dFloat>(
     Ok(volume.to_owned())
 }
 
-fn extract_group<F: Bm3dFloat>(
+pub(super) fn extract_group<F: Bm3dFloat>(
     volume: ArrayView3<F>,
     origins: &[Origin],
     size: usize,
@@ -257,7 +274,7 @@ fn extract_group<F: Bm3dFloat>(
 }
 
 // Eq. 5 and 8. The common 1/σ² factor cancels in Eq. 7 in both stages.
-fn hard_threshold<F: Bm3dFloat>(group: &mut Array4<F>, cutoff: F) -> F {
+pub(super) fn hard_threshold<F: Bm3dFloat>(group: &mut Array4<F>, cutoff: F) -> F {
     let mut retained = 1;
     for coefficient in group.iter_mut().skip(1) {
         if coefficient.abs() < cutoff {
@@ -270,7 +287,7 @@ fn hard_threshold<F: Bm3dFloat>(group: &mut Array4<F>, cutoff: F) -> F {
 }
 
 // Eq. 10–12.
-fn wiener_filter<F: Bm3dFloat>(group: &mut Array4<F>, pilot: &Array4<F>, sigma: F) -> F {
+pub(super) fn wiener_filter<F: Bm3dFloat>(group: &mut Array4<F>, pilot: &Array4<F>, sigma: F) -> F {
     let mut squared_gain = F::zero();
     for (observed, &estimate) in group.iter_mut().zip(pilot) {
         let amplitude = estimate.abs();
@@ -486,8 +503,7 @@ mod tests {
 
     #[test]
     fn negligible_wiener_gain_does_not_mask_a_signal_bearing_neighbor() {
-        let noisy =
-            Array3::from_shape_fn((2, 2, 3), |(_, _, x)| if x == 0 { 0.0 } else { 1.0_f64 });
+        let noisy = Array3::from_elem((2, 2, 3), 1.0_f64);
         let params = Bm4dStageParams {
             cube_size: 2,
             max_matches: 1,
@@ -631,8 +647,11 @@ mod tests {
     fn defaults_match_table_i() {
         let normal = Bm4dConfig::<f64>::default();
         let modified = Bm4dConfig::<f64>::modified_profile();
-        assert_eq!(normal.sigma, 0.0);
-        assert_eq!(modified.sigma, 0.0);
+        for config in [normal, modified] {
+            assert_eq!(config.sigma, 0.0);
+            assert_eq!(config.signal_range, None);
+            assert_eq!(config.slab_depth, 32);
+        }
         assert_eq!(normal.hard, Bm4dStageParams::default());
         assert_eq!(normal.threshold, 2.7);
         assert_eq!(modified.threshold, 2.8);
