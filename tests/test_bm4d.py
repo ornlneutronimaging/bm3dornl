@@ -102,7 +102,7 @@ def test_memmap_input_and_output_match_in_memory(tmp_path, precision):
     np.save(source_path, volume)
     source = np.load(source_path, mmap_mode="r")
     target = np.lib.format.open_memmap(
-        tmp_path / "output.npy", "w+", dtype=precision, shape=volume.shape
+        tmp_path / "output.npy", "w+", dtype=precision, shape=volume.shape, fortran_order=precision == "float64"
     )
     options = dict(search_window=3, max_matches=4, slab_depth=3, precision=precision)
     expected = bm4d_denoise(volume, **options)
@@ -127,6 +127,18 @@ def test_rejects_output_without_a_writable_file_mapping(tmp_path, mode):
         destination = np.memmap(path, mode=mode, dtype=volume.dtype, shape=volume.shape)
     with pytest.raises(ValueError, match="writable file"):
         bm4d_denoise(volume, out=destination)
+
+
+def test_rejects_overlapping_output_before_copy_through(tmp_path):
+    volume = np.ones((4, 4, 4), dtype=np.float32)
+    target = np.memmap(tmp_path / "output.dat", mode="w+", dtype=volume.dtype, shape=volume.shape)
+    overlap = np.lib.stride_tricks.as_strided(
+        target, strides=(0, *target.strides[1:]), subok=True
+    )
+    assert isinstance(overlap, np.memmap) and overlap.flags.writeable
+    with pytest.raises(ValueError, match="contiguous"):
+        bm4d_denoise(volume, out=overlap)
+    assert not np.any(target)
 
 
 def test_rejects_unidentifiable_mmap_input_without_writing(tmp_path):

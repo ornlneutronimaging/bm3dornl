@@ -98,7 +98,8 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                 true
             }
         };
-        let sums = if fast && self.params.max_matches > 1 {
+        let use_cache = fast && self.params.max_matches > 1;
+        let sums = if use_cache {
             CubeSums::new(
                 self.pilot,
                 tile.references,
@@ -108,8 +109,9 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         } else {
             None
         };
-        let mut noisy_cache = fast.then(|| CubeCache::new(size));
-        let mut pilot_cache = (fast && self.mode == Bm3dMode::Wiener).then(|| CubeCache::new(size));
+        let mut noisy_cache = use_cache.then(|| CubeCache::new(size));
+        let mut pilot_cache =
+            (use_cache && self.mode == Bm3dMode::Wiener).then(|| CubeCache::new(size));
         let mut scratch = Vec::new();
         let mut matches = Vec::new();
         let mut origins = Vec::new();
@@ -289,6 +291,34 @@ mod tests {
     #[test]
     fn parallel_and_slab_paths_match_f64() {
         check_tiles(1e-10_f64);
+    }
+
+    #[test]
+    fn singleton_groups_match_phases_one_and_two_bitwise() {
+        fn check<F: Bm3dFloat>() {
+            let volume = Array3::from_shape_fn((12, 7, 6), |(z, y, x)| {
+                F::from_f64_c(((z * 13 + y * 31 + x * 17) as f64).sin())
+            });
+            let mut config = Bm4dConfig {
+                sigma: F::from_f64_c(0.2),
+                slab_depth: 3,
+                ..Bm4dConfig::modified_profile()
+            };
+            for stage in [&mut config.hard, &mut config.wiener] {
+                stage.search_window = 3;
+                stage.max_matches = 1;
+            }
+            let bits = |v: F| v.to_f64().unwrap().to_bits();
+            let actual = bm4d_denoise(volume.view(), &config, None)
+                .unwrap()
+                .mapv(bits);
+            let reference = bm4d_denoise_reference(volume.view(), &config, None).unwrap();
+            let phase2 = bm4d_denoise_phase2(volume.view(), &config).unwrap();
+            assert_eq!(actual, reference.mapv(bits));
+            assert_eq!(actual, phase2.mapv(bits));
+        }
+        check::<f32>();
+        check::<f64>();
     }
 
     #[test]

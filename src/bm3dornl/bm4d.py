@@ -80,7 +80,8 @@ def bm4d_denoise(
         True displays a tqdm progress bar (requires the progress extra).
         A callable receives completed and total reference counts.
     out : numpy.memmap or None
-        Optional writable destination of the input shape and selected dtype.
+        Writable C- or Fortran-contiguous mapping with the input shape and
+        selected dtype.
         Use a separate file from the input and keep the backing file paths
         unchanged during filtering. An error or interruption may leave
         earlier slabs written.
@@ -133,6 +134,8 @@ def bm4d_denoise(
     else:
         if not isinstance(out, np.memmap):
             raise ValueError("out must be a NumPy memmap")
+        if not (out.flags.c_contiguous or out.flags.f_contiguous):
+            raise ValueError("out must be C- or Fortran-contiguous")
         destination = _backing_memmap(out)
         if destination is None or not out.flags.writeable or destination.mode not in ("r+", "w+"):
             raise ValueError("out must be a writable memmap backed by a writable file")
