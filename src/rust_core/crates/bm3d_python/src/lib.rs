@@ -13,7 +13,7 @@ use numpy::{
 };
 use pyo3::prelude::*;
 
-use bm3d_core::bm4d::{Bm4dConfig, bm4d_denoise, estimate_noise_sigma_3d};
+use bm3d_core::bm4d::{Bm4dConfig, bm4d_denoise, bm4d_denoise_streaming, estimate_noise_sigma_3d};
 use bm3d_core::pipeline::check_image_size;
 use bm3d_core::{Bm3dConfig, RingRemovalMode, bm3d_ring_artifact_removal};
 use bm3d_core::{Bm3dFloat, Bm3dKernelConfig, Bm3dPlans};
@@ -1168,10 +1168,10 @@ macro_rules! bm4d_bindings {
     ($denoise:ident, $estimate:ident, $float:ty) => {
         /// Denoise a reconstructed volume using BM4D.
         #[pyfunction]
-        #[pyo3(signature = (volume, sigma=None, profile="normal", cube_size=None, step_size=3, search_window=11, max_matches=None, threshold=None, signal_range=None, slab_depth=None, progress_callback=None))]
+        #[pyo3(signature = (volume, sigma=None, profile="normal", cube_size=None, step_size=3, search_window=11, max_matches=None, threshold=None, signal_range=None, slab_depth=None, progress_callback=None, *, slab_io=None))]
         fn $denoise<'py>(
             py: Python<'py>,
-            volume: PyReadonlyArray3<'py, $float>,
+            volume: Bound<'py, PyAny>,
             sigma: Option<$float>,
             profile: &str,
             cube_size: Option<usize>,
@@ -1182,7 +1182,8 @@ macro_rules! bm4d_bindings {
             signal_range: Option<$float>,
             slab_depth: Option<usize>,
             progress_callback: Option<Py<PyAny>>,
-        ) -> PyResult<Bound<'py, PyArray3<$float>>> {
+            slab_io: Option<(Py<PyAny>, Py<PyAny>)>,
+        ) -> PyResult<Option<Bound<'py, PyArray3<$float>>>> {
             let mut config = match profile {
                 "normal" => Bm4dConfig::default(),
                 "modified" => Bm4dConfig::modified_profile(),
@@ -1198,12 +1199,43 @@ macro_rules! bm4d_bindings {
                 stage.search_window = search_window;
                 stage.max_matches = max_matches.unwrap_or(stage.max_matches);
             }
-            let volume = volume.as_array().to_owned();
+            if let Some((reader, writer)) = slab_io {
+                let shape = volume.extract::<(usize, usize, usize)>()?;
+                py.detach(move || {
+                    let progress = progress_callback.map(make_progress_fn);
+                    let io_error = std::cell::RefCell::new(None);
+                    let save_error = |error| {
+                        *io_error.borrow_mut() = Some(error);
+                        "BM4D slab callback failed".to_string()
+                    };
+                    let result = bm4d_denoise_streaming(
+                        shape,
+                        &config,
+                        progress.as_deref(),
+                        |range| Python::attach(|py| {
+                            let slab = reader.call1(py, (range.start, range.end)).map_err(save_error)?;
+                            let array = slab.extract::<PyReadonlyArray3<'_, $float>>(py).map_err(save_error)?;
+                            Ok(array.as_array().as_standard_layout().into_owned())
+                        }),
+                        |range, slab| Python::attach(|py| {
+                            writer.call1(py, (range.start, range.end, slab.into_pyarray(py)))
+                                .map(|_| ())
+                                .map_err(save_error)
+                        }),
+                    );
+                    if let Some(error) = io_error.into_inner() {
+                        return Err(error);
+                    }
+                    map_stack_error(result)
+                })?;
+                return Ok(None);
+            }
+            let volume = volume.extract::<PyReadonlyArray3<'_, $float>>()?.as_array().to_owned();
             let output = py.detach(|| {
                 let progress = progress_callback.map(make_progress_fn);
                 bm4d_denoise(volume.view(), &config, progress.as_deref())
             });
-            Ok(map_stack_error(output)?.into_pyarray(py))
+            Ok(Some(map_stack_error(output)?.into_pyarray(py)))
         }
 
         /// Estimate white-noise sigma in the volume's intensity units.

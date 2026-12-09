@@ -51,8 +51,17 @@ three axes. Use slice-wise Generic mode when filtering along a chosen plane.
 
 The CPU filter accepts sigma in the original data units and estimates it from
 the volume when omitted. It returns float32 by default. Automatic intensity
-normalization uses the 1st and 99th percentiles. If they coincide, normalization
-subtracts the volume minimum and divides by the full intensity span.
+normalization uses the 1st and 99th percentiles. If they coincide or the
+volume has 100 voxels or fewer, normalization subtracts the volume minimum
+and divides by the full intensity span. A supplied ``signal_range`` sets the
+span with zero as the origin.
+
+BM4D reads NumPy memmaps along axis 0 and can write to a separate writable
+memmap supplied as ``out``. The destination must match the volume shape and
+the selected floating-point dtype. Call ``out.flush()`` to save pending
+writes to disk. Automatic percentiles scan the input up to four times
+for float32 or eight times for float64. Supplying ``signal_range`` replaces
+percentile selection with one validation scan.
 
 .. code-block:: python
 

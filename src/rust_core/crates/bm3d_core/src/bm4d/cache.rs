@@ -1,0 +1,93 @@
+use ndarray::{Array2, Array4, ArrayView3};
+
+use crate::Bm3dFloat;
+
+use super::{matching::Origin, transforms::spatial_cube};
+
+#[derive(Default)]
+struct Key {
+    origins: Vec<Origin>,
+    dc: bool,
+}
+
+/// Cache spatial cube transforms after the group Haar step. Haar rows have
+/// compact support, so different groups can share a transformed cube.
+pub(super) struct CubeCache<F> {
+    keys: Vec<Key>,
+    coefficients: Vec<F>,
+    scratch: Vec<F>,
+    size: usize,
+}
+
+impl<F: Bm3dFloat> CubeCache<F> {
+    pub fn new(size: usize) -> Self {
+        let slots = ((1_usize << 18) / size.pow(3)).clamp(1, 4096);
+        let slots = 1 << slots.ilog2();
+        Self {
+            keys: std::iter::repeat_with(Key::default).take(slots).collect(),
+            coefficients: vec![F::zero(); slots * size.pow(3)],
+            scratch: vec![F::zero(); size],
+            size,
+        }
+    }
+
+    pub fn group(
+        &mut self,
+        volume: ArrayView3<F>,
+        origins: &[Origin],
+        spatial: &Array2<F>,
+        haar: &Array2<F>,
+    ) -> Array4<F> {
+        let size = self.size;
+        let len = size.pow(3);
+        let (_, rows, cols) = volume.dim();
+        let voxels = volume.as_slice().expect("contiguous slab");
+        let mut group = Array4::zeros((origins.len(), size, size, size));
+        for (index, destination) in group
+            .as_slice_mut()
+            .unwrap()
+            .chunks_exact_mut(len)
+            .enumerate()
+        {
+            let dc = index == 0;
+            let level = 1 << index.max(1).ilog2();
+            let width = origins.len() / level;
+            let start = index.saturating_sub(level) * width;
+            let support = &origins[start..start + width];
+            let origin_hash = |[z, y, x]: Origin| {
+                z.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ x.wrapping_mul(83_492_791)
+            };
+            let hash = origin_hash(support[0])
+                ^ origin_hash(support[width - 1]).rotate_left(11)
+                ^ (usize::from(dc) * 97)
+                ^ width.wrapping_mul(503);
+            let slot = hash & (self.keys.len() - 1);
+            let entry = &mut self.coefficients[slot * len..(slot + 1) * len];
+            let key = &mut self.keys[slot];
+            if key.origins != support || key.dc != dc {
+                entry.fill(F::zero());
+                for (j, &[z, y, x]) in support.iter().enumerate() {
+                    let factor = haar[[index, start + j]];
+                    for dz in 0..size {
+                        for dy in 0..size {
+                            let source = ((z + dz) * rows + y + dy) * cols + x;
+                            let target = (dz * size + dy) * size;
+                            for (out, &value) in entry[target..target + size]
+                                .iter_mut()
+                                .zip(&voxels[source..source + size])
+                            {
+                                *out += factor * value;
+                            }
+                        }
+                    }
+                }
+                spatial_cube(entry, spatial.view(), &mut self.scratch);
+                key.origins.clear();
+                key.origins.extend_from_slice(support);
+                key.dc = dc;
+            }
+            destination.copy_from_slice(entry);
+        }
+        group
+    }
+}

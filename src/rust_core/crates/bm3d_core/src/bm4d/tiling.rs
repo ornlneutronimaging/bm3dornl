@@ -1,10 +1,11 @@
 use std::ops::Range;
 
-use ndarray::{Array3, ArrayView3, Zip, s};
+use ndarray::{Array3, ArrayView3, ArrayViewMut3, Zip, s};
 
 use crate::Bm3dFloat;
 
-const TILE_REFERENCES: usize = 8;
+// Wider in-plane tiles share more candidates and repeat less halo work.
+const TILE_REFERENCES: [usize; 3] = [8, 16, 16];
 
 pub(super) struct Tile<'a> {
     pub bounds: [Range<usize>; 3],
@@ -12,9 +13,9 @@ pub(super) struct Tile<'a> {
     pub owned_count: usize,
 }
 
-fn tile_bounds(grid: &[usize], slab: Range<usize>) -> Vec<Range<usize>> {
+fn tile_bounds(grid: &[usize], slab: Range<usize>, tile_references: usize) -> Vec<Range<usize>> {
     let cuts = grid
-        .chunks(TILE_REFERENCES)
+        .chunks(tile_references)
         .skip(1)
         .map(|chunk| chunk[0])
         .filter(|&cut| slab.start < cut && cut < slab.end)
@@ -33,9 +34,9 @@ pub(super) fn tiles(
 ) -> Vec<Tile<'_>> {
     let halo = radius.saturating_add(size - 1);
     let [zs, ys, xs] = [
-        tile_bounds(&grid[0], slab),
-        tile_bounds(&grid[1], 0..shape[1]),
-        tile_bounds(&grid[2], 0..shape[2]),
+        tile_bounds(&grid[0], slab, TILE_REFERENCES[0]),
+        tile_bounds(&grid[1], 0..shape[1], TILE_REFERENCES[1]),
+        tile_bounds(&grid[2], 0..shape[2], TILE_REFERENCES[2]),
     ];
     let mut tiles = Vec::new();
     for z in zs {
@@ -82,43 +83,67 @@ impl<F: Bm3dFloat> Accumulator<F> {
         }
     }
 
-    pub fn add(&mut self, position: [usize; 3], bounds: &[Range<usize>; 3], sum: F, weight: F) {
-        if bounds
-            .iter()
-            .zip(position)
-            .all(|(range, p)| range.contains(&p))
-        {
-            let [z, y, x] = [0, 1, 2].map(|axis| position[axis] - bounds[axis].start);
-            let cell = &mut self.sums[[z, y, x]];
-            cell.0 += sum;
-            cell.1 += weight;
+    pub fn add_cube(
+        &mut self,
+        origin: [usize; 3],
+        bounds: &[Range<usize>; 3],
+        cube: ArrayView3<F>,
+        weight: F,
+    ) {
+        let size = cube.dim().0;
+        let [zs, ys, xs] = [0, 1, 2].map(|axis| {
+            bounds[axis].start.max(origin[axis])..bounds[axis].end.min(origin[axis] + size)
+        });
+        if zs.is_empty() || ys.is_empty() || xs.is_empty() {
+            return;
         }
+        let local = [0, 1, 2].map(|axis| bounds[axis].start);
+        let [z, y, x] = origin;
+        let source = cube.slice(s![
+            zs.start - z..zs.end - z,
+            ys.start - y..ys.end - y,
+            xs.start - x..xs.end - x
+        ]);
+        let destination = self.sums.slice_mut(s![
+            zs.start - local[0]..zs.end - local[0],
+            ys.start - local[1]..ys.end - local[1],
+            xs.start - local[2]..xs.end - local[2]
+        ]);
+        Zip::from(destination).and(source).for_each(|cell, &value| {
+            cell.0 += weight * value;
+            cell.1 += weight;
+        });
     }
 
     pub fn finish(
         self,
         tile: &Tile<'_>,
         noisy: ArrayView3<F>,
-        output: &mut Array3<F>,
+        output: &mut ArrayViewMut3<F>,
+        output_start: usize,
     ) -> Result<(), String> {
         let [z, y, x] = tile.bounds.clone();
-        let region = s![z, y, x];
-        Zip::from(output.slice_mut(region))
-            .and(noisy.slice(region))
-            .and(&self.sums)
-            .fold_while(Ok(()), |_, out, &observed, &(sum, weight)| {
-                use ndarray::FoldWhile::{Continue, Done};
+        let region = s![z.clone(), y.clone(), x.clone()];
+        Zip::from(output.slice_mut(s![
+            z.start - output_start..z.end - output_start,
+            y.clone(),
+            x.clone()
+        ]))
+        .and(noisy.slice(region))
+        .and(&self.sums)
+        .fold_while(Ok(()), |_, out, &observed, &(sum, weight)| {
+            use ndarray::FoldWhile::{Continue, Done};
 
-                if !weight.is_finite() {
-                    return Done(Err("BM4D produced a nonfinite aggregation weight".into()));
-                }
-                *out = if weight > F::zero() {
-                    sum / weight
-                } else {
-                    observed
-                };
-                Continue(Ok(()))
-            })
-            .into_inner()
+            if !weight.is_finite() {
+                return Done(Err("BM4D produced a nonfinite aggregation weight".into()));
+            }
+            *out = if weight > F::zero() {
+                sum / weight
+            } else {
+                observed
+            };
+            Continue(Ok(()))
+        })
+        .into_inner()
     }
 }

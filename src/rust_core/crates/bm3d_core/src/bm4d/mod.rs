@@ -3,9 +3,11 @@
 //! Maggioni, Katkovnik, Egiazarian and Foi, IEEE TIP 22(1), 119–133 (2013).
 //! Table I thresholds use a factor of 1000/255², a convention inferred from BM3D thresholds.
 
+mod cache;
 mod matching;
 mod reference;
 mod stage;
+mod streaming;
 mod tiling;
 mod transforms;
 
@@ -14,7 +16,7 @@ use ndarray::ArrayView3;
 use crate::{Bm3dFloat, pipeline::check_step_size};
 
 pub use reference::{ProgressCallback, bm4d_denoise as bm4d_denoise_reference, run_bm4d_stage};
-pub use stage::bm4d_denoise;
+pub use streaming::{bm4d_denoise, bm4d_denoise_streaming};
 
 /// Cube matching parameters for one BM4D stage.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -158,21 +160,39 @@ pub fn estimate_noise_sigma_3d<F: Bm3dFloat>(volume: ArrayView3<F>) -> F {
     }
 
     let mut band = Vec::with_capacity(samples * (rows / 2) * (cols / 2));
-    let scale = F::from_f64_c(1.0 / 8.0_f64.sqrt());
     for sample in 0..samples {
-        let z = 2 * (sample * (pairs - 1) / (samples - 1).max(1));
-        for y in (0..rows - 1).step_by(2) {
-            for x in (0..cols - 1).step_by(2) {
-                let detail = |dz, dy| {
-                    scale * volume[[z + dz, y + dy, x]] - scale * volume[[z + dz, y + dy, x + 1]]
-                };
-                let hhh = (detail(0, 0) - detail(0, 1)) - (detail(1, 0) - detail(1, 1));
-                if !hhh.is_finite() {
-                    return F::nan();
-                }
-                band.push(hhh);
-            }
+        let z = noise_sample_start(sample, pairs, samples);
+        if !collect_noise_band(volume.slice(ndarray::s![z..z + 2, .., ..]), &mut band) {
+            return F::nan();
         }
+    }
+    noise_band_sigma(band)
+}
+
+fn noise_sample_start(sample: usize, pairs: usize, samples: usize) -> usize {
+    2 * (sample * (pairs - 1) / (samples - 1).max(1))
+}
+
+fn collect_noise_band<F: Bm3dFloat>(planes: ArrayView3<F>, band: &mut Vec<F>) -> bool {
+    let (_, rows, cols) = planes.dim();
+    let scale = F::from_f64_c(1.0 / 8.0_f64.sqrt());
+    for y in (0..rows - 1).step_by(2) {
+        for x in (0..cols - 1).step_by(2) {
+            let detail =
+                |z, dy| scale * planes[[z, y + dy, x]] - scale * planes[[z, y + dy, x + 1]];
+            let hhh = (detail(0, 0) - detail(0, 1)) - (detail(1, 0) - detail(1, 1));
+            if !hhh.is_finite() {
+                return false;
+            }
+            band.push(hhh);
+        }
+    }
+    true
+}
+
+fn noise_band_sigma<F: Bm3dFloat>(mut band: Vec<F>) -> F {
+    if band.is_empty() {
+        return F::zero();
     }
     let center = median(&mut band);
     for value in &mut band {

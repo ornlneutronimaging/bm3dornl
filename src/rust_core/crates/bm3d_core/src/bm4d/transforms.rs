@@ -1,4 +1,4 @@
-use ndarray::{Array2, Array4, Axis};
+use ndarray::{Array2, Array4, ArrayView2, Axis};
 
 use crate::Bm3dFloat;
 
@@ -53,18 +53,109 @@ pub(super) fn transform_with_scratch<F: Bm3dFloat>(
     inverse: bool,
     scratch: &mut Vec<F>,
 ) {
-    scratch.resize(spatial.nrows().max(group.nrows()), F::zero());
     for (axis, basis) in [group, spatial, spatial, spatial].into_iter().enumerate() {
-        let matrix = if inverse { basis.t() } else { basis.view() };
-        for mut lane in coefficients.lanes_mut(Axis(axis)) {
-            let output = &mut scratch[..lane.len()];
-            for (value, row) in output.iter_mut().zip(matrix.rows()) {
-                *value = row.iter().zip(lane.iter()).map(|(&a, &b)| a * b).sum();
-            }
-            for (value, &transformed) in lane.iter_mut().zip(output.iter()) {
-                *value = transformed;
+        transform_axis(coefficients, axis, basis, inverse, scratch);
+    }
+}
+
+pub(super) fn transform_axis<F: Bm3dFloat>(
+    coefficients: &mut Array4<F>,
+    axis: usize,
+    basis: &Array2<F>,
+    inverse: bool,
+    scratch: &mut Vec<F>,
+) {
+    scratch.resize(basis.nrows(), F::zero());
+    let matrix = if inverse { basis.t() } else { basis.view() };
+    for mut lane in coefficients.lanes_mut(Axis(axis)) {
+        for (value, row) in scratch.iter_mut().zip(matrix.rows()) {
+            *value = row.iter().zip(lane.iter()).map(|(&a, &b)| a * b).sum();
+        }
+        for (value, &transformed) in lane.iter_mut().zip(scratch.iter()) {
+            *value = transformed;
+        }
+    }
+}
+
+pub(super) fn spatial_cube<F: Bm3dFloat>(cube: &mut [F], basis: ArrayView2<F>, scratch: &mut [F]) {
+    let size = basis.nrows();
+    if size == 4 {
+        let matrix = [0, 1, 2, 3].map(|row| [0, 1, 2, 3].map(|col| basis[[row, col]]));
+        spatial_axis_4::<_, 16>(cube, &matrix);
+        spatial_axis_4::<_, 4>(cube, &matrix);
+        spatial_axis_4::<_, 1>(cube, &matrix);
+        return;
+    }
+    for stride in [size * size, size, 1] {
+        for start in (0..cube.len()).step_by(stride * size) {
+            for offset in 0..stride {
+                let lane = &mut cube[start + offset..][..(size - 1) * stride + 1];
+                for (value, row) in scratch.iter_mut().zip(basis.rows()) {
+                    *value = row
+                        .iter()
+                        .zip(lane.iter().step_by(stride))
+                        .map(|(&a, &b)| a * b)
+                        .sum();
+                }
+                for (value, &transformed) in lane.iter_mut().step_by(stride).zip(scratch.iter()) {
+                    *value = transformed;
+                }
             }
         }
+    }
+}
+
+#[inline]
+fn spatial_axis_4<F: Bm3dFloat, const STRIDE: usize>(cube: &mut [F], basis: &[[F; 4]; 4]) {
+    for block in cube.chunks_exact_mut(STRIDE * 4) {
+        for i in 0..STRIDE {
+            let input = [
+                block[i],
+                block[i + STRIDE],
+                block[i + 2 * STRIDE],
+                block[i + 3 * STRIDE],
+            ];
+            for (j, row) in basis.iter().enumerate() {
+                block[i + j * STRIDE] = F::zero()
+                    + row[0] * input[0]
+                    + row[1] * input[1]
+                    + row[2] * input[2]
+                    + row[3] * input[3];
+            }
+        }
+    }
+}
+
+pub(super) fn inverse_cached<F: Bm3dFloat>(
+    coefficients: &mut Array4<F>,
+    spatial: &Array2<F>,
+    group: &Array2<F>,
+    scratch: &mut Vec<F>,
+) {
+    let size = spatial.nrows();
+    let cube_len = size.pow(3);
+    let count = group.nrows();
+    let values = coefficients.as_slice_mut().expect("contiguous group");
+    scratch.resize(values.len(), F::zero());
+    // Each output of inverse Haar uses the DC row and one row per level.
+    for (index, cube) in scratch.chunks_exact_mut(cube_len).enumerate() {
+        let dc = group[[0, index]];
+        for (value, &coefficient) in cube.iter_mut().zip(&values[..cube_len]) {
+            *value = F::zero() + dc * coefficient;
+        }
+        for level in 0..count.ilog2() {
+            let width = count >> level;
+            let row = (1 << level) + index / width;
+            let amplitude = group[[row, index]];
+            for (value, &coefficient) in cube.iter_mut().zip(&values[row * cube_len..][..cube_len])
+            {
+                *value += amplitude * coefficient;
+            }
+        }
+    }
+    values.copy_from_slice(scratch);
+    for cube in values.chunks_exact_mut(cube_len) {
+        spatial_cube(cube, spatial.t(), &mut scratch[..size]);
     }
 }
 

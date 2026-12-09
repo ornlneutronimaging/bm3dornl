@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from bm3dornl import bm4d_denoise
+from bm3dornl import bm4d_denoise, bm3d_rust
 
 
 def test_bm4d_precision_parity_and_slabs():
@@ -91,3 +91,71 @@ def test_bm4d_propagates_progress_interrupt():
     noisy = np.arange(64).reshape((4, 4, 4))
     with pytest.raises(KeyboardInterrupt):
         bm4d_denoise(noisy, sigma=1.0, progress=interrupt)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_memmap_input_and_output_match_in_memory(tmp_path, precision):
+    volume = np.random.default_rng(8).integers(950, 1050, size=(14, 8, 7), dtype=np.uint16)
+    source_path = tmp_path / "input.npy"
+    np.save(source_path, volume)
+    source = np.load(source_path, mmap_mode="r")
+    target = np.lib.format.open_memmap(
+        tmp_path / "output.npy", "w+", dtype=precision, shape=volume.shape
+    )
+    options = dict(search_window=3, max_matches=4, slab_depth=3, precision=precision)
+    expected = bm4d_denoise(volume, **options)
+    np.testing.assert_array_equal(bm4d_denoise(source, **options), expected)
+    assert bm4d_denoise(source, out=target, **options) is target
+    target.flush()
+    np.testing.assert_array_equal(np.load(target.filename), expected)
+
+    alias = np.load(target.filename, mmap_mode="r")
+    with pytest.raises(ValueError, match="separate file"):
+        bm4d_denoise(np.asarray(alias), out=target, **options)
+    with pytest.raises(ValueError, match="writable"):
+        bm4d_denoise(volume, out=alias, **options)
+
+    copy_on_write = np.load(target.filename, mmap_mode="c")
+    with pytest.raises(ValueError, match="writable file"):
+        bm4d_denoise(volume, out=copy_on_write, **options)
+
+
+@pytest.mark.parametrize("failing_callback", ["read", "write"])
+def test_rust_slab_io_preserves_python_exceptions(failing_callback):
+    def fail(*args):
+        raise OSError("slab I/O failed")
+
+    def read(start, stop):
+        return np.ones((stop - start, 4, 4), dtype=np.float32)
+
+    def write(start, stop, slab):
+        pass
+
+    with pytest.raises(OSError, match="slab I/O failed"):
+        bm3d_rust.bm4d_denoise_3d(
+            (4, 4, 4),
+            slab_io=(fail if failing_callback == "read" else read,
+                     fail if failing_callback == "write" else write),
+        )
+
+
+@pytest.mark.parametrize("value", [True, np.bool_(True)])
+@pytest.mark.parametrize("name", ["cube_size", "step_size", "search_window", "max_matches", "slab_depth"])
+def test_geometry_rejects_booleans(name, value):
+    with pytest.raises(ValueError, match=name):
+        bm4d_denoise(np.zeros((4, 4, 4)), **{name: value})
+
+
+def test_rejects_masked_volume_and_oversized_slab_depth():
+    volume = np.ones((4, 4, 4))
+    with pytest.raises(ValueError, match="masked array"):
+        bm4d_denoise(np.ma.array(volume, mask=False))
+    with pytest.raises(ValueError, match="slab_depth is too large"):
+        bm4d_denoise(volume, slab_depth=2**100)
+
+
+def test_full_span_fallback_at_100_voxels():
+    volume = np.arange(100, dtype=np.float64).reshape((4, 5, 5)) + 50
+    options = dict(sigma=2.0, search_window=3, precision="float64")
+    expected = bm4d_denoise(volume - 50, signal_range=99, **options) + 50
+    np.testing.assert_array_equal(bm4d_denoise(volume, **options), expected)
