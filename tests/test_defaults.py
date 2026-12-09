@@ -267,6 +267,7 @@ def test_bm4d_denoise_defaults():
         "slab_depth": None,
         "precision": "float32",
         "progress": False,
+        "out": None,
     }
     for name in ("bm4d_denoise_3d", "bm4d_denoise_3d_f64"):
         binding = getattr(bm3d_module.bm3d_rust, name)
@@ -275,6 +276,7 @@ def test_bm4d_denoise_defaults():
             for key, parameter in inspect.signature(binding).parameters.items()
             if parameter.default is not inspect.Parameter.empty
         } == {
-            **{key: value for key, value in defaults.items() if key not in ("precision", "progress")},
+            **{key: value for key, value in defaults.items() if key not in ("precision", "progress", "out")},
             "progress_callback": None,
+            "slab_io": None,
         }

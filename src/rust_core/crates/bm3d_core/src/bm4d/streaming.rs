@@ -1,0 +1,433 @@
+use std::ops::Range;
+
+use ndarray::{Array3, ArrayView3, s};
+
+use crate::{
+    Bm3dFloat,
+    pipeline::{Bm3dMode, reference_positions},
+};
+
+use super::{
+    Bm4dConfig, Bm4dStageParams, ProgressCallback, check_nonnegative, collect_noise_band,
+    noise_band_sigma, noise_sample_start,
+    reference::{finite_estimate, report_progress},
+    stage::Stage,
+};
+
+/// Denoise an in-memory volume using the current Rayon pool.
+pub fn bm4d_denoise<F: Bm3dFloat>(
+    volume: ArrayView3<F>,
+    config: &Bm4dConfig<F>,
+    progress: Option<&ProgressCallback<'_>>,
+) -> Result<Array3<F>, String> {
+    let mut output = Array3::zeros(volume.dim());
+    bm4d_denoise_streaming(
+        volume.dim(),
+        config,
+        progress,
+        |range| {
+            Ok(volume
+                .slice(s![range, .., ..])
+                .as_standard_layout()
+                .into_owned())
+        },
+        |range, slab| {
+            output.slice_mut(s![range, .., ..]).assign(&slab);
+            Ok(())
+        },
+    )?;
+    Ok(output)
+}
+
+/// Denoise with bounded slab storage using the current Rayon pool.
+///
+/// The reader supplies the requested axis-0 range in input units and can be
+/// called repeatedly for the same planes, which must remain unchanged. The
+/// writer receives disjoint ranges
+/// in order, on the original intensity scale. Sigma is in input units.
+/// Progress counts reference cubes across both stages. Any callback error
+/// cancels the run and leaves the ranges already written in place.
+pub fn bm4d_denoise_streaming<F: Bm3dFloat>(
+    shape: (usize, usize, usize),
+    config: &Bm4dConfig<F>,
+    progress: Option<&ProgressCallback<'_>>,
+    mut read: impl FnMut(Range<usize>) -> Result<Array3<F>, String>,
+    mut write: impl FnMut(Range<usize>, Array3<F>) -> Result<(), String>,
+) -> Result<(), String> {
+    config.validate()?;
+    let (depth, rows, cols) = shape;
+    let len = depth
+        .checked_mul(rows)
+        .and_then(|n| n.checked_mul(cols))
+        .filter(|&n| n <= isize::MAX as usize)
+        .ok_or("volume dimensions are too large")?;
+    let hard = Geometry::new(shape, &config.hard)?;
+    let wiener = Geometry::new(shape, &config.wiener)?;
+    let total = hard.count + wiener.count;
+    let slab_depth = config.slab_depth.min(depth);
+
+    let mut read = |planes: Range<usize>| {
+        let expected_shape = (planes.len(), rows, cols);
+        let slab = read(planes)?;
+        if slab.dim() != expected_shape {
+            return Err("read callback returned incorrect slab dimensions".into());
+        }
+        if slab.is_standard_layout() {
+            Ok(slab)
+        } else {
+            Ok(slab.as_standard_layout().into_owned())
+        }
+    };
+
+    let (min, max, origin, span) =
+        normalization(depth, len, slab_depth, config.signal_range, &mut read)?;
+    if !span.is_finite() {
+        return Err("volume intensity range must be finite".into());
+    }
+    let normalize = |value: F| (value - origin) / span;
+    let mut read_normalized = |planes| -> Result<Array3<F>, String> {
+        let mut slab = read(planes)?;
+        slab.mapv_inplace(normalize);
+        if slab.iter().any(|value| !value.is_finite()) {
+            return Err("stage inputs must contain only finite values".into());
+        }
+        Ok(slab)
+    };
+    let sigma = if min == max {
+        F::zero()
+    } else if config.sigma > F::zero() {
+        config.sigma / span
+    } else {
+        let pairs = depth / 2;
+        let samples = pairs.min(16);
+        let mut band = Vec::with_capacity(samples * (rows / 2) * (cols / 2));
+        if rows >= 2 && cols >= 2 {
+            for sample in 0..samples {
+                let z = noise_sample_start(sample, pairs, samples);
+                let planes = read_normalized(z..z + 2)?;
+                if !collect_noise_band(planes.view(), &mut band) {
+                    return Err("normalized sigma must be finite and nonnegative".into());
+                }
+            }
+        }
+        noise_band_sigma(band)
+    };
+    check_nonnegative(sigma, "normalized sigma")?;
+    if sigma == F::zero() {
+        report_progress(progress, total, total)?;
+        for planes in slabs(depth, slab_depth) {
+            let slab = read(planes.clone())?;
+            write(planes, slab)?;
+        }
+        return Ok(());
+    }
+    if !normalize(min).is_finite() || !normalize(max).is_finite() {
+        return Err("normalized volume intensities must be finite".into());
+    }
+    let mut completed = 0;
+    let mut pilot = RollingPilot::new(rows, cols, depth, slab_depth, wiener.halo);
+    for output in slabs(depth, slab_depth) {
+        let support = wiener.support(&output);
+        pilot.advance(&support, depth, slab_depth, |basic| {
+            let input = hard.support(&basic);
+            let noisy = read_normalized(input.clone())?;
+            let stage = Stage::new(
+                noisy.view(),
+                noisy.view(),
+                Bm3dMode::HardThreshold,
+                sigma,
+                &config.hard,
+                config.threshold,
+            );
+            hard.run(stage, &basic, input.start, &mut completed, total, progress)
+        })?;
+        let noisy = read_normalized(support.clone())?;
+        let stage = Stage::new(
+            noisy.view(),
+            pilot.view(&support),
+            Bm3dMode::Wiener,
+            sigma,
+            &config.wiener,
+            config.threshold,
+        );
+        let slab = wiener.run(
+            stage,
+            &output,
+            support.start,
+            &mut completed,
+            total,
+            progress,
+        )?;
+        let slab = finite_estimate(slab.mapv_into(|value| value * span + origin))?;
+        write(output, slab)?;
+    }
+    report_progress(progress, total, total)
+}
+
+fn slabs(depth: usize, slab_depth: usize) -> impl Iterator<Item = Range<usize>> {
+    (0..depth)
+        .step_by(slab_depth)
+        .map(move |start| start..start.saturating_add(slab_depth).min(depth))
+}
+
+struct Geometry {
+    depth: usize,
+    last: usize,
+    step: usize,
+    xy: [Vec<usize>; 2],
+    halo: usize,
+    count: usize,
+}
+
+impl Geometry {
+    fn new<F: Bm3dFloat>(
+        (depth, rows, cols): (usize, usize, usize),
+        params: &Bm4dStageParams<F>,
+    ) -> Result<Self, String> {
+        let size = params.cube_size;
+        if [depth, rows, cols].into_iter().any(|extent| extent < size) {
+            return Err(format!(
+                "volume dimensions must be at least cube_size ({size})"
+            ));
+        }
+        let step = params.step_size;
+        let last = depth - size;
+        let xy = [rows, cols].map(|extent| reference_positions(extent, size, step));
+        let count = (last.div_ceil(step) + 1) * xy[0].len() * xy[1].len();
+        Ok(Self {
+            depth,
+            last,
+            step,
+            xy,
+            count,
+            // A reference can contribute via any cube in its search window.
+            // Its own search window must fit in the loaded input as well.
+            halo: (params.search_window / 2)
+                .saturating_mul(2)
+                .saturating_add(size - 1),
+        })
+    }
+
+    fn support(&self, output: &Range<usize>) -> Range<usize> {
+        output.start.saturating_sub(self.halo)..output.end.saturating_add(self.halo).min(self.depth)
+    }
+
+    fn run<F: Bm3dFloat>(
+        &self,
+        stage: Stage<'_, F>,
+        output: &Range<usize>,
+        input_start: usize,
+        completed: &mut usize,
+        total: usize,
+        progress: Option<&ProgressCallback<'_>>,
+    ) -> Result<Array3<F>, String> {
+        let radius = stage.params.search_window / 2;
+        let first = output
+            .start
+            .saturating_sub(radius.saturating_add(stage.params.cube_size - 1));
+        let end = output.end.saturating_add(radius);
+        let mut z: Vec<_> = (first.div_ceil(self.step)
+            ..end.min(self.last.saturating_add(1)).div_ceil(self.step))
+            .map(|index| index * self.step - input_start)
+            .collect();
+        if !self.last.is_multiple_of(self.step) && (first..end).contains(&self.last) {
+            z.push(self.last - input_start);
+        }
+        let grid = [z, self.xy[0].clone(), self.xy[1].clone()];
+        stage.slab(
+            &grid,
+            output.start - input_start..output.end - input_start,
+            completed,
+            total,
+            progress,
+        )
+    }
+}
+
+struct RollingPilot<F> {
+    voxels: Vec<F>,
+    rows: usize,
+    cols: usize,
+    start: usize,
+    end: usize,
+}
+
+impl<F: Bm3dFloat> RollingPilot<F> {
+    fn new(rows: usize, cols: usize, depth: usize, slab_depth: usize, halo: usize) -> Self {
+        // Allow the Wiener support plus the tail of the last generated HT slab.
+        let planes = (slab_depth.saturating_add(halo))
+            .saturating_mul(2)
+            .min(depth);
+        Self {
+            voxels: Vec::with_capacity(planes * rows * cols),
+            rows,
+            cols,
+            start: 0,
+            end: 0,
+        }
+    }
+
+    fn advance(
+        &mut self,
+        support: &Range<usize>,
+        depth: usize,
+        slab_depth: usize,
+        mut filter: impl FnMut(Range<usize>) -> Result<Array3<F>, String>,
+    ) -> Result<(), String> {
+        self.discard_before(support.start);
+        while self.end < support.end {
+            let range = self.end..self.end.saturating_add(slab_depth).min(depth);
+            self.append(&filter(range)?);
+        }
+        Ok(())
+    }
+
+    fn discard_before(&mut self, start: usize) {
+        let drop = (start - self.start) * self.rows * self.cols;
+        self.voxels.copy_within(drop.., 0);
+        self.voxels.truncate(self.voxels.len() - drop);
+        self.start = start;
+    }
+
+    fn append(&mut self, slab: &Array3<F>) {
+        self.voxels
+            .extend_from_slice(slab.as_slice().expect("contiguous pilot slab"));
+        self.end += slab.dim().0;
+    }
+
+    fn view(&self, range: &Range<usize>) -> ArrayView3<'_, F> {
+        let plane_size = self.rows * self.cols;
+        let start = (range.start - self.start) * plane_size;
+        let end = (range.end - self.start) * plane_size;
+        ArrayView3::from_shape(
+            (range.len(), self.rows, self.cols),
+            &self.voxels[start..end],
+        )
+        .expect("pilot spans the Wiener support")
+    }
+}
+
+fn normalization<F: Bm3dFloat>(
+    depth: usize,
+    len: usize,
+    slab_depth: usize,
+    signal_range: Option<F>,
+    read: &mut impl FnMut(Range<usize>) -> Result<Array3<F>, String>,
+) -> Result<(F, F, F, F), String> {
+    let trim = (len - 1) / 100;
+    let find_ranks = signal_range.is_none() && trim > 0;
+    let mut ranks = [trim, len - 1 - trim];
+    let mut keys = [0; 2];
+    let mut min = F::infinity();
+    let mut max = F::neg_infinity();
+    let bits = if F::epsilon() == F::from_f64_c(f64::EPSILON) {
+        64
+    } else {
+        32
+    };
+    let msb = 1 << (bits - 1);
+    let mask = (msb - 1) | msb;
+    for shift in (0..bits).step_by(8).rev() {
+        let mut counts = [[0_usize; 256]; 2];
+        for planes in slabs(depth, slab_depth) {
+            let slab = read(planes)?;
+            for &value in &slab {
+                if shift == bits - 8 {
+                    if !value.is_finite() {
+                        return Err("volume must contain only finite values".into());
+                    }
+                    min = min.min(value);
+                    max = max.max(value);
+                }
+                if find_ranks {
+                    let raw = if bits == 64 {
+                        value.to_f64().unwrap().to_bits()
+                    } else {
+                        u64::from(value.to_f32().unwrap().to_bits())
+                    };
+                    let key = raw ^ if raw & msb == 0 { msb } else { mask };
+                    let bucket = ((key >> shift) & 255) as usize;
+                    for (prefix, histogram) in keys.iter().zip(&mut counts) {
+                        if (key >> shift) & !255 == prefix >> shift {
+                            histogram[bucket] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if !find_ranks || min == max {
+            break;
+        }
+        // Select the next byte of each rank. Memory stays fixed across scans.
+        for ((key, rank), histogram) in keys.iter_mut().zip(&mut ranks).zip(counts) {
+            for (bucket, count) in histogram.into_iter().enumerate() {
+                if *rank < count {
+                    *key |= (bucket as u64) << shift;
+                    break;
+                }
+                *rank -= count;
+            }
+        }
+    }
+    let (origin, span) = if let Some(span) = signal_range {
+        (F::zero(), span)
+    } else if !find_ranks || min == max {
+        (min, max - min)
+    } else {
+        let [lo, hi] = keys.map(|key| {
+            let raw = key ^ if key & msb == 0 { mask } else { msb };
+            if bits == 64 {
+                F::from_f64_c(f64::from_bits(raw))
+            } else {
+                F::from_f64_c(f64::from(f32::from_bits(raw as u32)))
+            }
+        });
+        if lo == hi {
+            (min, max - min)
+        } else {
+            (lo, hi - lo)
+        }
+    };
+    Ok((min, max, origin, span))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocated_pilot_planes_do_not_increase_with_volume_depth() {
+        let slab_depth = 7;
+        let [rows, cols] = [2, 3];
+        let plane_size = rows * cols;
+        let params = Bm4dStageParams {
+            cube_size: 2,
+            step_size: 2,
+            search_window: 5,
+            ..Bm4dStageParams::<f32>::default()
+        };
+        let check = |depth| {
+            let wiener = Geometry::new((depth, rows, cols), &params).unwrap();
+            let mut pilot = RollingPilot::new(rows, cols, depth, slab_depth, wiener.halo);
+            let mut peak = 0;
+            for output in slabs(depth, slab_depth) {
+                let support = wiener.support(&output);
+                pilot
+                    .advance(&support, depth, slab_depth, |planes| {
+                        Ok(Array3::from_shape_fn(
+                            (planes.len(), rows, cols),
+                            |(z, _, _)| (planes.start + z) as f32,
+                        ))
+                    })
+                    .unwrap();
+                peak = peak.max(pilot.voxels.capacity() / plane_size);
+                for (z, plane) in support.clone().zip(pilot.view(&support).outer_iter()) {
+                    assert!(plane.iter().all(|&value| value == z as f32));
+                }
+            }
+            assert!(peak <= 2 * (slab_depth + wiener.halo));
+            peak
+        };
+        assert_eq!(check(35), check(10_000));
+    }
+}

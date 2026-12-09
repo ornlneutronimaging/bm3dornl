@@ -1,9 +1,11 @@
 """Tests for volumetric BM4D through the Python API."""
 
+import mmap
+
 import numpy as np
 import pytest
 
-from bm3dornl import bm4d_denoise
+from bm3dornl import bm4d_denoise, bm3d_rust
 
 
 def test_bm4d_precision_parity_and_slabs():
@@ -91,3 +93,125 @@ def test_bm4d_propagates_progress_interrupt():
     noisy = np.arange(64).reshape((4, 4, 4))
     with pytest.raises(KeyboardInterrupt):
         bm4d_denoise(noisy, sigma=1.0, progress=interrupt)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_memmap_input_and_output_match_in_memory(tmp_path, precision):
+    volume = np.random.default_rng(8).integers(950, 1050, size=(14, 8, 7), dtype=np.uint16)
+    source_path = tmp_path / "input.npy"
+    np.save(source_path, volume)
+    source = np.load(source_path, mmap_mode="r")
+    target = np.lib.format.open_memmap(
+        tmp_path / "output.npy", "w+", dtype=precision, shape=volume.shape, fortran_order=precision == "float64"
+    )
+    options = dict(search_window=3, max_matches=4, slab_depth=3, precision=precision)
+    expected = bm4d_denoise(volume, **options)
+    np.testing.assert_array_equal(bm4d_denoise(source, **options), expected)
+    assert bm4d_denoise(source, out=target, **options) is target
+    target.flush()
+    np.testing.assert_array_equal(np.load(target.filename), expected)
+
+    alias = np.load(target.filename, mmap_mode="r")
+    with pytest.raises(ValueError, match="separate file"):
+        bm4d_denoise(np.asarray(alias), out=target, **options)
+
+
+@pytest.mark.parametrize("mode", ["r", "c", "copy"])
+def test_rejects_output_without_a_writable_file_mapping(tmp_path, mode):
+    volume = np.full((4, 4, 4), 3, dtype=np.float32)
+    path = tmp_path / "output.dat"
+    target = np.memmap(path, mode="w+", dtype=volume.dtype, shape=volume.shape)
+    if mode == "copy":
+        destination = target.copy()
+    else:
+        destination = np.memmap(path, mode=mode, dtype=volume.dtype, shape=volume.shape)
+    with pytest.raises(ValueError, match="writable file"):
+        bm4d_denoise(volume, out=destination)
+
+
+@pytest.mark.parametrize("layout", ["reversed", "zero-stride"])
+def test_rejects_noncontiguous_output_before_copy_through(tmp_path, layout):
+    volume = np.ones((4, 4, 4), dtype=np.float32)
+    path = tmp_path / "output.dat"
+    target = np.memmap(path, mode="w+", dtype=volume.dtype, shape=volume.shape)
+    target.fill(-1)
+    target.flush()
+    original = path.read_bytes()
+    if layout == "reversed":
+        destination = target[::-1]
+    else:
+        destination = np.lib.stride_tricks.as_strided(
+            target, strides=(0, *target.strides[1:]), subok=True
+        )
+    assert isinstance(destination, np.memmap) and destination.flags.writeable
+    with pytest.raises(ValueError, match="contiguous"):
+        bm4d_denoise(volume, out=destination)
+    assert path.read_bytes() == original
+
+
+def test_rejects_unidentifiable_mmap_input_without_writing(tmp_path):
+    volume = np.random.default_rng(31).normal(size=(31, 11, 14)).astype(np.float32)
+    path = tmp_path / "volume.dat"
+    original = volume.tobytes()
+    path.write_bytes(original)
+    target = np.memmap(path, mode="r+", dtype=volume.dtype, shape=volume.shape)
+    with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as mapping:
+        source = np.frombuffer(mapping, dtype=volume.dtype).reshape(volume.shape)
+        with pytest.raises(ValueError, match="cannot establish the backing file"):
+            bm4d_denoise(source, out=target, slab_depth=3)
+        del source
+    assert path.read_bytes() == original
+
+
+def test_normalization_overflow_leaves_output_untouched(tmp_path):
+    volume = np.ones((31, 4, 4), dtype=np.float32)
+    volume[-1, -1, -1] = 1e30
+    path = tmp_path / "output.dat"
+    target = np.memmap(path, mode="w+", dtype=volume.dtype, shape=volume.shape)
+    target.fill(-1)
+    target.flush()
+    original = path.read_bytes()
+    with pytest.raises(ValueError, match="normalized volume intensities must be finite"):
+        bm4d_denoise(volume, out=target, sigma=0.01, signal_range=1e-10, slab_depth=3)
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("failing_callback", ["read", "write"])
+def test_rust_slab_io_preserves_python_exceptions(failing_callback):
+    def fail(*args):
+        raise OSError("slab I/O failed")
+
+    def read(start, stop):
+        return np.ones((stop - start, 4, 4), dtype=np.float32)
+
+    def write(start, stop, slab):
+        pass
+
+    with pytest.raises(OSError, match="slab I/O failed"):
+        bm3d_rust.bm4d_denoise_3d(
+            (4, 4, 4),
+            slab_io=(fail if failing_callback == "read" else read,
+                     fail if failing_callback == "write" else write),
+        )
+
+
+@pytest.mark.parametrize("value", [True, np.bool_(True)])
+@pytest.mark.parametrize("name", ["cube_size", "step_size", "search_window", "max_matches", "slab_depth"])
+def test_geometry_rejects_booleans(name, value):
+    with pytest.raises(ValueError, match=name):
+        bm4d_denoise(np.zeros((4, 4, 4)), **{name: value})
+
+
+def test_rejects_masked_volume_and_oversized_slab_depth():
+    volume = np.ones((4, 4, 4))
+    with pytest.raises(ValueError, match="masked array"):
+        bm4d_denoise(np.ma.array(volume, mask=False))
+    with pytest.raises(ValueError, match="slab_depth is too large"):
+        bm4d_denoise(volume, slab_depth=2**100)
+
+
+def test_full_span_fallback_at_100_voxels():
+    volume = np.arange(100, dtype=np.float64).reshape((4, 5, 5)) + 50
+    options = dict(sigma=2.0, search_window=3, precision="float64")
+    expected = bm4d_denoise(volume - 50, signal_range=99, **options) + 50
+    np.testing.assert_array_equal(bm4d_denoise(volume, **options), expected)
