@@ -51,7 +51,9 @@ creates visible seams in perpendicular views. BM4D matches cubes across all
 three axes. Use slice-wise Generic mode when filtering along a chosen plane.
 
 The CPU filter accepts sigma in the original data units and estimates it from
-the volume when omitted. It returns float32 by default. Automatic intensity
+the volume when omitted. The estimate follows changes of the noise level along
+axis 0 and across the volume, such as the higher noise inside a strongly
+attenuating sample in a CT reconstruction. It returns float32 by default. Automatic intensity
 normalization uses the 1st and 99th percentiles. If they coincide or the
 volume has 100 voxels or fewer, normalization subtracts the volume minimum
 and divides by the full intensity span. A supplied ``signal_range`` sets the

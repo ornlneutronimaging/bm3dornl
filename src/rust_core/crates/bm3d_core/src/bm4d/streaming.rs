@@ -134,7 +134,7 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
         }
         return Ok(());
     }
-    let noise = if config.sigma > F::zero() {
+    let mut noise = if config.sigma > F::zero() {
         NoiseProfile::white(
             depth,
             config.sigma / span,
@@ -160,7 +160,10 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
         return Ok(());
     }
 
-    let adapted = config.adapted_for_noise(noise.sigma_global, adaptation);
+    let adapted = config.adapted_for_noise(noise.sigma_global, shape, noise.colored, adaptation);
+    noise.set_wiener_size(shape, adapted.wiener.cube_size, &mut read_normalized)?;
+    let wiener = Geometry::new(shape, &adapted.wiener)?;
+    let total = hard.count + wiener.count;
     let adapt_hard = adaptation.adapt_hard_match_threshold;
     let adapt_wiener = adaptation.adapt_wiener_match_threshold;
 
@@ -175,8 +178,10 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
                 noisy.view(),
                 noisy.view(),
                 Bm3dMode::HardThreshold,
+                noise.background,
                 noise.sigma_global,
                 &noise.sigma_z[input.clone()],
+                noise.spatial.with_z_offset(input.start),
                 &noise.psd_hard,
                 &noise.autocorr,
                 noise.colored,
@@ -191,8 +196,10 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             noisy.view(),
             pilot.view(&support),
             Bm3dMode::Wiener,
+            noise.background,
             noise.sigma_global,
             &noise.sigma_z[support.clone()],
+            noise.spatial.with_z_offset(support.start),
             &noise.psd_wiener,
             &noise.autocorr,
             noise.colored,

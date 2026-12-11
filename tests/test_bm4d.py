@@ -244,3 +244,14 @@ def test_explicit_max_matches_and_threshold_are_preserved_in_high_noise():
     fixed_thresh = bm4d_denoise(noisy, threshold=2.7, **common)
     assert not np.array_equal(auto, capped)
     assert not np.array_equal(auto, fixed_thresh)
+
+
+def test_explicit_cube_size_is_preserved_under_high_colored_noise():
+    raw = np.random.default_rng(77).normal(0.0, 0.25, (18, 18, 18))
+    colored = 0.5 * raw[1:-1, 1:-1, 1:-1] + 0.35 * (
+        raw[1:-1, 1:-1, :-2] + raw[1:-1, 1:-1, 2:]
+    )
+    common = dict(signal_range=1.0, search_window=5, step_size=4, precision="float64")
+    auto = bm4d_denoise(colored, **common)
+    fixed_cube = bm4d_denoise(colored, cube_size=4, **common)
+    assert not np.array_equal(auto, fixed_cube)

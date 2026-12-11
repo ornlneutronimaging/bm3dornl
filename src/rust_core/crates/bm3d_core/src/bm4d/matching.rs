@@ -2,7 +2,7 @@ use ndarray::{Array2, ArrayView3};
 
 use crate::{Bm3dFloat, pipeline::Bm3dMode};
 
-use super::{Bm4dStageParams, transforms::spatial_cube};
+use super::{Bm4dStageParams, noise::SpatialNoiseField, transforms::spatial_cube};
 
 pub(super) type Origin = [usize; 3];
 
@@ -21,6 +21,7 @@ fn mean_distance<F: Bm3dFloat>(sum: F, size: usize, count: usize) -> F {
 pub(super) struct MatchContext<'a, F: Bm3dFloat> {
     pub spatial: &'a Array2<F>,
     pub cube_sigmas: &'a [F],
+    pub spatial_noise: &'a SpatialNoiseField<F>,
     pub psd: &'a [F],
     pub autocorr: &'a [[[F; 5]; 5]; 5],
     pub colored: bool,
@@ -28,11 +29,21 @@ pub(super) struct MatchContext<'a, F: Bm3dFloat> {
 }
 
 impl<'a, F: Bm3dFloat> MatchContext<'a, F> {
-    pub fn threshold_at(&self, params: &Bm4dStageParams<F>, mode: Bm3dMode, rz: usize) -> F {
+    #[inline]
+    pub fn sigma_at(&self, origin: Origin, size: usize) -> F {
+        self.cube_sigmas[origin[0]] * self.spatial_noise.at_cube(origin, size)
+    }
+
+    pub fn threshold_at(
+        &self,
+        params: &Bm4dStageParams<F>,
+        mode: Bm3dMode,
+        reference: Origin,
+    ) -> F {
         if !self.adaptive_threshold {
             return params.match_threshold;
         }
-        let s = self.cube_sigmas[rz];
+        let s = self.sigma_at(reference, params.cube_size);
         let scale = match mode {
             Bm3dMode::HardThreshold => F::from_f64_c(4.0),
             Bm3dMode::Wiener => F::from_f64_c(0.5),
@@ -41,7 +52,13 @@ impl<'a, F: Bm3dFloat> MatchContext<'a, F> {
     }
 
     #[inline]
-    pub fn bias_sum(&self, mode: Bm3dMode, rz: usize, count: usize, [dz, dy, dx]: [usize; 3]) -> F {
+    pub fn bias_sum(
+        &self,
+        mode: Bm3dMode,
+        ref_sigma: F,
+        count: usize,
+        [dz, dy, dx]: [usize; 3],
+    ) -> F {
         if !self.colored || dz > 4 || dy > 4 || dx > 4 || (dz == 0 && dy == 0 && dx == 0) {
             return F::zero();
         }
@@ -51,20 +68,19 @@ impl<'a, F: Bm3dFloat> MatchContext<'a, F> {
         }
         match mode {
             Bm3dMode::HardThreshold => {
-                let s_dc = self.cube_sigmas[rz] * self.psd[0];
+                let s_dc = ref_sigma * self.psd[0];
                 F::from_f64_c(2.0) * s_dc * s_dc * rho
             }
             Bm3dMode::Wiener => {
-                let s = self.cube_sigmas[rz];
-                F::usize_as(count) * F::from_f64_c(0.5) * s * s * rho
+                F::usize_as(count) * F::from_f64_c(0.5) * ref_sigma * ref_sigma * rho
             }
         }
     }
 
     /// Stage 1 DC distance term with sub-noise deadzone to prevent order-statistic mean lock-in.
     #[inline]
-    pub fn ht_dc_error(&self, ref_dc: F, cand_dc: F, rz: usize, [dz, dy, dx]: [usize; 3]) -> F {
-        let s_dc = self.cube_sigmas[rz] * self.psd[0];
+    pub fn ht_dc_error(&self, ref_dc: F, cand_dc: F, ref_sigma: F, [dz, dy, dx]: [usize; 3]) -> F {
+        let s_dc = ref_sigma * self.psd[0];
         let diff = ref_dc - cand_dc;
         if s_dc == F::zero() {
             return diff * diff;
@@ -96,7 +112,7 @@ pub(super) fn prethreshold_cube<F: Bm3dFloat>(
         }
     }
     spatial_cube(coeffs, ctx.spatial.view(), scratch);
-    let scale = F::from_f64_c(PRETHRESHOLD_LAMBDA) * ctx.cube_sigmas[z];
+    let scale = F::from_f64_c(PRETHRESHOLD_LAMBDA) * ctx.sigma_at([z, y, x], size);
     if scale > F::zero() {
         for (coeff, &p) in coeffs.iter_mut().zip(ctx.psd).skip(1) {
             if coeff.abs() < scale * p {
@@ -129,7 +145,8 @@ pub(super) fn group_origins<F: Bm3dFloat>(
     // Eq. 2–4, Eq. 9 (Maggioni et al. 2013) and Eq. 28 (Mäkinen et al. 2020).
     let mut matches = Vec::new();
     let [rz, ry, rx] = reference;
-    let limit = ctx.threshold_at(params, mode, rz);
+    let ref_sigma = ctx.sigma_at(reference, size);
+    let limit = ctx.threshold_at(params, mode, reference);
     let mut ref_coeffs = Vec::new();
     let mut cand_coeffs = Vec::new();
     let mut scratch = Vec::new();
@@ -147,10 +164,11 @@ pub(super) fn group_origins<F: Bm3dFloat>(
                     continue;
                 }
                 let offset = [rz.abs_diff(z), ry.abs_diff(y), rx.abs_diff(x)];
-                let mut squared_error = ctx.bias_sum(mode, rz, count, offset);
+                let mut squared_error = ctx.bias_sum(mode, ref_sigma, count, offset);
                 if mode == Bm3dMode::HardThreshold {
                     prethreshold_cube(volume, [z, y, x], size, ctx, &mut cand_coeffs, &mut scratch);
-                    squared_error += ctx.ht_dc_error(ref_coeffs[0], cand_coeffs[0], rz, offset);
+                    squared_error +=
+                        ctx.ht_dc_error(ref_coeffs[0], cand_coeffs[0], ref_sigma, offset);
                     for (&a, &b) in ref_coeffs.iter().zip(&cand_coeffs).skip(1) {
                         let delta = a - b;
                         squared_error += delta * delta;
@@ -461,6 +479,8 @@ pub(super) fn group_origins_pruned<F: Bm3dFloat>(
     }
     if params.cube_size == 4 {
         pruned_search::<F, 4>(volume, reference, params, mode, ctx, sums, matches, origins);
+    } else if params.cube_size == 5 {
+        pruned_search::<F, 5>(volume, reference, params, mode, ctx, sums, matches, origins);
     } else {
         pruned_search::<F, 0>(volume, reference, params, mode, ctx, sums, matches, origins);
     }
@@ -493,7 +513,8 @@ fn pruned_prethreshold_search<F: Bm3dFloat>(
                 .min(volume.shape()[axis] - size)
     });
     let [rz, ry, rx] = reference;
-    let mut cutoff = ctx.threshold_at(params, Bm3dMode::HardThreshold, rz);
+    let ref_sigma = ctx.sigma_at(reference, size);
+    let mut cutoff = ctx.threshold_at(params, Bm3dMode::HardThreshold, reference);
 
     if !table.enabled {
         ref_buf.resize(count, F::zero());
@@ -516,8 +537,8 @@ fn pruned_prethreshold_search<F: Bm3dFloat>(
                         &mut table.work,
                         &mut table.scratch,
                     );
-                    let mut sq = ctx.bias_sum(Bm3dMode::HardThreshold, rz, count, offset)
-                        + ctx.ht_dc_error(ref_dc, table.work[0], rz, offset);
+                    let mut sq = ctx.bias_sum(Bm3dMode::HardThreshold, ref_sigma, count, offset)
+                        + ctx.ht_dc_error(ref_dc, table.work[0], ref_sigma, offset);
                     if mean_distance(sq, size, count) > cutoff {
                         continue;
                     }
@@ -589,8 +610,8 @@ fn pruned_prethreshold_search<F: Bm3dFloat>(
                 };
                 let dx = rx.abs_diff(x);
                 let offset = [dz, dy, dx];
-                let mut sq = ctx.bias_sum(Bm3dMode::HardThreshold, rz, count, offset)
-                    + ctx.ht_dc_error(ref_dc, table.dc[cand_idx], rz, offset);
+                let mut sq = ctx.bias_sum(Bm3dMode::HardThreshold, ref_sigma, count, offset)
+                    + ctx.ht_dc_error(ref_dc, table.dc[cand_idx], ref_sigma, offset);
                 if mean_distance(sq, size, count) > cutoff {
                     continue;
                 }
@@ -733,6 +754,7 @@ fn pruned_search<F: Bm3dFloat, const SIZE: usize>(
                 .min(volume.shape()[axis] - size)
     });
     let [rz, ry, rx] = reference;
+    let ref_sigma = ctx.sigma_at(reference, size);
     let mean_sum = sums.map_or(0.0, |s| s.row(rz, ry, rx..=rx)[0]);
     let rounding = 4.0 * (count as f64 + 4.0) * F::epsilon().to_f64().unwrap();
     let underflow = 4.0 * F::min_positive_value().to_f64().unwrap();
@@ -743,7 +765,7 @@ fn pruned_search<F: Bm3dFloat, const SIZE: usize>(
         let distance = limit.to_f64().unwrap() + underflow;
         count as f64 * (distance / (1.0 - rounding)).sqrt() + sums.map_or(0.0, |s| s.error)
     };
-    let mut cutoff = ctx.threshold_at(params, mode, rz);
+    let mut cutoff = ctx.threshold_at(params, mode, reference);
     let mut sum_threshold = sum_limit(cutoff);
     let [_, rows, cols] = [0, 1, 2].map(|axis| volume.shape()[axis]);
     let voxels = volume.as_slice().expect("contiguous slab");
@@ -765,11 +787,13 @@ fn pruned_search<F: Bm3dFloat, const SIZE: usize>(
                     x += 1;
                     continue;
                 }
-                let four = SIZE == 4 && *xs.end() - x >= 3 && (x + 1..x + 4).all(possible);
+                let four =
+                    (SIZE == 4 || SIZE == 5) && *xs.end() - x >= 3 && (x + 1..x + 4).all(possible);
                 let mut distances = [F::infinity(); 4];
                 if four {
-                    let biases = [0, 1, 2, 3]
-                        .map(|lane| ctx.bias_sum(mode, rz, count, [dz, dy, rx.abs_diff(x + lane)]));
+                    let biases = [0, 1, 2, 3].map(|lane| {
+                        ctx.bias_sum(mode, ref_sigma, count, [dz, dy, rx.abs_diff(x + lane)])
+                    });
                     distances = cube_distances::<F, SIZE, 4>(
                         voxels,
                         rows,
@@ -782,7 +806,7 @@ fn pruned_search<F: Bm3dFloat, const SIZE: usize>(
                         distance_from_sum,
                     );
                 } else {
-                    let bias = ctx.bias_sum(mode, rz, count, [dz, dy, rx.abs_diff(x)]);
+                    let bias = ctx.bias_sum(mode, ref_sigma, count, [dz, dy, rx.abs_diff(x)]);
                     [distances[0]] = cube_distances::<F, SIZE, 1>(
                         voxels,
                         rows,
@@ -864,12 +888,14 @@ mod tests {
     fn test_ctx<'a, F: Bm3dFloat>(
         spatial: &'a Array2<F>,
         sigmas: &'a [F],
+        spatial_noise: &'a SpatialNoiseField<F>,
         psd: &'a [F],
         autocorr: &'a [[[F; 5]; 5]; 5],
     ) -> MatchContext<'a, F> {
         MatchContext {
             spatial,
             cube_sigmas: sigmas,
+            spatial_noise,
             psd,
             autocorr,
             colored: false,
@@ -885,11 +911,12 @@ mod tests {
             });
             let mut autocorr = [[[F::zero(); 5]; 5]; 5];
             autocorr[0][0][0] = F::one();
+            let unit_field = SpatialNoiseField::unit();
             for size in [1, 2, 4] {
                 let spatial = dct::<F>(size);
                 let sigmas = vec![F::from_f64_c(0.05); volume.dim().0];
                 let psd = vec![F::one(); size.pow(3)];
-                let ctx = test_ctx(&spatial, &sigmas, &psd, &autocorr);
+                let ctx = test_ctx(&spatial, &sigmas, &unit_field, &psd, &autocorr);
                 let references = [&[0, 3][..]; 3];
                 let sums = CubeSums::new(volume.view(), references, 2, size).unwrap();
                 let mut matches = Vec::new();
@@ -958,7 +985,8 @@ mod tests {
         let psd = vec![1.0; 64];
         let mut autocorr = [[[0.0; 5]; 5]; 5];
         autocorr[0][0][0] = 1.0;
-        let ctx = test_ctx(&spatial, &sigmas, &psd, &autocorr);
+        let unit_field = SpatialNoiseField::unit();
+        let ctx = test_ctx(&spatial, &sigmas, &unit_field, &psd, &autocorr);
         let references = [&[0, 1][..], &[0, 1][..], &[0, 2][..]];
         let params = Bm4dStageParams {
             cube_size: size,
@@ -1016,7 +1044,8 @@ mod tests {
         let psd = vec![1.0; 125];
         let mut autocorr = [[[0.0; 5]; 5]; 5];
         autocorr[0][0][0] = 1.0;
-        let ctx = test_ctx(&spatial, &sigmas, &psd, &autocorr);
+        let unit_field = SpatialNoiseField::unit();
+        let ctx = test_ctx(&spatial, &sigmas, &unit_field, &psd, &autocorr);
         let references = [&[0][..]; 3];
         let sums = CubeSums::new(volume.view(), references, 1, 5).unwrap();
 
@@ -1065,7 +1094,8 @@ mod tests {
         let psd = [1.0];
         let mut autocorr = [[[0.0; 5]; 5]; 5];
         autocorr[0][0][0] = 1.0;
-        let ctx = test_ctx(&spatial, &sigmas, &psd, &autocorr);
+        let unit_field = SpatialNoiseField::unit();
+        let ctx = test_ctx(&spatial, &sigmas, &unit_field, &psd, &autocorr);
         let reference = [0, 0, 0];
         assert_eq!(
             group_origins(
@@ -1097,7 +1127,8 @@ mod tests {
         let psd = vec![1.0; 64];
         let mut autocorr = [[[0.0; 5]; 5]; 5];
         autocorr[0][0][0] = 1.0;
-        let ctx = test_ctx(&spatial, &sigmas, &psd, &autocorr);
+        let unit_field = SpatialNoiseField::unit();
+        let ctx = test_ctx(&spatial, &sigmas, &unit_field, &psd, &autocorr);
         let reference = [6, 6, 6];
         let group = group_origins(
             volume.view(),

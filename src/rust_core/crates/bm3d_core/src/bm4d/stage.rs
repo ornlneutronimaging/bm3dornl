@@ -9,7 +9,7 @@ use super::{
     Bm4dStageParams, ProgressCallback,
     cache::CubeCache,
     matching::{CubeSums, MatchContext, TilePrethreshold, group_origins, group_origins_pruned},
-    noise::compute_cube_sigmas,
+    noise::{SpatialNoiseField, compute_cube_sigmas},
     reference::{
         extract_group, finite_estimate, group_correlation_scales, group_sigma,
         hard_threshold_colored, kaiser_beta, report_progress, wiener_filter_colored,
@@ -22,8 +22,10 @@ pub(super) struct Stage<'a, F: Bm3dFloat> {
     pub noisy: ArrayView3<'a, F>,
     pub pilot: ArrayView3<'a, F>,
     pub mode: Bm3dMode,
+    pub background: Option<F>,
     pub sigma_global: F,
     pub sigma_z: &'a [F],
+    pub spatial_noise: SpatialNoiseField<F>,
     pub psd: &'a [F],
     pub autocorr: &'a [[[F; 5]; 5]; 5],
     pub colored: bool,
@@ -39,8 +41,10 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         noisy: ArrayView3<'a, F>,
         pilot: ArrayView3<'a, F>,
         mode: Bm3dMode,
+        background: Option<F>,
         sigma_global: F,
         sigma_z: &'a [F],
+        spatial_noise: SpatialNoiseField<F>,
         psd: &'a [F],
         autocorr: &'a [[[F; 5]; 5]; 5],
         colored: bool,
@@ -52,8 +56,10 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
             noisy,
             pilot,
             mode,
+            background,
             sigma_global,
             sigma_z,
+            spatial_noise,
             psd,
             autocorr,
             colored,
@@ -148,6 +154,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         let ctx = MatchContext {
             spatial,
             cube_sigmas,
+            spatial_noise: &self.spatial_noise,
             psd: self.psd,
             autocorr: self.autocorr,
             colored: self.colored,
@@ -192,8 +199,13 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                     }
                     let group_basis = &bases[power];
                     group_correlation_scales(&origins, self.autocorr, self.colored, &mut gamma);
-                    let (sigma_g, rel_sigma) =
-                        group_sigma(&origins, cube_sigmas, self.sigma_global);
+                    let (sigma_g, rel_sigma) = group_sigma(
+                        &origins,
+                        cube_sigmas,
+                        &self.spatial_noise,
+                        size,
+                        self.sigma_global,
+                    );
                     let mut forward = |volume, cache: &mut Option<CubeCache<F>>| {
                         if let Some(cache) = cache {
                             cache.group(volume, &origins, spatial, group_basis)
@@ -226,6 +238,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                                 &pilot_group,
                                 sigma_g,
                                 rel_sigma,
+                                self.background,
                                 &gamma,
                                 self.psd,
                             )
@@ -289,8 +302,10 @@ fn bm4d_denoise_phase2<F: Bm3dFloat>(
                 noisy,
                 pilot,
                 mode,
+                noise.background,
                 noise.sigma_global,
                 &noise.sigma_z,
+                noise.spatial.clone(),
                 psd,
                 &noise.autocorr,
                 noise.colored,
@@ -493,8 +508,10 @@ mod tests {
             noisy: noisy.view(),
             pilot: pilot.view(),
             mode: Bm3dMode::Wiener,
+            background: None,
             sigma_global: 1.0,
             sigma_z: &sigma_z,
+            spatial_noise: SpatialNoiseField::unit(),
             psd: &psd,
             autocorr: &autocorr,
             colored: false,

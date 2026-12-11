@@ -21,7 +21,7 @@ pub(super) struct CubeCache<F> {
 
 impl<F: Bm3dFloat> CubeCache<F> {
     pub fn new(size: usize) -> Self {
-        let slots = ((1_usize << 18) / size.pow(3)).clamp(1, 4096);
+        let slots = ((1_usize << 19) / size.pow(3)).clamp(1, 4096);
         let slots = 1 << slots.ilog2();
         Self {
             keys: std::iter::repeat_with(Key::default).take(slots).collect(),

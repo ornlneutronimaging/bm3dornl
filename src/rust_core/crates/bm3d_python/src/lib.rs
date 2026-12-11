@@ -1195,6 +1195,7 @@ macro_rules! bm4d_bindings {
             let is_normal = profile == "normal";
             let adaptation = Bm4dAdaptation {
                 escalate_max_matches: is_normal && max_matches.is_none(),
+                escalate_wiener_cube_size: is_normal && cube_size.is_none(),
                 escalate_threshold: is_normal && threshold.is_none(),
                 adapt_hard_match_threshold: is_normal,
                 adapt_wiener_match_threshold: is_normal,

@@ -30,6 +30,8 @@ pub use streaming::{
 pub struct Bm4dAdaptation {
     /// Escalate Stage 1 group cap from 16 to 32 in the high-noise regime.
     pub escalate_max_matches: bool,
+    /// Escalate Stage 2 cube size to 5 for correlated noise with normalized sigma of at least 0.14.
+    pub escalate_wiener_cube_size: bool,
     /// Escalate hard-threshold multiplier from 2.7 to 2.8 in the high-noise regime.
     pub escalate_threshold: bool,
     /// Scale Stage 1 match threshold with local noise variance.
@@ -43,6 +45,7 @@ impl Bm4dAdaptation {
     pub const fn normal_defaults() -> Self {
         Self {
             escalate_max_matches: true,
+            escalate_wiener_cube_size: true,
             escalate_threshold: true,
             adapt_hard_match_threshold: true,
             adapt_wiener_match_threshold: true,
@@ -136,7 +139,13 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
     }
 
     /// Escalate omitted Normal parameters in the medium/high-noise regime (Table I).
-    pub(super) fn adapted_for_noise(&self, sigma_global: F, policy: Bm4dAdaptation) -> Self {
+    pub(super) fn adapted_for_noise(
+        &self,
+        sigma_global: F,
+        (depth, rows, cols): (usize, usize, usize),
+        colored: bool,
+        policy: Bm4dAdaptation,
+    ) -> Self {
         let mut adapted = *self;
         if sigma_global >= F::from_f64_c(0.08) {
             if policy.escalate_max_matches {
@@ -145,6 +154,14 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
             if policy.escalate_threshold {
                 adapted.threshold = F::from_f64_c(2.8);
             }
+        }
+        if policy.escalate_wiener_cube_size
+            && colored
+            && sigma_global >= F::from_f64_c(0.14)
+            && adapted.wiener.cube_size < 5
+            && depth.min(rows).min(cols) >= 5
+        {
+            adapted.wiener.cube_size = 5;
         }
         adapted
     }

@@ -8,7 +8,7 @@ use crate::{
 use super::{
     Bm4dAdaptation, Bm4dConfig, Bm4dStageParams, check_haar_cube, check_nonnegative,
     matching::{MatchContext, Origin, group_origins},
-    noise::NoiseProfile,
+    noise::{NoiseProfile, SpatialNoiseField},
     transforms::{dct, haar, kaiser_window_3d, transform},
 };
 
@@ -90,13 +90,13 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         return Err("normalized volume intensities must be finite".into());
     }
     let depth = noisy.dim().0;
-    let noise = if config.sigma == F::zero() {
-        let mut read_slice = |planes: std::ops::Range<usize>| {
-            Ok(noisy
-                .slice(s![planes, .., ..])
-                .as_standard_layout()
-                .into_owned())
-        };
+    let mut read_slice = |planes: std::ops::Range<usize>| {
+        Ok(noisy
+            .slice(s![planes, .., ..])
+            .as_standard_layout()
+            .into_owned())
+    };
+    let mut noise = if config.sigma == F::zero() {
         NoiseProfile::estimate_streaming(
             noisy.dim(),
             config.slab_depth.min(depth),
@@ -117,7 +117,11 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         return identity(volume, total, progress);
     }
 
-    let adapted = config.adapted_for_noise(noise.sigma_global, adaptation);
+    let adapted =
+        config.adapted_for_noise(noise.sigma_global, noisy.dim(), noise.colored, adaptation);
+    noise.set_wiener_size(noisy.dim(), adapted.wiener.cube_size, &mut read_slice)?;
+    let wiener_grid = reference_grid(volume, &adapted.wiener)?;
+    let total = hard_count + reference_count(&wiener_grid);
     let adapt_hard = adaptation.adapt_hard_match_threshold;
     let adapt_wiener = adaptation.adapt_wiener_match_threshold;
 
@@ -283,6 +287,7 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
     let ctx = MatchContext {
         spatial: &spatial,
         cube_sigmas: &cube_sigmas,
+        spatial_noise: &noise.spatial,
         psd,
         autocorr: &noise.autocorr,
         colored: noise.colored,
@@ -300,7 +305,13 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
                 let origins = group_origins(matching_volume, [z, y, x], params, mode, &ctx);
                 let group_basis = haar(origins.len());
                 group_correlation_scales(&origins, &noise.autocorr, noise.colored, &mut gamma);
-                let (sigma_g, rel_sigma) = group_sigma(&origins, &cube_sigmas, noise.sigma_global);
+                let (sigma_g, rel_sigma) = group_sigma(
+                    &origins,
+                    &cube_sigmas,
+                    &noise.spatial,
+                    size,
+                    noise.sigma_global,
+                );
                 let mut group = extract_group(noisy, &origins, size);
                 transform(&mut group, &spatial, &group_basis, false);
                 let weight = match mode {
@@ -315,6 +326,7 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
                             &pilot_group,
                             sigma_g,
                             rel_sigma,
+                            noise.background,
                             &gamma,
                             psd,
                         )
@@ -417,10 +429,13 @@ pub(super) fn extract_group<F: Bm3dFloat>(
 pub(super) fn group_sigma<F: Bm3dFloat>(
     origins: &[Origin],
     cube_sigmas: &[F],
+    spatial: &SpatialNoiseField<F>,
+    size: usize,
     sigma_global: F,
 ) -> (F, F) {
+    let at = |o: Origin| cube_sigmas[o[0]] * spatial.at_cube(o, size);
     if origins.len() <= 1 {
-        let s = cube_sigmas[origins[0][0]];
+        let s = at(origins[0]);
         let rel = if sigma_global > F::zero() {
             s / sigma_global
         } else {
@@ -428,8 +443,8 @@ pub(super) fn group_sigma<F: Bm3dFloat>(
         };
         return (s, rel);
     }
-    let first = cube_sigmas[origins[0][0]];
-    if origins.iter().all(|o| cube_sigmas[o[0]] == first) {
+    let first = at(origins[0]);
+    if !spatial.is_enabled() && origins.iter().all(|o| cube_sigmas[o[0]] == first) {
         let rel = if sigma_global > F::zero() {
             first / sigma_global
         } else {
@@ -437,8 +452,8 @@ pub(super) fn group_sigma<F: Bm3dFloat>(
         };
         return (first, rel);
     }
-    let max_abs = origins.iter().fold(0.0_f64, |acc, o| {
-        acc.max(cube_sigmas[o[0]].to_f64().unwrap_or(0.0).abs())
+    let max_abs = origins.iter().fold(0.0_f64, |acc, &o| {
+        acc.max(at(o).to_f64().unwrap_or(0.0).abs())
     });
     let sigma_g = if max_abs == 0.0 {
         F::zero()
@@ -447,7 +462,7 @@ pub(super) fn group_sigma<F: Bm3dFloat>(
     } else {
         let mean_scaled_sq = origins
             .iter()
-            .map(|o| (cube_sigmas[o[0]].to_f64().unwrap_or(0.0) / max_abs).powi(2))
+            .map(|&o| (at(o).to_f64().unwrap_or(0.0) / max_abs).powi(2))
             .sum::<f64>()
             / origins.len() as f64;
         F::from_f64_c(max_abs * mean_scaled_sq.sqrt())
@@ -557,7 +572,7 @@ pub(super) fn wiener_filter<F: Bm3dFloat>(group: &mut Array4<F>, pilot: &Array4<
     let cube_len = group.len() / k.max(1);
     let gamma = vec![F::one(); k];
     let psd = vec![F::one(); cube_len];
-    wiener_filter_colored(group, pilot, sigma, F::one(), &gamma, &psd)
+    wiener_filter_colored(group, pilot, sigma, F::one(), None, &gamma, &psd)
 }
 
 // Eq. 10–12 and 15–16 (Maggioni et al. 2013).
@@ -566,10 +581,15 @@ pub(super) fn wiener_filter_colored<F: Bm3dFloat>(
     pilot: &Array4<F>,
     sigma_group: F,
     rel_sigma: F,
+    background: Option<F>,
     gamma: &[F],
     psd: &[F],
 ) -> F {
+    let k = group.dim().0;
     let cube_len = psd.len();
+    // Group-mean coefficient at the background level: the prior mean of the
+    // linear MMSE estimate (Lee 1980, IEEE PAMI 2(2)).
+    let mean_target = background.map(|level| level * F::from_f64_c(((k * cube_len) as f64).sqrt()));
     let obs_slice = group.as_slice_mut().expect("contiguous noisy group");
     let pil_slice = pilot.as_slice().expect("contiguous pilot group");
     let unit_rel = rel_sigma == F::one();
@@ -582,18 +602,33 @@ pub(super) fn wiener_filter_colored<F: Bm3dFloat>(
         let gg = gamma[g];
         let row_sigma = sigma_group * gg;
         let row_rel = rel_sigma * gg;
-        for ((observed, &estimate), &p) in obs_cube.iter_mut().zip(pil_cube).zip(psd) {
+        for (k_idx, ((observed, &estimate), &p)) in
+            obs_cube.iter_mut().zip(pil_cube).zip(psd).enumerate()
+        {
+            let target = if g == 0 && k_idx == 0 {
+                mean_target
+            } else {
+                None
+            };
+            let shift = target.unwrap_or(F::zero());
             let sigma_gk = row_sigma * p;
-            let amplitude = estimate.abs();
+            let amplitude = (estimate - shift).abs();
             let scale = amplitude.max(sigma_gk);
             if scale == F::zero() {
-                *observed = F::zero();
+                *observed = shift;
                 continue;
             }
-            let signal = (amplitude / scale).powi(2);
             let noise = (sigma_gk / scale).powi(2);
+            let power = (amplitude / scale).powi(2);
+            // Stage one keeps the noisy group mean, so its power is debiased as in the
+            // positive-part James-Stein rule (Efron and Morris 1973, JASA 68).
+            let signal = if target.is_some() {
+                (power - noise).max(F::zero())
+            } else {
+                power
+            };
             let gain = signal / (signal + noise);
-            *observed *= gain;
+            *observed = shift + gain * (*observed - shift);
             if unit_rel && gg == F::one() && p == F::one() {
                 weighted_gain_sq += gain * gain;
             } else {
@@ -605,6 +640,9 @@ pub(super) fn wiener_filter_colored<F: Bm3dFloat>(
     let negligible_weight = F::from_f64_c(1e-20);
     if weighted_gain_sq <= negligible_weight {
         group.fill(F::zero());
+        if let Some(target) = mean_target {
+            group[[0, 0, 0, 0]] = target;
+        }
         return negligible_weight;
     }
     F::one() / weighted_gain_sq
@@ -990,6 +1028,118 @@ mod tests {
             denoised.slice(ndarray::s![.., 0..12, 0..12]),
             volume.slice(ndarray::s![.., 0..12, 0..12])
         );
+    }
+
+    // Unit-step signal and 1.55x noise SD inside the central square of each plane.
+    fn center_amplified(depth: usize, side: usize, sigma: f64, correlated: bool) -> Array3<f64> {
+        let raw = white_noise(side.max(depth) + 2, sigma);
+        let inner = side * 3 / 10..side * 7 / 10;
+        Array3::from_shape_fn((depth, side, side), |(z, y, x)| {
+            let noise = if correlated {
+                0.6 * raw[[z, y, x + 1]] + 0.25 * (raw[[z, y, x]] + raw[[z, y, x + 2]])
+            } else {
+                raw[[z, y, x]]
+            };
+            if inner.contains(&y) && inner.contains(&x) {
+                1.0 + 1.55 * noise
+            } else {
+                noise
+            }
+        })
+    }
+
+    fn estimate_profile(volume: &Array3<f64>) -> NoiseProfile<f64> {
+        let mut read =
+            |r: std::ops::Range<usize>| Ok(volume.slice(ndarray::s![r, .., ..]).to_owned());
+        NoiseProfile::estimate_streaming(volume.dim(), 16, 4, 4, &mut read).unwrap()
+    }
+
+    #[test]
+    fn noise_field_recovers_a_local_noise_amplification() {
+        let profile = estimate_profile(&center_amplified(32, 120, 0.20, false));
+        assert!(profile.spatial.is_enabled());
+        let inside = profile.spatial.at_cube([12, 56, 56], 4);
+        let outside = profile.spatial.at_cube([12, 8, 8], 4);
+        let ratio = inside / outside;
+        assert!(
+            (ratio - 1.55).abs() < 0.155,
+            "{inside} / {outside} = {ratio}"
+        );
+    }
+
+    #[test]
+    fn noise_field_stays_uniform_for_stationary_noise_over_a_step() {
+        let mut volume = white_noise(120, 0.20)
+            .slice(ndarray::s![0..32, .., ..])
+            .to_owned();
+        volume
+            .slice_mut(ndarray::s![.., 36..84, 36..84])
+            .mapv_inplace(|v| v + 1.0);
+        let profile = estimate_profile(&volume);
+        assert!(!profile.spatial.is_enabled());
+        assert_eq!(profile.spatial.at_cube([12, 56, 56], 4), 1.0);
+    }
+
+    #[test]
+    fn fast_path_matches_the_oracle_with_a_noise_field_and_adapted_cube() {
+        let volume = center_amplified(16, 64, 0.60, true);
+        let profile = estimate_profile(&volume);
+        assert!(profile.spatial.is_enabled());
+        let mut config = lean_config();
+        config.hard.search_window = 3;
+        config.wiener.search_window = 3;
+        let auto = Bm4dAdaptation::normal_defaults();
+        assert!(profile.colored);
+        let adapted = config.adapted_for_noise(profile.sigma_global, volume.dim(), true, auto);
+        assert_eq!(adapted.wiener.cube_size, 5);
+        let fast =
+            crate::bm4d::bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
+        let oracle = bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
+        assert!(fast.iter().zip(&oracle).all(|(a, b)| (a - b).abs() < 1e-10));
+    }
+
+    #[test]
+    fn wiener_shrinks_the_group_mean_toward_the_background_level() {
+        // Two cubes of two voxels: a group at level 0.5 has mean coefficient 0.5 * sqrt(4) = 1.
+        let filter = |mean: f64, background: Option<f64>| {
+            let mut group =
+                Array4::from_shape_vec((2, 1, 1, 2), vec![mean, 0.0, 0.0, 0.0]).unwrap();
+            let pilot = group.clone();
+            wiener_filter_colored(
+                &mut group, &pilot, 0.5, 1.0, background, &[1.0; 2], &[1.0; 2],
+            );
+            group[[0, 0, 0, 0]]
+        };
+        // Within one sigma of the background the debiased signal power is zero.
+        assert_eq!(filter(1.4, Some(0.5)), 1.0);
+        // Far from it the gain is (d^2 - sigma^2) / d^2 with d = 3.
+        assert!((filter(4.0, Some(0.5)) - (1.0 + 3.0 * 8.75 / 9.0)).abs() < 1e-12);
+        assert!((filter(4.0, None) - 4.0 * 16.0 / 16.25).abs() < 1e-12);
+    }
+
+    #[test]
+    fn high_noise_raises_only_an_omitted_stage_two_cube_size() {
+        let config = Bm4dConfig::<f64>::default();
+        let auto = Bm4dAdaptation::normal_defaults();
+        let cube = |sigma, shape, colored, policy| {
+            config
+                .adapted_for_noise(sigma, shape, colored, policy)
+                .wiener
+                .cube_size
+        };
+        assert_eq!(cube(0.14, (8, 8, 8), true, auto), 5);
+        assert_eq!(cube(0.13, (8, 8, 8), true, auto), 4);
+        assert_eq!(cube(0.5, (8, 8, 8), false, auto), 4);
+        assert_eq!(cube(0.5, (4, 8, 8), true, auto), 4);
+        assert_eq!(cube(0.5, (8, 8, 8), true, Bm4dAdaptation::default()), 4);
+        let adapted = config.adapted_for_noise(0.5, (8, 8, 8), true, auto);
+        assert_eq!(adapted.wiener.max_matches, 32);
+        assert_eq!(adapted.threshold, 2.8);
+
+        let mut noise = NoiseProfile::<f64>::white(8, 0.5, 4, 4);
+        let mut unread = |_: std::ops::Range<usize>| Err("a white profile reads nothing".into());
+        noise.set_wiener_size((8, 8, 8), 5, &mut unread).unwrap();
+        assert_eq!(noise.psd(true), vec![1.0; 125]);
     }
 
     #[test]

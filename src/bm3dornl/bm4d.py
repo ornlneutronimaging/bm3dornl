@@ -56,14 +56,16 @@ def bm4d_denoise(
         the backing store of any input buffer must be identifiable.
     sigma : float or None
         Noise standard deviation in data units. None or zero estimates the
-        noise level and 3D spectrum, falling back to a scalar Haar
-        white-noise estimate on short volumes. If the estimated noise level is
-        zero, the volume is returned unchanged.
+        noise level, its variation across the volume and its 3D spectrum,
+        falling back to a scalar Haar white-noise estimate on short volumes.
+        If the estimated noise level is zero, the volume is returned unchanged.
     profile : {"normal", "modified"}
         Selects the stage defaults from Table I of Maggioni et al. (2013).
     cube_size : int or None
         Cube edge length for both stages, a power of two. None uses 4 for
-        both normal stages and 4 and 5 for the modified stages.
+        both normal stages, raising stage two to 5 for correlated noise when
+        sigma over the working intensity span reaches 0.14, and 4 and 5 for
+        the modified stages.
     step_size : int
         Reference cube spacing, from 1 through the smallest stage cube size.
     search_window : int

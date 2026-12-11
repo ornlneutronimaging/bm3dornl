@@ -116,6 +116,13 @@ pub(super) fn spatial_cube<F: Bm3dFloat>(cube: &mut [F], basis: ArrayView2<F>, s
         spatial_axis_4::<_, 1>(cube, &matrix);
         return;
     }
+    if size == 5 {
+        let matrix = [0, 1, 2, 3, 4].map(|row| [0, 1, 2, 3, 4].map(|col| basis[[row, col]]));
+        spatial_axis_5::<_, 25>(cube, &matrix);
+        spatial_axis_5::<_, 5>(cube, &matrix);
+        spatial_axis_5::<_, 1>(cube, &matrix);
+        return;
+    }
     for stride in [size * size, size, 1] {
         for start in (0..cube.len()).step_by(stride * size) {
             for offset in 0..stride {
@@ -151,6 +158,29 @@ fn spatial_axis_4<F: Bm3dFloat, const STRIDE: usize>(cube: &mut [F], basis: &[[F
                     + row[1] * input[1]
                     + row[2] * input[2]
                     + row[3] * input[3];
+            }
+        }
+    }
+}
+
+#[inline]
+fn spatial_axis_5<F: Bm3dFloat, const STRIDE: usize>(cube: &mut [F], basis: &[[F; 5]; 5]) {
+    for block in cube.chunks_exact_mut(STRIDE * 5) {
+        for i in 0..STRIDE {
+            let input = [
+                block[i],
+                block[i + STRIDE],
+                block[i + 2 * STRIDE],
+                block[i + 3 * STRIDE],
+                block[i + 4 * STRIDE],
+            ];
+            for (j, row) in basis.iter().enumerate() {
+                block[i + j * STRIDE] = F::zero()
+                    + row[0] * input[0]
+                    + row[1] * input[1]
+                    + row[2] * input[2]
+                    + row[3] * input[3]
+                    + row[4] * input[4];
             }
         }
     }
