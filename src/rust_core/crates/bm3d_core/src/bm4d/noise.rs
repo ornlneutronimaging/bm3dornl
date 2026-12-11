@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use ndarray::{Array2, Array3, ArrayView2, ArrayView3, s};
 use rayon::prelude::*;
@@ -50,7 +50,7 @@ type SpatialGrid = ([usize; 3], Vec<f64>);
 #[derive(Clone)]
 pub(super) struct SpatialNoiseField<F: Bm3dFloat> {
     dims: [usize; 3],
-    values: Vec<F>,
+    values: Arc<[F]>,
     z_offset: usize,
 }
 
@@ -59,7 +59,7 @@ impl<F: Bm3dFloat> SpatialNoiseField<F> {
     pub fn unit() -> Self {
         Self {
             dims: [1, 1, 1],
-            values: Vec::new(),
+            values: Arc::from([]),
             z_offset: 0,
         }
     }
@@ -310,7 +310,9 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
                 } if alpha8 > 0.0 => {
                     autocorr = autocorr_from_dct8(&var8);
                 }
-                _ => {
+                // Too few 8-voxel cubes: the lag table stays the identity.
+                DctSpectrum::TooFewCubes => {}
+                DctSpectrum::Estimated { .. } => {
                     colored = false;
                 }
             }
@@ -879,23 +881,34 @@ fn smooth_valid_cells(values: &mut [f64], valid: &mut [bool], cy: usize, cx: usi
         }
     }
     // Grow the valid region one ring at a time so padding cells copy the nearest estimate.
-    for _ in 0..cy.max(cx) {
-        let (source, known) = (values.to_vec(), valid.to_vec());
-        let mut grown = false;
-        for y in 0..cy {
-            for x in 0..cx {
-                if !known[y * cx + x]
-                    && let Some(v) = weighted_mean(&source, &known, y, x)
-                {
-                    values[y * cx + x] = v;
-                    valid[y * cx + x] = true;
-                    grown = true;
+    let neighbors = |cell: usize| {
+        let (y, x) = (cell / cx, cell % cx);
+        (y.saturating_sub(1)..(y + 2).min(cy))
+            .flat_map(move |ny| (x.saturating_sub(1)..(x + 2).min(cx)).map(move |nx| ny * cx + nx))
+    };
+    let mut queued = vec![false; cy * cx];
+    let mut ring: Vec<usize> = (0..cy * cx)
+        .filter(|&cell| !valid[cell] && neighbors(cell).any(|n| valid[n]))
+        .collect();
+    while !ring.is_empty() {
+        let filled: Vec<f64> = ring
+            .iter()
+            .map(|&cell| weighted_mean(values, valid, cell / cx, cell % cx).unwrap_or(1.0))
+            .collect();
+        for (&cell, &value) in ring.iter().zip(&filled) {
+            values[cell] = value;
+            valid[cell] = true;
+        }
+        let mut next = Vec::new();
+        for &cell in &ring {
+            for n in neighbors(cell) {
+                if !valid[n] && !queued[n] {
+                    queued[n] = true;
+                    next.push(n);
                 }
             }
         }
-        if !grown {
-            break;
-        }
+        ring = next;
     }
 }
 

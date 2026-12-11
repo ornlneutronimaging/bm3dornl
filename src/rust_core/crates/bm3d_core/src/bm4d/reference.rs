@@ -566,6 +566,18 @@ pub(super) fn hard_threshold_colored<F: Bm3dFloat>(
     }
 }
 
+/// Whether any coefficient besides the group mean exceeds rounding error and 0.001 sigma.
+///
+/// A group without fluctuation is constant padding, which the noise model does not describe.
+fn has_fluctuation<F: Bm3dFloat>(coefficients: &[F], sigma: F) -> bool {
+    let Some((mean, rest)) = coefficients.split_first() else {
+        return false;
+    };
+    let rounding = F::from_f64_c(64.0) * F::epsilon() * mean.abs();
+    let floor = (F::from_f64_c(1e-3) * sigma).max(rounding);
+    rest.iter().any(|value| value.abs() > floor)
+}
+
 #[cfg(test)]
 pub(super) fn wiener_filter<F: Bm3dFloat>(group: &mut Array4<F>, pilot: &Array4<F>, sigma: F) -> F {
     let k = group.dim().0;
@@ -589,9 +601,11 @@ pub(super) fn wiener_filter_colored<F: Bm3dFloat>(
     let cube_len = psd.len();
     // Group-mean coefficient at the background level: the prior mean of the
     // linear MMSE estimate (Lee 1980, IEEE PAMI 2(2)).
-    let mean_target = background.map(|level| level * F::from_f64_c(((k * cube_len) as f64).sqrt()));
     let obs_slice = group.as_slice_mut().expect("contiguous noisy group");
     let pil_slice = pilot.as_slice().expect("contiguous pilot group");
+    let mean_target = background
+        .filter(|_| has_fluctuation(obs_slice, sigma_group))
+        .map(|level| level * F::from_f64_c(((k * cube_len) as f64).sqrt()));
     let unit_rel = rel_sigma == F::one();
     let mut weighted_gain_sq = F::zero();
     for ((g, obs_cube), pil_cube) in obs_slice
@@ -1099,11 +1113,38 @@ mod tests {
     }
 
     #[test]
+    fn color_decision_does_not_depend_on_lag_table_samples() {
+        // 8 planes give four 8-voxel cubes, too few for the lag table; 7 planes skip it.
+        let volume = center_amplified(8, 16, 0.6, true);
+        let shallow = volume.slice(ndarray::s![0..7, .., ..]).to_owned();
+        assert!(estimate_profile(&shallow).colored);
+        let profile = estimate_profile(&volume);
+        assert!(profile.colored);
+        assert_eq!(profile.autocorr[0][0][1], 0.0);
+    }
+
+    #[test]
+    fn padding_far_from_a_noisy_object_stays_zero() {
+        let mut volume = Array3::zeros((16, 64, 64));
+        let noise = white_noise(32, 0.25);
+        volume
+            .slice_mut(ndarray::s![.., 0..32, 0..32])
+            .assign(&noise.slice(ndarray::s![0..16, .., ..]).mapv(|v| 0.3 + v));
+        let mut config = lean_config();
+        config.signal_range = Some(1.0);
+        let fast = crate::bm4d::bm4d_denoise(volume.view(), &config, None).unwrap();
+        let oracle = bm4d_denoise(volume.view(), &config, None).unwrap();
+        assert_ne!(fast[[8, 8, 8]], volume[[8, 8, 8]]);
+        assert_eq!(fast[[8, 56, 56]], 0.0);
+        assert_eq!(oracle[[8, 56, 56]], 0.0);
+    }
+
+    #[test]
     fn wiener_shrinks_the_group_mean_toward_the_background_level() {
         // Two cubes of two voxels: a group at level 0.5 has mean coefficient 0.5 * sqrt(4) = 1.
-        let filter = |mean: f64, background: Option<f64>| {
+        let filter = |mean: f64, ripple: f64, background: Option<f64>| {
             let mut group =
-                Array4::from_shape_vec((2, 1, 1, 2), vec![mean, 0.0, 0.0, 0.0]).unwrap();
+                Array4::from_shape_vec((2, 1, 1, 2), vec![mean, ripple, 0.0, 0.0]).unwrap();
             let pilot = group.clone();
             wiener_filter_colored(
                 &mut group, &pilot, 0.5, 1.0, background, &[1.0; 2], &[1.0; 2],
@@ -1111,10 +1152,13 @@ mod tests {
             group[[0, 0, 0, 0]]
         };
         // Within one sigma of the background the debiased signal power is zero.
-        assert_eq!(filter(1.4, Some(0.5)), 1.0);
+        assert_eq!(filter(1.4, 0.1, Some(0.5)), 1.0);
         // Far from it the gain is (d^2 - sigma^2) / d^2 with d = 3.
-        assert!((filter(4.0, Some(0.5)) - (1.0 + 3.0 * 8.75 / 9.0)).abs() < 1e-12);
-        assert!((filter(4.0, None) - 4.0 * 16.0 / 16.25).abs() < 1e-12);
+        assert!((filter(4.0, 0.1, Some(0.5)) - (1.0 + 3.0 * 8.75 / 9.0)).abs() < 1e-12);
+        let plain = 4.0 * 16.0 / 16.25;
+        assert!((filter(4.0, 0.1, None) - plain).abs() < 1e-12);
+        // A constant group is padding and keeps the plain gain.
+        assert!((filter(4.0, 0.0, Some(0.5)) - plain).abs() < 1e-12);
     }
 
     #[test]
