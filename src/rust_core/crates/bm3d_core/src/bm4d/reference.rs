@@ -9,6 +9,7 @@ use super::{
     Bm4dAdaptation, Bm4dConfig, Bm4dStageParams, check_haar_cube, check_nonnegative,
     matching::{MatchContext, Origin, group_origins},
     noise::{NoiseProfile, SpatialNoiseField},
+    pyramid::{MIN_PYRAMID_EDGE, bin2, upsample2},
     transforms::{dct, haar, kaiser_window_3d, transform},
 };
 
@@ -40,16 +41,12 @@ pub fn bm4d_denoise_with_adaptation<F: Bm3dFloat>(
         config,
         adaptation,
         progress,
-        run_bm4d_stage_with_noise,
+        &run_bm4d_stage_with_noise,
     )
 }
 
-pub(super) fn denoise_with<F: Bm3dFloat>(
-    volume: ArrayView3<F>,
-    config: &Bm4dConfig<F>,
-    adaptation: Bm4dAdaptation,
-    progress: Option<&ProgressCallback<'_>>,
-    stage: impl Fn(
+/// Stage runner: noisy, pilot, mode, noise, adaptive matching, parameters, threshold, progress.
+pub(super) type StageFn<'a, F> = dyn Fn(
         ArrayView3<F>,
         ArrayView3<F>,
         Bm3dMode,
@@ -58,7 +55,15 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         &Bm4dStageParams<F>,
         F,
         Option<&ProgressCallback<'_>>,
-    ) -> Result<Array3<F>, String>,
+    ) -> Result<Array3<F>, String>
+    + 'a;
+
+pub(super) fn denoise_with<F: Bm3dFloat>(
+    volume: ArrayView3<F>,
+    config: &Bm4dConfig<F>,
+    adaptation: Bm4dAdaptation,
+    progress: Option<&ProgressCallback<'_>>,
+    stage: &StageFn<'_, F>,
 ) -> Result<Array3<F>, String> {
     config.validate()?;
     let hard_grid = reference_grid(volume, &config.hard)?;
@@ -147,6 +152,16 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         adapted.threshold,
         Some(&wiener_progress),
     )?;
+    let (depth, rows, cols) = noisy.dim();
+    let estimate = if multiscale_applies(config, adaptation, noisy.dim()) {
+        let coarse = bin2(noisy.view()).mapv_into(|value| value * range + origin);
+        let mut correction = denoise_with(coarse.view(), config, adaptation, None, stage)?
+            .mapv_into(|value| (value - origin) / range);
+        correction -= &bin2(estimate.view());
+        estimate + upsample2(correction.view(), 0..depth, rows, cols)
+    } else {
+        estimate
+    };
     finite_estimate(estimate.mapv(|value| value * range + origin))
 }
 
@@ -297,6 +312,7 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
     let mut numerator = Array3::<F>::zeros(noisy.dim());
     let mut denominator = Array3::<F>::zeros(noisy.dim());
     let mut gamma = Vec::new();
+    let mut local_psd = Vec::new();
     let mut completed = 0;
     let [zs, ys, xs] = &grid;
     for &z in zs {
@@ -314,6 +330,10 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
                 );
                 let mut group = extract_group(noisy, &origins, size);
                 transform(&mut group, &spatial, &group_basis, false);
+                noise
+                    .spatial
+                    .local_psd(psd, size, origins[0], &mut local_psd);
+                let psd = &local_psd[..];
                 let weight = match mode {
                     Bm3dMode::HardThreshold => hard_threshold_colored(
                         &mut group, sigma_g, rel_sigma, threshold, &gamma, psd,
@@ -363,6 +383,17 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
                 }
             }),
     )
+}
+
+/// Whether a 2x binned level is filtered first: estimated noise and at least 32 voxels per axis.
+pub(super) fn multiscale_applies<F: Bm3dFloat>(
+    config: &Bm4dConfig<F>,
+    adaptation: Bm4dAdaptation,
+    (depth, rows, cols): (usize, usize, usize),
+) -> bool {
+    adaptation.multiscale
+        && config.sigma == F::zero()
+        && depth.min(rows).min(cols) >= MIN_PYRAMID_EDGE
 }
 
 pub(super) fn kaiser_beta() -> f64 {
@@ -1121,6 +1152,63 @@ mod tests {
         let profile = estimate_profile(&volume);
         assert!(profile.colored);
         assert_eq!(profile.autocorr[0][0][1], 0.0);
+    }
+
+    #[test]
+    fn fast_path_matches_the_oracle_with_a_coarse_level() {
+        let volume = center_amplified(32, 32, 0.30, false);
+        let mut config = lean_config();
+        config.hard.search_window = 3;
+        config.wiener.search_window = 3;
+        config.slab_depth = 5;
+        let auto = Bm4dAdaptation::normal_defaults();
+        assert!(multiscale_applies(&config, auto, volume.dim()));
+        let fast =
+            crate::bm4d::bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
+        let oracle = bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
+        assert!(fast.iter().zip(&oracle).all(|(a, b)| (a - b).abs() < 1e-10));
+        let single = Bm4dAdaptation {
+            multiscale: false,
+            ..auto
+        };
+        let plain = crate::bm4d::bm4d_denoise_with_adaptation(volume.view(), &config, single, None)
+            .unwrap();
+        assert_ne!(fast, plain);
+    }
+
+    #[test]
+    fn local_spectrum_follows_a_change_of_noise_direction() {
+        // Noise averaged along x in the left half and along y in the right half.
+        let raw = white_noise(130, 0.2);
+        let volume = Array3::from_shape_fn((16, 128, 128), |(z, y, x)| {
+            if x < 64 {
+                0.5 * (raw[[z, y, x]] + raw[[z, y, x + 1]])
+            } else {
+                0.5 * (raw[[z, y, x]] + raw[[z, y + 1, x]])
+            }
+        });
+        let profile = estimate_profile(&volume);
+        assert!(profile.spatial.has_spectrum());
+        let base = vec![1.0; 64];
+        let mut psd = Vec::new();
+        let ratio = |psd: &[f64]| psd[3 * 4] / psd[3];
+        profile.spatial.local_psd(&base, 4, [0, 60, 30], &mut psd);
+        assert!(ratio(&psd) > 1.5, "{}", ratio(&psd));
+        profile.spatial.local_psd(&base, 4, [0, 60, 94], &mut psd);
+        assert!(ratio(&psd) < 1.0 / 1.5, "{}", ratio(&psd));
+        profile
+            .spatial
+            .local_psd(&vec![1.0; 125], 5, [0, 60, 30], &mut psd);
+        assert!(psd[4 * 5] / psd[4] > 1.5);
+
+        let flat = estimate_profile(
+            &white_noise(128, 0.2)
+                .slice(ndarray::s![0..16, .., ..])
+                .to_owned(),
+        );
+        assert!(!flat.spatial.has_spectrum());
+        flat.spatial.local_psd(&base, 4, [0, 60, 30], &mut psd);
+        assert_eq!(psd, base);
     }
 
     #[test]

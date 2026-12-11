@@ -10,7 +10,8 @@ use crate::{
 use super::{
     Bm4dAdaptation, Bm4dConfig, Bm4dStageParams, ProgressCallback, check_nonnegative,
     noise::NoiseProfile,
-    reference::{finite_estimate, report_progress},
+    pyramid::{Recomposer, bin2},
+    reference::{finite_estimate, multiscale_applies, report_progress},
     stage::Stage,
 };
 
@@ -167,6 +168,27 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
     let adapt_hard = adaptation.adapt_hard_match_threshold;
     let adapt_wiener = adaptation.adapt_wiener_match_threshold;
 
+    // The estimate of the 2x binned volume is held in memory: one eighth of the voxels.
+    let mut recomposer = if multiscale_applies(config, adaptation, shape) {
+        let even = depth / 2 * 2;
+        let chunk = (slab_depth / 2).max(1) * 2;
+        let mut binned = Array3::zeros((depth / 2, rows / 2, cols / 2));
+        for start in (0..even).step_by(chunk) {
+            let end = (start + chunk).min(even);
+            let slab = read_normalized(start..end)?;
+            binned
+                .slice_mut(s![start / 2..end / 2, .., ..])
+                .assign(&bin2(slab.view()));
+        }
+        binned.mapv_inplace(|value| value * span + origin);
+        let waiting = |_: usize, _: usize| report_progress(progress, 0, total);
+        let coarse =
+            bm4d_denoise_with_adaptation(binned.view(), config, adaptation, Some(&waiting))?;
+        Some(Recomposer::new(coarse.mapv_into(normalize), depth))
+    } else {
+        None
+    };
+
     let mut completed = 0;
     let mut pilot = RollingPilot::new(rows, cols, depth, slab_depth, wiener.halo);
     for output in slabs(depth, slab_depth) {
@@ -215,8 +237,14 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             total,
             progress,
         )?;
-        let slab = finite_estimate(slab.mapv_into(|value| value * span + origin))?;
-        write(output, slab)?;
+        let ready = match recomposer.as_mut() {
+            Some(recomposer) => recomposer.push(slab),
+            None => Some((output, slab)),
+        };
+        if let Some((planes, slab)) = ready {
+            let slab = finite_estimate(slab.mapv_into(|value| value * span + origin))?;
+            write(planes, slab)?;
+        }
     }
     report_progress(progress, total, total)
 }

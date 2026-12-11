@@ -1,0 +1,175 @@
+use std::ops::Range;
+
+use ndarray::{Array3, ArrayView3, Axis, concatenate, s};
+
+use crate::Bm3dFloat;
+
+/// Smallest axis length for which a coarser level is built.
+pub(super) const MIN_PYRAMID_EDGE: usize = 32;
+
+/// Mean of each 2x2x2 block; a trailing odd plane, row or column is dropped.
+pub(super) fn bin2<F: Bm3dFloat>(volume: ArrayView3<F>) -> Array3<F> {
+    let (depth, rows, cols) = volume.dim();
+    let eighth = F::from_f64_c(0.125);
+    Array3::from_shape_fn((depth / 2, rows / 2, cols / 2), |(z, y, x)| {
+        let mut sum = F::zero();
+        for dz in 0..2 {
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    sum += volume[[2 * z + dz, 2 * y + dy, 2 * x + dx]];
+                }
+            }
+        }
+        sum * eighth
+    })
+}
+
+// Nearest and second-nearest coarse cell of fine index `i`, clamped to `n` cells.
+fn taps(i: usize, n: usize) -> (usize, usize) {
+    let near = i / 2;
+    if near >= n {
+        return (n - 1, n - 1);
+    }
+    let far = if i.is_multiple_of(2) {
+        near.saturating_sub(1)
+    } else {
+        (near + 1).min(n - 1)
+    };
+    (near, far)
+}
+
+/// Trilinear upsampling by two of fine planes `planes` to `rows` by `cols`, edges replicated.
+pub(super) fn upsample2<F: Bm3dFloat>(
+    coarse: ArrayView3<F>,
+    planes: Range<usize>,
+    rows: usize,
+    cols: usize,
+) -> Array3<F> {
+    let (depth, coarse_rows, coarse_cols) = coarse.dim();
+    // Cell centers of the two grids are a quarter coarse cell apart.
+    let (near, far) = (F::from_f64_c(0.75), F::from_f64_c(0.25));
+    let ys: Vec<_> = (0..rows).map(|y| taps(y, coarse_rows)).collect();
+    let xs: Vec<_> = (0..cols).map(|x| taps(x, coarse_cols)).collect();
+    let start = planes.start;
+    Array3::from_shape_fn((planes.len(), rows, cols), |(z, y, x)| {
+        let (z0, z1) = taps(start + z, depth);
+        let (y0, y1) = ys[y];
+        let (x0, x1) = xs[x];
+        let line = |zi: usize, yi: usize| near * coarse[[zi, yi, x0]] + far * coarse[[zi, yi, x1]];
+        let plane = |zi: usize| near * line(zi, y0) + far * line(zi, y1);
+        near * plane(z0) + far * plane(z1)
+    })
+}
+
+/// Replaces scales of two voxels and above in fine planes with the coarse estimate.
+///
+/// Fine planes arrive in order; a plane is released once both coarse planes it interpolates
+/// between are known (Facciolo et al. 2017, SIAM J. Imaging Sci. 10(3), Eq. 3 with full band).
+pub(super) struct Recomposer<F> {
+    // Coarse estimate; planes below `done` hold the estimate minus the binned fine estimate.
+    correction: Array3<F>,
+    done: usize,
+    held: Option<Array3<F>>,
+    held_start: usize,
+    depth: usize,
+}
+
+impl<F: Bm3dFloat> Recomposer<F> {
+    pub fn new(coarse: Array3<F>, depth: usize) -> Self {
+        Self {
+            correction: coarse,
+            done: 0,
+            held: None,
+            held_start: 0,
+            depth,
+        }
+    }
+
+    /// Takes the next fine planes and returns the leading planes that can be completed.
+    pub fn push(&mut self, slab: Array3<F>) -> Option<(Range<usize>, Array3<F>)> {
+        let held = match self.held.take() {
+            Some(held) => concatenate(Axis(0), &[held.view(), slab.view()])
+                .expect("slabs share rows and columns"),
+            None => slab,
+        };
+        let (planes, rows, cols) = held.dim();
+        let end = self.held_start + planes;
+        let coarse_depth = self.correction.dim().0;
+        while self.done < coarse_depth && 2 * self.done + 1 < end {
+            let first = 2 * self.done - self.held_start;
+            let binned = bin2(held.slice(s![first..first + 2, .., ..]));
+            let mut plane = self.correction.index_axis_mut(Axis(0), self.done);
+            plane -= &binned.index_axis(Axis(0), 0);
+            self.done += 1;
+        }
+        let ready = (self.held_start..end)
+            .take_while(|&z| {
+                let (near, far) = taps(z, coarse_depth);
+                near.max(far) < self.done
+            })
+            .count();
+        debug_assert!(end < self.depth || ready == planes);
+        if ready == 0 {
+            self.held = Some(held);
+            return None;
+        }
+        let range = self.held_start..self.held_start + ready;
+        let mut out = held.slice(s![..ready, .., ..]).to_owned();
+        out += &upsample2(self.correction.view(), range.clone(), rows, cols);
+        self.held_start += ready;
+        self.held = (ready < planes).then(|| held.slice(s![ready.., .., ..]).to_owned());
+        Some((range, out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upsampling_reproduces_a_linear_ramp_and_binning_inverts_it() {
+        let fine = Array3::from_shape_fn((8, 6, 10), |(z, y, x)| {
+            1.0 + 0.5 * z as f64 - 0.25 * y as f64 + 2.0 * x as f64
+        });
+        let coarse = bin2(fine.view());
+        assert_eq!(coarse.dim(), (4, 3, 5));
+        let up = upsample2(coarse.view(), 2..6, 6, 10);
+        for ((z, y, x), &value) in up.indexed_iter() {
+            if (1..5).contains(&y) && (1..9).contains(&x) {
+                assert!((value - fine[[z + 2, y, x]]).abs() < 1e-12);
+            }
+        }
+        let again = bin2(upsample2(coarse.view(), 0..8, 6, 10).view());
+        assert!((again[[1, 1, 2]] - coarse[[1, 1, 2]]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn slab_recomposition_matches_the_whole_volume() {
+        let fine = Array3::from_shape_fn((11, 6, 8), |(z, y, x)| ((7 * z + 3 * y + x) % 5) as f64);
+        let coarse = Array3::from_shape_fn((5, 3, 4), |(z, y, x)| (z + 2 * y + 3 * x) as f64);
+        let mut whole = fine.clone();
+        whole += &upsample2((&coarse - &bin2(fine.view())).view(), 0..11, 6, 8);
+        for slab_depth in [1, 2, 3, 11] {
+            let mut recomposer = Recomposer::new(coarse.clone(), 11);
+            let mut next = 0;
+            for start in (0..11).step_by(slab_depth) {
+                let stop = (start + slab_depth).min(11);
+                let slab = fine.slice(s![start..stop, .., ..]).to_owned();
+                if let Some((range, planes)) = recomposer.push(slab) {
+                    assert_eq!(range.start, next);
+                    assert_eq!(planes, whole.slice(s![range.clone(), .., ..]));
+                    next = range.end;
+                }
+            }
+            assert_eq!(next, 11);
+        }
+    }
+
+    #[test]
+    fn odd_trailing_samples_replicate_the_last_coarse_cell() {
+        let coarse = Array3::from_shape_fn((2, 2, 2), |(z, y, x)| (4 * z + 2 * y + x) as f32);
+        let up = upsample2(coarse.view(), 0..5, 5, 5);
+        assert_eq!(up[[4, 4, 4]], 7.0);
+        assert_eq!(up[[0, 0, 0]], 0.0);
+    }
+}

@@ -7,6 +7,7 @@
 mod cache;
 mod matching;
 mod noise;
+mod pyramid;
 mod reference;
 mod stage;
 mod streaming;
@@ -34,6 +35,8 @@ pub struct Bm4dAdaptation {
     pub escalate_wiener_cube_size: bool,
     /// Escalate hard-threshold multiplier from 2.7 to 2.8 in the high-noise regime.
     pub escalate_threshold: bool,
+    /// Take scales of two voxels and above from the estimate of the 2x binned volume.
+    pub multiscale: bool,
     /// Scale Stage 1 match threshold with local noise variance.
     pub adapt_hard_match_threshold: bool,
     /// Scale Stage 2 match threshold with local noise variance.
@@ -47,6 +50,7 @@ impl Bm4dAdaptation {
             escalate_max_matches: true,
             escalate_wiener_cube_size: true,
             escalate_threshold: true,
+            multiscale: true,
             adapt_hard_match_threshold: true,
             adapt_wiener_match_threshold: true,
         }

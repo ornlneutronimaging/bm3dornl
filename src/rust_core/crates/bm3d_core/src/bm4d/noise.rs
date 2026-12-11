@@ -45,12 +45,24 @@ const MIN_SLAB_CUBES: usize = 64;
 const FIELD_RANGE: (f64, f64) = (0.5, 2.0);
 
 type SpatialGrid = ([usize; 3], Vec<f64>);
+// In-plane spectrum cell: 16 cubes (64 voxels) along y and x, over all planes.
+const SPECTRUM_CELL_CUBES: usize = 16;
+const MIN_SPECTRUM_CUBES: usize = 512;
+const SPECTRUM_CLIP: f64 = 8.0;
+const SPECTRUM_RANGE: (f64, f64) = (0.25, 4.0);
+
+/// Local over volume noise variance of the 16 in-plane 4x4 DCT modes, per cell.
+struct InplaneSpectrum {
+    dims: [usize; 2],
+    ratio: Vec<f64>,
+}
 
 /// Relative noise SD field `m(z, y, x)` on a coarse grid, sampled trilinearly.
 #[derive(Clone)]
 pub(super) struct SpatialNoiseField<F: Bm3dFloat> {
     dims: [usize; 3],
     values: Arc<[F]>,
+    spectrum: Option<Arc<InplaneSpectrum>>,
     z_offset: usize,
 }
 
@@ -60,15 +72,70 @@ impl<F: Bm3dFloat> SpatialNoiseField<F> {
         Self {
             dims: [1, 1, 1],
             values: Arc::from([]),
+            spectrum: None,
             z_offset: 0,
         }
     }
 
-    fn from_grid((dims, values): SpatialGrid) -> Self {
+    fn from_grids(field: Option<SpatialGrid>, spectrum: Option<InplaneSpectrum>) -> Self {
+        let (dims, values) = field.unwrap_or(([1, 1, 1], Vec::new()));
         Self {
             dims,
             values: values.into_iter().map(F::from_f64_c).collect(),
+            spectrum: spectrum.map(Arc::new),
             z_offset: 0,
+        }
+    }
+
+    #[inline]
+    pub fn has_spectrum(&self) -> bool {
+        self.spectrum.is_some()
+    }
+
+    /// Root-PSD of a cube with origin `[z, y, x]`: `base` times the local in-plane ratio.
+    ///
+    /// Without a local spectrum `out` is a copy of `base`.
+    pub fn local_psd(&self, base: &[F], size: usize, [_, y, x]: [usize; 3], out: &mut Vec<F>) {
+        out.clear();
+        out.extend_from_slice(base);
+        let Some(spectrum) = self.spectrum.as_deref() else {
+            return;
+        };
+        let cell = (4 * SPECTRUM_CELL_CUBES) as f64;
+        let half = 0.5 * size as f64;
+        let [cy, cx] = spectrum.dims;
+        let locate = |center: f64, n: usize| {
+            let u = (center / cell - 0.5).clamp(0.0, (n - 1) as f64);
+            let lo = u.floor() as usize;
+            (lo, (lo + 1).min(n - 1), u - lo as f64)
+        };
+        let (y0, y1, fy) = locate(y as f64 + half, cy);
+        let (x0, x1, fx) = locate(x as f64 + half, cx);
+        let mut ratio = [0.0_f64; 16];
+        for (mode, slot) in ratio.iter_mut().enumerate() {
+            let at = |iy: usize, ix: usize| spectrum.ratio[(iy * cx + ix) * 16 + mode];
+            *slot = (at(y0, x0) * (1.0 - fx) + at(y0, x1) * fx) * (1.0 - fy)
+                + (at(y1, x0) * (1.0 - fx) + at(y1, x1) * fx) * fy;
+        }
+        // Mode k of a cube of edge `size` sits at frequency index 4k / size of the 4-voxel table.
+        let tap = |k: usize| {
+            let f = (4.0 * k as f64 / size as f64).min(3.0);
+            let lo = f.floor() as usize;
+            (lo, (lo + 1).min(3), f - lo as f64)
+        };
+        for ky in 0..size {
+            let (a0, a1, fa) = tap(ky);
+            for kx in 0..size {
+                let (b0, b1, fb) = tap(kx);
+                let variance = (ratio[a0 * 4 + b0] * (1.0 - fb) + ratio[a0 * 4 + b1] * fb)
+                    * (1.0 - fa)
+                    + (ratio[a1 * 4 + b0] * (1.0 - fb) + ratio[a1 * 4 + b1] * fb) * fa;
+                let scale = F::from_f64_c(variance.sqrt());
+                for kz in 0..size {
+                    let index = (kz * size + ky) * size + kx;
+                    out[index] *= scale;
+                }
+            }
         }
     }
 
@@ -319,8 +386,9 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
         }
 
         let spatial = if median_active_4 >= MIN_PLANE_BLOCKS {
-            estimate_noise_field((depth, rows, cols), read_normalized)?
-                .map_or_else(SpatialNoiseField::unit, SpatialNoiseField::from_grid)
+            let (field, spectrum) =
+                estimate_noise_field((depth, rows, cols), &var4, read_normalized)?;
+            SpatialNoiseField::from_grids(field, spectrum)
         } else {
             SpatialNoiseField::unit()
         };
@@ -711,8 +779,9 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
 
 /// Estimate the relative noise SD field from high-order DCT energy of every 4x4x4 cube.
 ///
-/// Each cell takes the median energy of its cubes over the slab median. Returns `None`
-/// when the volume is too small or cell values vary no more than their sampling error.
+/// Each cell takes the median energy of its cubes over the slab median. The second result
+/// is the local in-plane spectrum. Either is `None` when the volume is too small or the
+/// cell values vary no more than their sampling error.
 ///
 /// # References
 ///
@@ -720,13 +789,15 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
 /// Donoho and Johnstone 1994, Biometrika 81(3), §3 (robust high-frequency estimate).
 fn estimate_noise_field<F: Bm3dFloat>(
     (depth, rows, cols): (usize, usize, usize),
+    psd_variance: &[f64],
     read: &mut dyn FnMut(Range<usize>) -> Result<Array3<F>, String>,
-) -> Result<Option<SpatialGrid>, String> {
+) -> Result<(Option<SpatialGrid>, Option<InplaneSpectrum>), String> {
     let (gz, gy, gx) = (depth / 4, rows / 4, cols / 4);
     let (cy, cx) = (gy / FIELD_CELL_CUBES, gx / FIELD_CELL_CUBES);
     if gz == 0 || cy < MIN_FIELD_CELLS || cx < MIN_FIELD_CELLS {
-        return Ok(None);
+        return Ok((None, None));
     }
+    let mut spectrum = SpectrumSums::new(gy, gx);
     let bins = (gz / FIELD_BIN_SLABS).max(1);
     let basis = dct::<f64>(4);
     let mut values = vec![1.0_f64; bins * cy * cx];
@@ -746,7 +817,8 @@ fn estimate_noise_field<F: Bm3dFloat>(
         cells.iter_mut().for_each(Vec::clear);
         for slab_index in first..last {
             let slab = read(4 * slab_index..4 * slab_index + 4)?;
-            let energies = slab_high_frequency_energies(slab.view(), &basis, gy, gx)?;
+            let (energies, inplane) = slab_high_frequency_energies(slab.view(), &basis, gy, gx)?;
+            spectrum.add_slab(slab_index % 2, &energies, &inplane, gx)?;
             let mut active: Vec<f64> = energies.iter().copied().filter(|&e| e >= 0.0).collect();
             if active.len() < MIN_SLAB_CUBES {
                 continue;
@@ -783,8 +855,9 @@ fn estimate_noise_field<F: Bm3dFloat>(
         }
     }
 
+    let spectrum = spectrum.finish(psd_variance);
     if valid_count < MIN_FIELD_CELLS * MIN_FIELD_CELLS {
-        return Ok(None);
+        return Ok((None, spectrum));
     }
     let n = valid_count as f64;
     let observed = || {
@@ -797,7 +870,7 @@ fn estimate_noise_field<F: Bm3dFloat>(
     let spread = observed().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
     let sampling = split_sq / n / 4.0;
     if !spread.is_finite() || spread <= 4.0 * sampling {
-        return Ok(None);
+        return Ok((None, spectrum));
     }
     // Empirical Bayes shrinkage toward the uniform field (Efron and Morris 1973, JASA 68).
     let alpha = 1.0 - sampling / spread;
@@ -809,17 +882,158 @@ fn estimate_noise_field<F: Bm3dFloat>(
     for value in &mut values {
         *value = (1.0 + alpha * (*value - 1.0)).clamp(FIELD_RANGE.0, FIELD_RANGE.1);
     }
-    Ok(Some(([bins, cy, cx], values)))
+    Ok((Some(([bins, cy, cx], values)), spectrum))
 }
 
-/// High-order DCT energy of each 4x4x4 cube in a 4-plane slab, or -1 for padding cubes.
+/// Per-cell sums of in-plane mode energies over the slab medians, split by slab parity.
+struct SpectrumSums {
+    dims: [usize; 2],
+    sums: Vec<[[f64; 16]; 2]>,
+    counts: Vec<[usize; 2]>,
+}
+
+impl SpectrumSums {
+    fn new(gy: usize, gx: usize) -> Self {
+        let dims = [gy / SPECTRUM_CELL_CUBES, gx / SPECTRUM_CELL_CUBES];
+        Self {
+            dims,
+            sums: vec![[[0.0; 16]; 2]; dims[0] * dims[1]],
+            counts: vec![[0; 2]; dims[0] * dims[1]],
+        }
+    }
+
+    fn add_slab(
+        &mut self,
+        parity: usize,
+        energies: &[f64],
+        inplane: &[[f64; 16]],
+        gx: usize,
+    ) -> Result<(), String> {
+        let [cy, cx] = self.dims;
+        if cy < 2 || cx < 2 {
+            return Ok(());
+        }
+        let mut base = [0.0_f64; 16];
+        let mut band = Vec::new();
+        for (mode, slot) in base.iter_mut().enumerate() {
+            band.clear();
+            band.extend(
+                energies
+                    .iter()
+                    .zip(inplane)
+                    .filter_map(|(&e, modes)| (e >= 0.0).then_some(modes[mode])),
+            );
+            if band.len() < MIN_SLAB_CUBES {
+                return Ok(());
+            }
+            *slot = median_f64(&mut band)?;
+            if *slot <= 0.0 {
+                return Ok(());
+            }
+        }
+        for by in 0..cy * SPECTRUM_CELL_CUBES {
+            for bx in 0..cx * SPECTRUM_CELL_CUBES {
+                let cube = by * gx + bx;
+                if energies[cube] < 0.0 {
+                    continue;
+                }
+                let cell = (by / SPECTRUM_CELL_CUBES) * cx + bx / SPECTRUM_CELL_CUBES;
+                self.counts[cell][parity] += 1;
+                for mode in 0..16 {
+                    // Clipping bounds the pull of the few cubes that hold an edge along z.
+                    self.sums[cell][parity][mode] +=
+                        (inplane[cube][mode] / base[mode]).min(SPECTRUM_CLIP);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Ratios with the high-order modes of `psd_variance` keeping their summed variance.
+    fn finish(self, psd_variance: &[f64]) -> Option<InplaneSpectrum> {
+        let [cy, cx] = self.dims;
+        if cy < 2 || cx < 2 || psd_variance.len() != 64 {
+            return None;
+        }
+        let mut weight = [0.0_f64; 16];
+        for &mode in &HIGH_FREQ_MODES_4 {
+            weight[mode % 16] += psd_variance[mode];
+        }
+        let total: f64 = weight.iter().sum();
+        let mut ratio = vec![1.0_f64; cy * cx * 16];
+        let mut valid = vec![false; cy * cx];
+        let mut split_sq = 0.0_f64;
+        for cell in 0..cy * cx {
+            if self.counts[cell].iter().any(|&n| n < MIN_SPECTRUM_CUBES) {
+                continue;
+            }
+            let mut halves = [[0.0_f64; 16]; 2];
+            for (parity, half) in halves.iter_mut().enumerate() {
+                let n = self.counts[cell][parity] as f64;
+                let level: f64 = (0..16)
+                    .map(|mode| weight[mode] * self.sums[cell][parity][mode] / n)
+                    .sum::<f64>()
+                    / total;
+                for (mode, slot) in half.iter_mut().enumerate() {
+                    *slot = self.sums[cell][parity][mode] / n / level;
+                }
+            }
+            for mode in 0..16 {
+                ratio[cell * 16 + mode] = 0.5 * (halves[0][mode] + halves[1][mode]);
+                split_sq += (halves[0][mode] - halves[1][mode]).powi(2);
+            }
+            valid[cell] = true;
+        }
+        let cells = valid.iter().filter(|&&ok| ok).count();
+        if cells < 4 || !total.is_finite() || total <= 0.0 {
+            return None;
+        }
+        // Each mode is referred to its mean over cells, so the volume spectrum is unchanged.
+        let mut spread = 0.0_f64;
+        for mode in 0..16 {
+            let mean = (0..cy * cx)
+                .filter(|&cell| valid[cell])
+                .map(|cell| ratio[cell * 16 + mode])
+                .sum::<f64>()
+                / cells as f64;
+            for cell in (0..cy * cx).filter(|&cell| valid[cell]) {
+                ratio[cell * 16 + mode] /= mean;
+                spread += (ratio[cell * 16 + mode] - 1.0).powi(2);
+            }
+        }
+        let terms = (16 * cells) as f64;
+        let (spread, sampling) = (spread / terms, split_sq / terms / 4.0);
+        if !spread.is_finite() || spread <= 4.0 * sampling {
+            return None;
+        }
+        let alpha = 1.0 - sampling / spread;
+        let mut plane = vec![1.0_f64; cy * cx];
+        for mode in 0..16 {
+            for cell in 0..cy * cx {
+                plane[cell] = ratio[cell * 16 + mode];
+            }
+            fill_invalid_cells(&mut plane, &mut valid.clone(), cy, cx);
+            for cell in 0..cy * cx {
+                ratio[cell * 16 + mode] =
+                    (1.0 + alpha * (plane[cell] - 1.0)).clamp(SPECTRUM_RANGE.0, SPECTRUM_RANGE.1);
+            }
+        }
+        Some(InplaneSpectrum {
+            dims: [cy, cx],
+            ratio,
+        })
+    }
+}
+
+/// High-order DCT energy of each 4x4x4 cube in a 4-plane slab, or -1 for padding cubes,
+/// and the energy of each in-plane mode summed over the two highest modes along z.
 fn slab_high_frequency_energies<F: Bm3dFloat>(
     slab: ArrayView3<F>,
     basis: &Array2<f64>,
     gy: usize,
     gx: usize,
-) -> Result<Vec<f64>, String> {
-    let rows: Vec<Vec<f64>> = (0..gy)
+) -> Result<(Vec<f64>, Vec<[f64; 16]>), String> {
+    let rows: Vec<Vec<(f64, [f64; 16])>> = (0..gy)
         .into_par_iter()
         .map(|by| {
             let mut cube = [0.0_f64; 64];
@@ -841,46 +1055,66 @@ fn slab_high_frequency_energies<F: Bm3dFloat>(
                             }
                         }
                     }
+                    let mut inplane = [0.0_f64; 16];
                     if !lo.iter().zip(&hi).all(|(lo, hi)| hi > lo) {
-                        return -1.0;
+                        return (-1.0, inplane);
                     }
                     spatial_cube(&mut cube, basis.view(), &mut scratch);
-                    HIGH_FREQ_MODES_4.iter().map(|&k| cube[k] * cube[k]).sum()
+                    // Object structure is coherent along z; the two highest z modes hold noise.
+                    for (mode, slot) in inplane.iter_mut().enumerate() {
+                        *slot = cube[32 + mode].powi(2) + cube[48 + mode].powi(2);
+                    }
+                    let energy = HIGH_FREQ_MODES_4.iter().map(|&k| cube[k] * cube[k]).sum();
+                    (energy, inplane)
                 })
                 .collect()
         })
         .collect();
-    let energies: Vec<f64> = rows.into_iter().flatten().collect();
+    let (energies, inplane): (Vec<f64>, Vec<[f64; 16]>) = rows.into_iter().flatten().unzip();
     if energies.iter().any(|e| !e.is_finite()) {
         return Err("normalized sigma must be finite and nonnegative".into());
     }
-    Ok(energies)
+    Ok((energies, inplane))
+}
+
+// Mean of the valid 3x3 neighbors of cell (y, x) with weights [1, 2, 1] per axis.
+fn weighted_cell_mean(
+    values: &[f64],
+    valid: &[bool],
+    cy: usize,
+    cx: usize,
+    y: usize,
+    x: usize,
+) -> Option<f64> {
+    let (mut num, mut den) = (0.0_f64, 0.0_f64);
+    for ny in y.saturating_sub(1)..(y + 2).min(cy) {
+        for nx in x.saturating_sub(1)..(x + 2).min(cx) {
+            if valid[ny * cx + nx] {
+                let w = (2 - ny.abs_diff(y)) * (2 - nx.abs_diff(x));
+                num += w as f64 * values[ny * cx + nx];
+                den += w as f64;
+            }
+        }
+    }
+    (den > 0.0).then(|| num / den)
 }
 
 /// Smooth valid cells with a [1, 2, 1] kernel per axis and fill the rest from neighbors.
 fn smooth_valid_cells(values: &mut [f64], valid: &mut [bool], cy: usize, cx: usize) {
-    let weighted_mean = |values: &[f64], valid: &[bool], y: usize, x: usize| {
-        let (mut num, mut den) = (0.0_f64, 0.0_f64);
-        for ny in y.saturating_sub(1)..(y + 2).min(cy) {
-            for nx in x.saturating_sub(1)..(x + 2).min(cx) {
-                if valid[ny * cx + nx] {
-                    let w = (2 - ny.abs_diff(y)) * (2 - nx.abs_diff(x));
-                    num += w as f64 * values[ny * cx + nx];
-                    den += w as f64;
-                }
-            }
-        }
-        (den > 0.0).then(|| num / den)
-    };
     let source = values.to_vec();
     for y in 0..cy {
         for x in 0..cx {
             if valid[y * cx + x] {
-                values[y * cx + x] = weighted_mean(&source, valid, y, x).unwrap_or(1.0);
+                values[y * cx + x] =
+                    weighted_cell_mean(&source, valid, cy, cx, y, x).unwrap_or(1.0);
             }
         }
     }
-    // Grow the valid region one ring at a time so padding cells copy the nearest estimate.
+    fill_invalid_cells(values, valid, cy, cx);
+}
+
+/// Grow the valid region one ring at a time so padding cells copy the nearest estimate.
+fn fill_invalid_cells(values: &mut [f64], valid: &mut [bool], cy: usize, cx: usize) {
     let neighbors = |cell: usize| {
         let (y, x) = (cell / cx, cell % cx);
         (y.saturating_sub(1)..(y + 2).min(cy))
@@ -893,7 +1127,9 @@ fn smooth_valid_cells(values: &mut [f64], valid: &mut [bool], cy: usize, cx: usi
     while !ring.is_empty() {
         let filled: Vec<f64> = ring
             .iter()
-            .map(|&cell| weighted_mean(values, valid, cell / cx, cell % cx).unwrap_or(1.0))
+            .map(|&cell| {
+                weighted_cell_mean(values, valid, cy, cx, cell / cx, cell % cx).unwrap_or(1.0)
+            })
             .collect();
         for (&cell, &value) in ring.iter().zip(&filled) {
             values[cell] = value;

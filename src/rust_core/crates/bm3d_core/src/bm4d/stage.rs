@@ -165,6 +165,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         let mut origins = Vec::new();
         let mut bases = Vec::new();
         let mut gamma = Vec::new();
+        let mut local_psd = Vec::new();
         for &z in zs {
             for &y in ys {
                 for &x in xs {
@@ -222,6 +223,13 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                         }
                     };
                     let mut group = forward(self.noisy, &mut noisy_cache);
+                    let psd = if self.spatial_noise.has_spectrum() {
+                        self.spatial_noise
+                            .local_psd(self.psd, size, origins[0], &mut local_psd);
+                        &local_psd[..]
+                    } else {
+                        self.psd
+                    };
                     let weight = match self.mode {
                         Bm3dMode::HardThreshold => hard_threshold_colored(
                             &mut group,
@@ -229,7 +237,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                             rel_sigma,
                             self.threshold,
                             &gamma,
-                            self.psd,
+                            psd,
                         ),
                         Bm3dMode::Wiener => {
                             let pilot_group = forward(self.pilot, &mut pilot_cache);
@@ -240,7 +248,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                                 rel_sigma,
                                 self.background,
                                 &gamma,
-                                self.psd,
+                                psd,
                             )
                         }
                     };
@@ -296,7 +304,7 @@ fn bm4d_denoise_phase2<F: Bm3dFloat>(
         config,
         super::Bm4dAdaptation::default(),
         None,
-        |noisy, pilot, mode, noise, adaptive, params, threshold, progress| {
+        &|noisy, pilot, mode, noise, adaptive, params, threshold, progress| {
             let psd = noise.psd(mode == Bm3dMode::Wiener);
             let mut stage = Stage::new(
                 noisy,
