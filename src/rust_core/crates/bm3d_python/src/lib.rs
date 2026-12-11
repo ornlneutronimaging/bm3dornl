@@ -1238,7 +1238,7 @@ macro_rules! bm4d_bindings {
             Ok(Some(map_stack_error(output)?.into_pyarray(py)))
         }
 
-        /// Estimate white-noise sigma in the volume's intensity units.
+        /// Estimate noise sigma in the volume's intensity units.
         #[pyfunction]
         fn $estimate(py: Python<'_>, volume: PyReadonlyArray3<'_, $float>) -> $float {
             let volume = volume.as_array().to_owned();

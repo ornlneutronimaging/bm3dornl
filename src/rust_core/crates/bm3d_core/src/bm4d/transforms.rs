@@ -36,6 +36,36 @@ pub(super) fn dct<F: Bm3dFloat>(size: usize) -> Array2<F> {
     })
 }
 
+fn bessel_i0(x: f64) -> f64 {
+    let quarter_sq = 0.25 * x * x;
+    let mut term = 1.0;
+    let mut sum = 1.0;
+    for k in 1..=18 {
+        term *= quarter_sq / ((k * k) as f64);
+        sum += term;
+    }
+    sum
+}
+
+/// Separable 3D Kaiser window (Dabov et al. 2007, Eq. 10).
+pub(super) fn kaiser_window_3d<F: Bm3dFloat>(size: usize, beta: f64) -> ndarray::Array3<F> {
+    if size <= 1 {
+        let n = size.max(1);
+        return ndarray::Array3::from_elem((n, n, n), F::one());
+    }
+    let denom = bessel_i0(beta);
+    let span = (size - 1) as f64;
+    let weights_1d: Vec<f64> = (0..size)
+        .map(|i| {
+            let t = 2.0 * (i as f64) / span - 1.0;
+            bessel_i0(beta * (1.0 - t * t).max(0.0).sqrt()) / denom
+        })
+        .collect();
+    ndarray::Array3::from_shape_fn((size, size, size), |(z, y, x)| {
+        F::from_f64_c(weights_1d[z] * weights_1d[y] * weights_1d[x])
+    })
+}
+
 /// Apply separable orthonormal transforms to (match, z, y, x).
 pub(super) fn transform<F: Bm3dFloat>(
     coefficients: &mut Array4<F>,

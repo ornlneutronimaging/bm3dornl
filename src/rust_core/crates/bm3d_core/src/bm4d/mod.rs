@@ -1,20 +1,21 @@
-//! BM4D for additive white Gaussian noise.
+//! BM4D volumetric denoising for white and spatially correlated Gaussian noise.
 //!
 //! Maggioni, Katkovnik, Egiazarian and Foi, IEEE TIP 22(1), 119–133 (2013).
+//! Mäkinen, Azzari and Foi, IEEE TIP 29, 8339–8354 (2020).
 //! Table I thresholds use a factor of 1000/255², a convention inferred from BM3D thresholds.
 
 mod cache;
 mod matching;
+mod noise;
 mod reference;
 mod stage;
 mod streaming;
 mod tiling;
 mod transforms;
 
-use ndarray::ArrayView3;
-
 use crate::{Bm3dFloat, pipeline::check_step_size};
 
+pub use noise::estimate_noise_sigma_3d;
 pub use reference::{ProgressCallback, bm4d_denoise as bm4d_denoise_reference, run_bm4d_stage};
 pub use streaming::{bm4d_denoise, bm4d_denoise_streaming};
 
@@ -36,7 +37,7 @@ impl<F: Bm3dFloat> Default for Bm4dStageParams<F> {
 }
 
 impl<F: Bm3dFloat> Bm4dStageParams<F> {
-    fn table_i(cube_size: usize, max_matches: usize, match_threshold: f64) -> Self {
+    pub(super) fn table_i(cube_size: usize, max_matches: usize, match_threshold: f64) -> Self {
         Self {
             cube_size,
             max_matches,
@@ -72,7 +73,7 @@ pub struct Bm4dConfig<F: Bm3dFloat> {
     pub signal_range: Option<F>,
     /// Hard threshold multiplier (lambda in Eq. 5).
     pub threshold: F,
-    /// Hard thresholding uses an orthonormal Haar basis for power-of-two cube sizes.
+    /// Hard-threshold stage cube parameters; cube_size must be a power of two.
     pub hard: Bm4dStageParams<F>,
     pub wiener: Bm4dStageParams<F>,
     /// Axis-0 slab depth. Set to the volume depth to process one slab.
@@ -101,6 +102,21 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
             wiener: Bm4dStageParams::table_i(5, 32, 6.7),
             ..Self::default()
         }
+    }
+
+    /// Escalate default Normal parameters in the medium/high-noise regime (Table I).
+    pub(super) fn adapted_for_noise(&self, sigma_global: F) -> Self {
+        let mut adapted = *self;
+        let normal = Self::default();
+        if sigma_global >= F::from_f64_c(0.08) {
+            if adapted.hard.max_matches == normal.hard.max_matches {
+                adapted.hard.max_matches = 32;
+            }
+            if adapted.threshold == normal.threshold {
+                adapted.threshold = F::from_f64_c(2.8);
+            }
+        }
+        adapted
     }
 
     /// Validate both stages and the noise parameters.
@@ -134,69 +150,4 @@ fn check_nonnegative<F: Bm3dFloat>(value: F, name: &str) -> Result<(), String> {
         return Err(format!("{name} must be finite and nonnegative"));
     }
     Ok(())
-}
-
-fn median<F: Bm3dFloat>(values: &mut [F]) -> F {
-    values.sort_unstable_by(|a, b| a.partial_cmp(b).expect("finite HHH coefficients"));
-    let middle = values.len() / 2;
-    if values.len().is_multiple_of(2) {
-        let half = F::from_f64_c(0.5);
-        return half * values[middle - 1] + half * values[middle];
-    }
-    values[middle]
-}
-
-/// Estimate white-noise sigma in input units using the MAD of the finest Haar HHH band.
-///
-/// Uses up to 16 evenly spaced pairs of planes. Returns zero if an axis has
-/// fewer than two samples, and NaN when a sampled coefficient is nonfinite.
-/// The Gaussian MAD calibration is from Donoho and Johnstone (1994).
-pub fn estimate_noise_sigma_3d<F: Bm3dFloat>(volume: ArrayView3<F>) -> F {
-    let (depth, rows, cols) = volume.dim();
-    let pairs = depth / 2;
-    let samples = pairs.min(16);
-    if samples == 0 || rows < 2 || cols < 2 {
-        return F::zero();
-    }
-
-    let mut band = Vec::with_capacity(samples * (rows / 2) * (cols / 2));
-    for sample in 0..samples {
-        let z = noise_sample_start(sample, pairs, samples);
-        if !collect_noise_band(volume.slice(ndarray::s![z..z + 2, .., ..]), &mut band) {
-            return F::nan();
-        }
-    }
-    noise_band_sigma(band)
-}
-
-fn noise_sample_start(sample: usize, pairs: usize, samples: usize) -> usize {
-    2 * (sample * (pairs - 1) / (samples - 1).max(1))
-}
-
-fn collect_noise_band<F: Bm3dFloat>(planes: ArrayView3<F>, band: &mut Vec<F>) -> bool {
-    let (_, rows, cols) = planes.dim();
-    let scale = F::from_f64_c(1.0 / 8.0_f64.sqrt());
-    for y in (0..rows - 1).step_by(2) {
-        for x in (0..cols - 1).step_by(2) {
-            let detail =
-                |z, dy| scale * planes[[z, y + dy, x]] - scale * planes[[z, y + dy, x + 1]];
-            let hhh = (detail(0, 0) - detail(0, 1)) - (detail(1, 0) - detail(1, 1));
-            if !hhh.is_finite() {
-                return false;
-            }
-            band.push(hhh);
-        }
-    }
-    true
-}
-
-fn noise_band_sigma<F: Bm3dFloat>(mut band: Vec<F>) -> F {
-    if band.is_empty() {
-        return F::zero();
-    }
-    let center = median(&mut band);
-    for value in &mut band {
-        *value = (*value - center).abs();
-    }
-    median(&mut band) / F::from_f64_c(0.6745)
 }

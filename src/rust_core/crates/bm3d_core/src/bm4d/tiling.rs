@@ -88,6 +88,7 @@ impl<F: Bm3dFloat> Accumulator<F> {
         origin: [usize; 3],
         bounds: &[Range<usize>; 3],
         cube: ArrayView3<F>,
+        window: ArrayView3<F>,
         weight: F,
     ) {
         let size = cube.dim().0;
@@ -99,20 +100,26 @@ impl<F: Bm3dFloat> Accumulator<F> {
         }
         let local = [0, 1, 2].map(|axis| bounds[axis].start);
         let [z, y, x] = origin;
-        let source = cube.slice(s![
+        let sub = s![
             zs.start - z..zs.end - z,
             ys.start - y..ys.end - y,
             xs.start - x..xs.end - x
-        ]);
+        ];
+        let source = cube.slice(sub);
+        let taper = window.slice(sub);
         let destination = self.sums.slice_mut(s![
             zs.start - local[0]..zs.end - local[0],
             ys.start - local[1]..ys.end - local[1],
             xs.start - local[2]..xs.end - local[2]
         ]);
-        Zip::from(destination).and(source).for_each(|cell, &value| {
-            cell.0 += weight * value;
-            cell.1 += weight;
-        });
+        Zip::from(destination)
+            .and(source)
+            .and(taper)
+            .for_each(|cell, &value, &win| {
+                let w = weight * win;
+                cell.0 += w * value;
+                cell.1 += w;
+            });
     }
 
     pub fn finish(

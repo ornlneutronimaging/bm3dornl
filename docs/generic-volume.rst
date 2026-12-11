@@ -44,7 +44,8 @@ data units. Divide by the intensity range of the **whole volume** for
 Volumetric BM4D
 ---------------
 
-Use :func:`~bm3dornl.bm4d.bm4d_denoise` for additive white Gaussian noise on a
+Use :func:`~bm3dornl.bm4d.bm4d_denoise` for white or spatially correlated
+Gaussian noise on a
 volume with isotropic voxel spacing, especially if independent slice filtering
 creates visible seams in perpendicular views. BM4D matches cubes across all
 three axes. Use slice-wise Generic mode when filtering along a chosen plane.

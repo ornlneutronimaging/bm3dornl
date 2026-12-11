@@ -1,4 +1,4 @@
-use ndarray::{Array3, Array4, ArrayView3, Zip};
+use ndarray::{Array3, Array4, ArrayView3, Zip, s};
 
 use crate::{
     Bm3dFloat,
@@ -6,17 +6,18 @@ use crate::{
 };
 
 use super::{
-    Bm4dConfig, Bm4dStageParams, check_haar_cube, check_nonnegative, estimate_noise_sigma_3d,
-    matching::{Origin, group_origins},
-    transforms::{dct, haar, transform},
+    Bm4dConfig, Bm4dStageParams, check_haar_cube, check_nonnegative,
+    matching::{MatchContext, Origin, group_origins},
+    noise::NoiseProfile,
+    transforms::{dct, haar, kaiser_window_3d, transform},
 };
 
 pub type ProgressCallback<'a> = dyn Fn(usize, usize) -> Result<(), String> + 'a;
 
-/// Denoise a volume using the two BM4D stages in §II-B.
-/// A zero noise estimate leaves the input unchanged. Exact-zero padding can
-/// produce this estimate even when the volume contains noise. In that case,
-/// supply a positive sigma in input units.
+const KAISER_BETA: f64 = 2.0;
+
+/// Denoise a volume using the two BM4D stages in §II-B and §II-C.
+/// A zero noise estimate leaves the input unchanged.
 ///
 /// Progress counts completed reference cubes across both stages. An error cancels the run.
 pub fn bm4d_denoise<F: Bm3dFloat>(
@@ -24,7 +25,7 @@ pub fn bm4d_denoise<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     progress: Option<&ProgressCallback<'_>>,
 ) -> Result<Array3<F>, String> {
-    denoise_with(volume, config, progress, run_bm4d_stage)
+    denoise_with(volume, config, progress, run_bm4d_stage_with_noise)
 }
 
 pub(super) fn denoise_with<F: Bm3dFloat>(
@@ -35,7 +36,8 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         ArrayView3<F>,
         ArrayView3<F>,
         Bm3dMode,
-        F,
+        &NoiseProfile<F>,
+        bool,
         &Bm4dStageParams<F>,
         F,
         Option<&ProgressCallback<'_>>,
@@ -67,15 +69,41 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         return Err("volume intensity range must be finite".into());
     }
     let noisy = volume.mapv(|value| (value - origin) / range);
-    let sigma = if config.sigma == F::zero() {
-        estimate_noise_sigma_3d(noisy.view())
+    if noisy.iter().any(|value| !value.is_finite()) {
+        return Err("normalized volume intensities must be finite".into());
+    }
+    let depth = noisy.dim().0;
+    let noise = if config.sigma == F::zero() {
+        let mut read_slice = |planes: std::ops::Range<usize>| {
+            Ok(noisy
+                .slice(s![planes, .., ..])
+                .as_standard_layout()
+                .into_owned())
+        };
+        NoiseProfile::estimate_streaming(
+            noisy.dim(),
+            config.slab_depth.min(depth),
+            config.hard.cube_size,
+            config.wiener.cube_size,
+            &mut read_slice,
+        )?
     } else {
-        config.sigma / range
+        NoiseProfile::white(
+            depth,
+            config.sigma / range,
+            config.hard.cube_size,
+            config.wiener.cube_size,
+        )
     };
-    check_nonnegative(sigma, "normalized sigma")?;
-    if sigma == F::zero() {
+    check_nonnegative(noise.sigma_global, "normalized sigma")?;
+    if noise.sigma_global == F::zero() {
         return identity(volume, total, progress);
     }
+
+    let defaults = Bm4dConfig::<F>::default();
+    let adapted = config.adapted_for_noise(noise.sigma_global);
+    let adapt_hard = config.hard.match_threshold == defaults.hard.match_threshold;
+    let adapt_wiener = config.wiener.match_threshold == defaults.wiener.match_threshold;
 
     let hard_progress = |completed, _| report_progress(progress, completed, total);
     let wiener_progress = |completed, _| report_progress(progress, hard_count + completed, total);
@@ -83,18 +111,20 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         noisy.view(),
         noisy.view(),
         Bm3dMode::HardThreshold,
-        sigma,
-        &config.hard,
-        config.threshold,
+        &noise,
+        adapt_hard,
+        &adapted.hard,
+        adapted.threshold,
         Some(&hard_progress),
     )?;
     let estimate = stage(
         noisy.view(),
         basic.view(),
         Bm3dMode::Wiener,
-        sigma,
-        &config.wiener,
-        config.threshold,
+        &noise,
+        adapt_wiener,
+        &adapted.wiener,
+        adapted.threshold,
         Some(&wiener_progress),
     )?;
     finite_estimate(estimate.mapv(|value| value * range + origin))
@@ -119,7 +149,7 @@ fn robust_normalization<F: Bm3dFloat>(volume: ArrayView3<F>, min: F, max: F) -> 
     }
 }
 
-/// Filter a volume on its current intensity scale, with sigma on that scale.
+/// Filter a volume on its current intensity scale, with white-noise sigma on that scale.
 /// Hard thresholding uses the noisy volume for matching and filtering. Wiener
 /// uses the pilot for matching and shrinkage, and filters the noisy cubes.
 pub fn run_bm4d_stage<F: Bm3dFloat>(
@@ -133,6 +163,24 @@ pub fn run_bm4d_stage<F: Bm3dFloat>(
 ) -> Result<Array3<F>, String> {
     params.validate()?;
     check_nonnegative(sigma, "sigma")?;
+    let noise = NoiseProfile::white(noisy.dim().0, sigma, params.cube_size, params.cube_size);
+    run_bm4d_stage_with_noise(
+        noisy, pilot, mode, &noise, false, params, threshold, progress,
+    )
+}
+
+pub(super) fn run_bm4d_stage_with_noise<F: Bm3dFloat>(
+    noisy: ArrayView3<F>,
+    pilot: ArrayView3<F>,
+    mode: Bm3dMode,
+    noise: &NoiseProfile<F>,
+    adaptive_threshold: bool,
+    params: &Bm4dStageParams<F>,
+    threshold: F,
+    progress: Option<&ProgressCallback<'_>>,
+) -> Result<Array3<F>, String> {
+    params.validate()?;
+    check_nonnegative(noise.sigma_global, "sigma")?;
     check_nonnegative(threshold, "threshold")?;
     let matching_volume = match mode {
         Bm3dMode::HardThreshold => {
@@ -155,44 +203,66 @@ pub fn run_bm4d_stage<F: Bm3dFloat>(
     {
         return Err("stage inputs must contain only finite values".into());
     }
-    if sigma == F::zero() {
+    if noise.sigma_global == F::zero() {
         return identity(noisy, total, progress);
     }
 
     let size = params.cube_size;
-    // §III-A. Haar is used along the group axis in both stages.
-    let spatial = match mode {
-        Bm3dMode::HardThreshold => haar(size),
-        Bm3dMode::Wiener => dct(size),
+    // §III-A and Dabov et al. (2007) Table I: 3D DCT spatially, 1D Haar along the group axis.
+    let spatial = dct(size);
+    let window = kaiser_window_3d(size, KAISER_BETA);
+    let cube_sigmas = noise.cube_sigmas(size);
+    let psd = noise.psd(mode == Bm3dMode::Wiener);
+    let ctx = MatchContext {
+        spatial: &spatial,
+        cube_sigmas: &cube_sigmas,
+        psd,
+        autocorr: &noise.autocorr,
+        colored: noise.colored,
+        adaptive_threshold,
     };
+
     let mut numerator = Array3::<F>::zeros(noisy.dim());
     let mut denominator = Array3::<F>::zeros(noisy.dim());
+    let mut gamma = Vec::new();
     let mut completed = 0;
     let [zs, ys, xs] = &grid;
     for &z in zs {
         for &y in ys {
             for &x in xs {
-                let origins = group_origins(matching_volume, [z, y, x], params, mode);
+                let origins = group_origins(matching_volume, [z, y, x], params, mode, &ctx);
                 let group_basis = haar(origins.len());
+                group_correlation_scales(&origins, &noise.autocorr, noise.colored, &mut gamma);
+                let (sigma_g, rel_sigma) = group_sigma(&origins, &cube_sigmas, noise.sigma_global);
                 let mut group = extract_group(noisy, &origins, size);
                 transform(&mut group, &spatial, &group_basis, false);
                 let weight = match mode {
-                    Bm3dMode::HardThreshold => hard_threshold(&mut group, threshold * sigma),
+                    Bm3dMode::HardThreshold => hard_threshold_colored(
+                        &mut group, sigma_g, rel_sigma, threshold, &gamma, psd,
+                    ),
                     Bm3dMode::Wiener => {
                         let mut pilot_group = extract_group(pilot, &origins, size);
                         transform(&mut pilot_group, &spatial, &group_basis, false);
-                        wiener_filter(&mut group, &pilot_group, sigma)
+                        wiener_filter_colored(
+                            &mut group,
+                            &pilot_group,
+                            sigma_g,
+                            rel_sigma,
+                            &gamma,
+                            psd,
+                        )
                     }
                 };
                 // Eq. 6 and 11.
                 transform(&mut group, &spatial, &group_basis, true);
 
-                // Eq. 7. Every voxel in a cube has the same group weight.
+                // Eq. 7 with separable 3D Kaiser window (Dabov et al. 2007, Eq. 10).
                 for ((index, dz, dy, dx), &value) in group.indexed_iter() {
                     let [z, y, x] = origins[index];
                     let position = [z + dz, y + dy, x + dx];
-                    numerator[position] += weight * value;
-                    denominator[position] += weight;
+                    let w = weight * window[[dz, dy, dx]];
+                    numerator[position] += w * value;
+                    denominator[position] += w;
                 }
                 completed += 1;
                 report_progress(progress, completed, total)?;
@@ -214,6 +284,10 @@ pub fn run_bm4d_stage<F: Bm3dFloat>(
                 }
             }),
     )
+}
+
+pub(super) fn kaiser_beta() -> f64 {
+    KAISER_BETA
 }
 
 pub(super) fn finite_estimate<F: Bm3dFloat>(estimate: Array3<F>) -> Result<Array3<F>, String> {
@@ -273,43 +347,200 @@ pub(super) fn extract_group<F: Bm3dFloat>(
     })
 }
 
-// Eq. 5 and 8. The common 1/σ² factor cancels in Eq. 7 in both stages.
-pub(super) fn hard_threshold<F: Bm3dFloat>(group: &mut Array4<F>, cutoff: F) -> F {
-    let mut retained = 1;
-    for coefficient in group.iter_mut().skip(1) {
-        if coefficient.abs() < cutoff {
-            *coefficient = F::zero();
-        } else if *coefficient != F::zero() {
-            retained += 1;
-        }
+pub(super) fn group_sigma<F: Bm3dFloat>(
+    origins: &[Origin],
+    cube_sigmas: &[F],
+    sigma_global: F,
+) -> (F, F) {
+    if origins.len() <= 1 {
+        let s = cube_sigmas[origins[0][0]];
+        let rel = if sigma_global > F::zero() {
+            s / sigma_global
+        } else {
+            F::one()
+        };
+        return (s, rel);
     }
-    F::one() / F::usize_as(retained)
+    let first = cube_sigmas[origins[0][0]];
+    if origins.iter().all(|o| cube_sigmas[o[0]] == first) {
+        let rel = if sigma_global > F::zero() {
+            first / sigma_global
+        } else {
+            F::one()
+        };
+        return (first, rel);
+    }
+    let mean_sq = origins
+        .iter()
+        .map(|o| {
+            let s = cube_sigmas[o[0]].to_f64().unwrap_or(0.0);
+            s * s
+        })
+        .sum::<f64>()
+        / origins.len() as f64;
+    let sigma_g = F::from_f64_c(mean_sq.sqrt());
+    let rel = if sigma_global > F::zero() {
+        sigma_g / sigma_global
+    } else {
+        F::one()
+    };
+    (sigma_g, rel)
 }
 
-// Eq. 10–12.
+/// Group-axis Haar correlation gains (Mäkinen et al. 2020, Eq. 15–17).
+pub(super) fn group_correlation_scales<F: Bm3dFloat>(
+    origins: &[Origin],
+    autocorr: &[[[F; 5]; 5]; 5],
+    colored: bool,
+    out: &mut Vec<F>,
+) {
+    let k = origins.len();
+    out.clear();
+    if !colored || k <= 1 {
+        out.resize(k, F::one());
+        return;
+    }
+    let mut r = vec![0.0_f64; k * k];
+    for a in 0..k {
+        r[a * k + a] = 1.0;
+        for b in (a + 1)..k {
+            let dz = origins[a][0].abs_diff(origins[b][0]);
+            let dy = origins[a][1].abs_diff(origins[b][1]);
+            let dx = origins[a][2].abs_diff(origins[b][2]);
+            if dz <= 4 && dy <= 4 && dx <= 4 {
+                let val = autocorr[dz][dy][dx].to_f64().unwrap_or(0.0);
+                r[a * k + b] = val;
+                r[b * k + a] = val;
+            }
+        }
+    }
+    out.reserve(k);
+    for g in 0..k {
+        let var = if g == 0 {
+            r.iter().sum::<f64>() / k as f64
+        } else {
+            let level = 1 << g.ilog2();
+            let width = k / level;
+            let start = (g - level) * width;
+            let half = width / 2;
+            let mut sum = 0.0_f64;
+            for da in 0..width {
+                let sa = if da < half { 1.0 } else { -1.0 };
+                let row = &r[(start + da) * k + start..(start + da) * k + start + width];
+                for (db, &rab) in row.iter().enumerate() {
+                    let sb = if db < half { 1.0 } else { -1.0 };
+                    sum += sa * sb * rab;
+                }
+            }
+            sum / width as f64
+        };
+        out.push(F::from_f64_c(var.max(0.25).sqrt()));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn hard_threshold<F: Bm3dFloat>(group: &mut Array4<F>, cutoff: F) -> F {
+    let k = group.dim().0;
+    let cube_len = group.len() / k.max(1);
+    let gamma = vec![F::one(); k];
+    let psd = vec![F::one(); cube_len];
+    hard_threshold_colored(group, cutoff, F::one(), F::one(), &gamma, &psd)
+}
+
+// Eq. 5, 8 and 14 (Maggioni et al. 2013).
+pub(super) fn hard_threshold_colored<F: Bm3dFloat>(
+    group: &mut Array4<F>,
+    sigma_group: F,
+    rel_sigma: F,
+    threshold: F,
+    gamma: &[F],
+    psd: &[F],
+) -> F {
+    let cube_len = psd.len();
+    let values = group.as_slice_mut().expect("contiguous 4D group");
+    let mut retained = 1_usize;
+    for (g, cube) in values.chunks_exact_mut(cube_len).enumerate() {
+        let base = threshold * sigma_group * gamma[g];
+        let skip = usize::from(g == 0);
+        for (coeff, &p) in cube.iter_mut().zip(psd).skip(skip) {
+            if coeff.abs() < base * p {
+                *coeff = F::zero();
+            } else if *coeff != F::zero() {
+                retained += 1;
+            }
+        }
+    }
+    let inv = F::one() / F::usize_as(retained);
+    if rel_sigma == F::one() || rel_sigma <= F::zero() {
+        inv
+    } else {
+        inv / (rel_sigma * rel_sigma)
+    }
+}
+
+#[cfg(test)]
 pub(super) fn wiener_filter<F: Bm3dFloat>(group: &mut Array4<F>, pilot: &Array4<F>, sigma: F) -> F {
-    let mut squared_gain = F::zero();
-    for (observed, &estimate) in group.iter_mut().zip(pilot) {
-        let amplitude = estimate.abs();
-        let scale = amplitude.max(sigma);
-        let signal = (amplitude / scale).powi(2);
-        let noise = (sigma / scale).powi(2);
-        let gain = signal / (signal + noise);
-        *observed *= gain;
-        squared_gain += gain * gain;
+    let k = group.dim().0;
+    let cube_len = group.len() / k.max(1);
+    let gamma = vec![F::one(); k];
+    let psd = vec![F::one(); cube_len];
+    wiener_filter_colored(group, pilot, sigma, F::one(), &gamma, &psd)
+}
+
+// Eq. 10–12 and 15–16 (Maggioni et al. 2013).
+pub(super) fn wiener_filter_colored<F: Bm3dFloat>(
+    group: &mut Array4<F>,
+    pilot: &Array4<F>,
+    sigma_group: F,
+    rel_sigma: F,
+    gamma: &[F],
+    psd: &[F],
+) -> F {
+    let cube_len = psd.len();
+    let obs_slice = group.as_slice_mut().expect("contiguous noisy group");
+    let pil_slice = pilot.as_slice().expect("contiguous pilot group");
+    let unit_rel = rel_sigma == F::one();
+    let mut weighted_gain_sq = F::zero();
+    for ((g, obs_cube), pil_cube) in obs_slice
+        .chunks_exact_mut(cube_len)
+        .enumerate()
+        .zip(pil_slice.chunks_exact(cube_len))
+    {
+        let gg = gamma[g];
+        let row_sigma = sigma_group * gg;
+        let row_rel = rel_sigma * gg;
+        for ((observed, &estimate), &p) in obs_cube.iter_mut().zip(pil_cube).zip(psd) {
+            let sigma_gk = row_sigma * p;
+            let amplitude = estimate.abs();
+            let scale = amplitude.max(sigma_gk);
+            if scale == F::zero() {
+                *observed = F::zero();
+                continue;
+            }
+            let signal = (amplitude / scale).powi(2);
+            let noise = (sigma_gk / scale).powi(2);
+            let gain = signal / (signal + noise);
+            *observed *= gain;
+            if unit_rel && gg == F::one() && p == F::one() {
+                weighted_gain_sq += gain * gain;
+            } else {
+                let rel_gk = row_rel * p;
+                weighted_gain_sq += (rel_gk * gain).powi(2);
+            }
+        }
     }
     let negligible_weight = F::from_f64_c(1e-20);
-    if squared_gain <= negligible_weight {
+    if weighted_gain_sq <= negligible_weight {
         group.fill(F::zero());
-        // A positive fallback preserves zero wherever only negligible groups contribute.
         return negligible_weight;
     }
-    F::one() / squared_gain
+    F::one() / weighted_gain_sq
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bm4d::estimate_noise_sigma_3d;
     use rand::{SeedableRng, rngs::StdRng};
     use rand_distr::{Distribution, StandardNormal};
 
@@ -495,10 +726,69 @@ mod tests {
     }
 
     #[test]
-    fn sigma_estimator_is_within_ten_percent() {
+    fn sigma_estimator_is_within_ten_percent_even_with_circular_zero_padding() {
         let sigma = 0.3;
-        let volume = white_noise(32, sigma);
+        let mut volume = white_noise(32, sigma);
         assert!((estimate_noise_sigma_3d(volume.view()) / sigma - 1.0).abs() < 0.1);
+        for ((_, y, x), v) in volume.indexed_iter_mut() {
+            let dy = y as f64 - 15.5;
+            let dx = x as f64 - 15.5;
+            if dy * dy + dx * dx > 15.5 * 15.5 {
+                *v = 0.0;
+            }
+        }
+        assert!((estimate_noise_sigma_3d(volume.view()) / sigma - 1.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn sigma_estimator_recovers_total_sd_of_correlated_noise() {
+        let raw = white_noise(48, 1.0);
+        let mut corr = Array3::<f64>::zeros((44, 44, 44));
+        for z in 0..44 {
+            for y in 0..44 {
+                for x in 0..44 {
+                    corr[[z, y, x]] = 0.6 * raw[[z + 1, y + 1, x + 1]]
+                        + 0.2
+                            * (raw[[z + 1, y + 1, x]]
+                                + raw[[z + 1, y + 1, x + 2]]
+                                + raw[[z + 1, y, x + 1]]
+                                + raw[[z + 1, y + 2, x + 1]]);
+                }
+            }
+        }
+        let mean = corr.mean().unwrap();
+        let true_sd = corr.mapv(|v| (v - mean).powi(2)).mean().unwrap().sqrt();
+        let est = estimate_noise_sigma_3d(corr.view());
+        assert!((est / true_sd - 1.0).abs() < 0.12, "{est} vs {true_sd}");
+    }
+
+    #[test]
+    fn correlated_noise_is_suppressed_without_explicit_sigma() {
+        let raw = white_noise(20, 0.15);
+        let mut volume = Array3::<f64>::zeros((16, 16, 16));
+        for z in 0..16 {
+            for y in 0..16 {
+                for x in 0..16 {
+                    let signal = if x >= 8 { 1.0 } else { 0.0 };
+                    volume[[z, y, x]] = signal
+                        + 0.6 * raw[[z + 1, y + 1, x + 1]]
+                        + 0.25 * (raw[[z + 1, y + 1, x]] + raw[[z + 1, y + 1, x + 2]]);
+                }
+            }
+        }
+        let mut config = Bm4dConfig::<f64>::default();
+        for stage in [&mut config.hard, &mut config.wiener] {
+            stage.search_window = 5;
+            stage.max_matches = 8;
+        }
+        let denoised = bm4d_denoise(volume.view(), &config, None).unwrap();
+        for (range, target) in [(0..4, 0.0), (12..16, 1.0)] {
+            let in_sub = volume.slice(ndarray::s![.., .., range.clone()]);
+            let out_sub = denoised.slice(ndarray::s![.., .., range]);
+            let in_mse = in_sub.mapv(|v| (v - target).powi(2)).mean().unwrap();
+            let out_mse = out_sub.mapv(|v| (v - target).powi(2)).mean().unwrap();
+            assert!(out_mse < 0.25 * in_mse, "{out_mse} vs {in_mse}");
+        }
     }
 
     #[test]

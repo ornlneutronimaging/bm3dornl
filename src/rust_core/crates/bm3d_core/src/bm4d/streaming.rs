@@ -8,8 +8,8 @@ use crate::{
 };
 
 use super::{
-    Bm4dConfig, Bm4dStageParams, ProgressCallback, check_nonnegative, collect_noise_band,
-    noise_band_sigma, noise_sample_start,
+    Bm4dConfig, Bm4dStageParams, ProgressCallback, check_nonnegative,
+    noise::NoiseProfile,
     reference::{finite_estimate, report_progress},
     stage::Stage,
 };
@@ -85,6 +85,9 @@ pub fn bm4d_denoise_streaming<F: Bm3dFloat>(
         return Err("volume intensity range must be finite".into());
     }
     let normalize = |value: F| (value - origin) / span;
+    if min != max && (!normalize(min).is_finite() || !normalize(max).is_finite()) {
+        return Err("normalized volume intensities must be finite".into());
+    }
     let mut read_normalized = |planes| -> Result<Array3<F>, String> {
         let mut slab = read(planes)?;
         slab.mapv_inplace(normalize);
@@ -93,27 +96,31 @@ pub fn bm4d_denoise_streaming<F: Bm3dFloat>(
         }
         Ok(slab)
     };
-    let sigma = if min == max {
-        F::zero()
+    let noise = if min == max {
+        NoiseProfile::white(
+            depth,
+            F::zero(),
+            config.hard.cube_size,
+            config.wiener.cube_size,
+        )
     } else if config.sigma > F::zero() {
-        config.sigma / span
+        NoiseProfile::white(
+            depth,
+            config.sigma / span,
+            config.hard.cube_size,
+            config.wiener.cube_size,
+        )
     } else {
-        let pairs = depth / 2;
-        let samples = pairs.min(16);
-        let mut band = Vec::with_capacity(samples * (rows / 2) * (cols / 2));
-        if rows >= 2 && cols >= 2 {
-            for sample in 0..samples {
-                let z = noise_sample_start(sample, pairs, samples);
-                let planes = read_normalized(z..z + 2)?;
-                if !collect_noise_band(planes.view(), &mut band) {
-                    return Err("normalized sigma must be finite and nonnegative".into());
-                }
-            }
-        }
-        noise_band_sigma(band)
+        NoiseProfile::estimate_streaming(
+            shape,
+            slab_depth,
+            config.hard.cube_size,
+            config.wiener.cube_size,
+            &mut read_normalized,
+        )?
     };
-    check_nonnegative(sigma, "normalized sigma")?;
-    if sigma == F::zero() {
+    check_nonnegative(noise.sigma_global, "normalized sigma")?;
+    if noise.sigma_global == F::zero() {
         report_progress(progress, total, total)?;
         for planes in slabs(depth, slab_depth) {
             let slab = read(planes.clone())?;
@@ -121,9 +128,12 @@ pub fn bm4d_denoise_streaming<F: Bm3dFloat>(
         }
         return Ok(());
     }
-    if !normalize(min).is_finite() || !normalize(max).is_finite() {
-        return Err("normalized volume intensities must be finite".into());
-    }
+
+    let defaults = Bm4dConfig::<F>::default();
+    let adapted = config.adapted_for_noise(noise.sigma_global);
+    let adapt_hard = config.hard.match_threshold == defaults.hard.match_threshold;
+    let adapt_wiener = config.wiener.match_threshold == defaults.wiener.match_threshold;
+
     let mut completed = 0;
     let mut pilot = RollingPilot::new(rows, cols, depth, slab_depth, wiener.halo);
     for output in slabs(depth, slab_depth) {
@@ -135,9 +145,14 @@ pub fn bm4d_denoise_streaming<F: Bm3dFloat>(
                 noisy.view(),
                 noisy.view(),
                 Bm3dMode::HardThreshold,
-                sigma,
-                &config.hard,
-                config.threshold,
+                noise.sigma_global,
+                &noise.sigma_z[input.clone()],
+                &noise.psd_hard,
+                &noise.autocorr,
+                noise.colored,
+                adapt_hard,
+                &adapted.hard,
+                adapted.threshold,
             );
             hard.run(stage, &basic, input.start, &mut completed, total, progress)
         })?;
@@ -146,9 +161,14 @@ pub fn bm4d_denoise_streaming<F: Bm3dFloat>(
             noisy.view(),
             pilot.view(&support),
             Bm3dMode::Wiener,
-            sigma,
-            &config.wiener,
-            config.threshold,
+            noise.sigma_global,
+            &noise.sigma_z[support.clone()],
+            &noise.psd_wiener,
+            &noise.autocorr,
+            noise.colored,
+            adapt_wiener,
+            &adapted.wiener,
+            adapted.threshold,
         );
         let slab = wiener.run(
             stage,
@@ -254,7 +274,6 @@ struct RollingPilot<F> {
 
 impl<F: Bm3dFloat> RollingPilot<F> {
     fn new(rows: usize, cols: usize, depth: usize, slab_depth: usize, halo: usize) -> Self {
-        // Allow the Wiener support plus the tail of the last generated HT slab.
         let planes = (slab_depth.saturating_add(halo))
             .saturating_mul(2)
             .min(depth);

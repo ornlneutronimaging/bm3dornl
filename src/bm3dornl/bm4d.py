@@ -1,4 +1,4 @@
-"""Volumetric denoising for additive white Gaussian noise."""
+"""Volumetric denoising for additive Gaussian noise."""
 
 from mmap import mmap
 from operator import index
@@ -19,7 +19,12 @@ def _backing_memmap(array):
 
     if array is None or isinstance(array, (bytes, bytearray)):
         return None
-    if isinstance(array, mmap) and mapping is not None and array is mapping._mmap and not array.closed:
+    if (
+        isinstance(array, mmap)
+        and mapping is not None
+        and array is mapping._mmap
+        and not array.closed
+    ):
         return mapping
     raise ValueError("cannot establish the backing file of the input or output buffer")
 
@@ -50,8 +55,9 @@ def bm4d_denoise(
         Keep the input unchanged until filtering completes. When using out,
         the backing store of any input buffer must be identifiable.
     sigma : float or None
-        White-noise standard deviation in data units. None or zero estimates
-        sigma from the volume. A zero estimate leaves the volume unchanged.
+        Noise standard deviation in data units. None or zero estimates the
+        noise level and 3D spectrum from the volume. A zero estimate leaves
+        the volume unchanged.
     profile : {"normal", "modified"}
         Selects the stage defaults from Table I of Maggioni et al. (2013).
     cube_size : int or None
@@ -137,7 +143,11 @@ def bm4d_denoise(
         if not (out.flags.c_contiguous or out.flags.f_contiguous):
             raise ValueError("out must be C- or Fortran-contiguous")
         destination = _backing_memmap(out)
-        if destination is None or not out.flags.writeable or destination.mode not in ("r+", "w+"):
+        if (
+            destination is None
+            or not out.flags.writeable
+            or destination.mode not in ("r+", "w+")
+        ):
             raise ValueError("out must be a writable memmap backed by a writable file")
         if out.shape != volume.shape or out.dtype != np.dtype(precision):
             raise ValueError("out must match the input shape and selected dtype")
@@ -148,7 +158,9 @@ def bm4d_denoise(
             try:
                 overlaps = samefile(source.filename, destination.filename)
             except OSError as exc:
-                raise ValueError("cannot establish that input and out use separate files") from exc
+                raise ValueError(
+                    "cannot establish that input and out use separate files"
+                ) from exc
             if overlaps:
                 raise ValueError("out must use a separate file from the input")
 
