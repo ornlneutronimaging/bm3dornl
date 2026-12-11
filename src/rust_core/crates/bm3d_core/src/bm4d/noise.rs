@@ -962,7 +962,7 @@ impl SpectrumSums {
         let total: f64 = weight.iter().sum();
         let mut ratio = vec![1.0_f64; cy * cx * 16];
         let mut valid = vec![false; cy * cx];
-        let mut split_sq = 0.0_f64;
+        let mut split_sq = [0.0_f64; 16];
         for cell in 0..cy * cx {
             if self.counts[cell].iter().any(|&n| n < MIN_SPECTRUM_CUBES) {
                 continue;
@@ -980,7 +980,7 @@ impl SpectrumSums {
             }
             for mode in 0..16 {
                 ratio[cell * 16 + mode] = 0.5 * (halves[0][mode] + halves[1][mode]);
-                split_sq += (halves[0][mode] - halves[1][mode]).powi(2);
+                split_sq[mode] += (halves[0][mode] - halves[1][mode]).powi(2);
             }
             valid[cell] = true;
         }
@@ -989,7 +989,7 @@ impl SpectrumSums {
             return None;
         }
         // Each mode is referred to its mean over cells, so the volume spectrum is unchanged.
-        let mut spread = 0.0_f64;
+        let (mut spread, mut sampling) = (0.0_f64, 0.0_f64);
         for mode in 0..16 {
             let mean = (0..cy * cx)
                 .filter(|&cell| valid[cell])
@@ -1000,9 +1000,10 @@ impl SpectrumSums {
                 ratio[cell * 16 + mode] /= mean;
                 spread += (ratio[cell * 16 + mode] - 1.0).powi(2);
             }
+            sampling += split_sq[mode] / (mean * mean);
         }
         let terms = (16 * cells) as f64;
-        let (spread, sampling) = (spread / terms, split_sq / terms / 4.0);
+        let (spread, sampling) = (spread / terms, sampling / terms / 4.0);
         if !spread.is_finite() || spread <= 4.0 * sampling {
             return None;
         }

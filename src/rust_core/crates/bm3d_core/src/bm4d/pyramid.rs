@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use ndarray::{Array3, ArrayView3, Axis, concatenate, s};
+use rayon::prelude::*;
 
 use crate::Bm3dFloat;
 
@@ -11,17 +12,30 @@ pub(super) const MIN_PYRAMID_EDGE: usize = 32;
 pub(super) fn bin2<F: Bm3dFloat>(volume: ArrayView3<F>) -> Array3<F> {
     let (depth, rows, cols) = volume.dim();
     let eighth = F::from_f64_c(0.125);
-    Array3::from_shape_fn((depth / 2, rows / 2, cols / 2), |(z, y, x)| {
-        let mut sum = F::zero();
-        for dz in 0..2 {
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    sum += volume[[2 * z + dz, 2 * y + dy, 2 * x + dx]];
+    let dim = (depth / 2, rows / 2, cols / 2);
+    let planes: Vec<Vec<F>> = (0..dim.0)
+        .into_par_iter()
+        .map(|z| {
+            let mut plane = Vec::with_capacity(dim.1 * dim.2);
+            for y in 0..dim.1 {
+                for x in 0..dim.2 {
+                    let mut mean = F::zero();
+                    for dz in 0..2 {
+                        for dy in 0..2 {
+                            for dx in 0..2 {
+                                // Scaled first so a finite block mean cannot overflow.
+                                mean += volume[[2 * z + dz, 2 * y + dy, 2 * x + dx]] * eighth;
+                            }
+                        }
+                    }
+                    plane.push(mean);
                 }
             }
-        }
-        sum * eighth
-    })
+            plane
+        })
+        .collect();
+    Array3::from_shape_vec(dim, planes.into_iter().flatten().collect())
+        .expect("one value per binned voxel")
 }
 
 // Nearest and second-nearest coarse cell of fine index `i`, clamped to `n` cells.
@@ -50,21 +64,41 @@ pub(super) fn upsample2<F: Bm3dFloat>(
     let (near, far) = (F::from_f64_c(0.75), F::from_f64_c(0.25));
     let ys: Vec<_> = (0..rows).map(|y| taps(y, coarse_rows)).collect();
     let xs: Vec<_> = (0..cols).map(|x| taps(x, coarse_cols)).collect();
-    let start = planes.start;
-    Array3::from_shape_fn((planes.len(), rows, cols), |(z, y, x)| {
-        let (z0, z1) = taps(start + z, depth);
-        let (y0, y1) = ys[y];
-        let (x0, x1) = xs[x];
-        let line = |zi: usize, yi: usize| near * coarse[[zi, yi, x0]] + far * coarse[[zi, yi, x1]];
-        let plane = |zi: usize| near * line(zi, y0) + far * line(zi, y1);
-        near * plane(z0) + far * plane(z1)
-    })
+    let values: Vec<Vec<F>> = planes
+        .clone()
+        .into_par_iter()
+        .map(|z| {
+            let (z0, z1) = taps(z, depth);
+            let mut out = Vec::with_capacity(rows * cols);
+            for &(y0, y1) in &ys {
+                for &(x0, x1) in &xs {
+                    let line = |zi: usize, yi: usize| {
+                        near * coarse[[zi, yi, x0]] + far * coarse[[zi, yi, x1]]
+                    };
+                    let plane = |zi: usize| near * line(zi, y0) + far * line(zi, y1);
+                    out.push(near * plane(z0) + far * plane(z1));
+                }
+            }
+            out
+        })
+        .collect();
+    Array3::from_shape_vec(
+        (planes.len(), rows, cols),
+        values.into_iter().flatten().collect(),
+    )
+    .expect("one value per fine voxel")
 }
 
 /// Replaces scales of two voxels and above in fine planes with the coarse estimate.
 ///
 /// Fine planes arrive in order; a plane is released once both coarse planes it interpolates
-/// between are known (Facciolo et al. 2017, SIAM J. Imaging Sci. 10(3), Eq. 3 with full band).
+/// between are known. The correction is interpolated trilinearly, so the 2x binned result
+/// is the coarse estimate smoothed with weights 1/8, 3/4, 1/8 per axis, not the estimate itself.
+///
+/// # References
+///
+/// Burt and Adelson 1983, IEEE Trans. Commun. 31(4);
+/// Facciolo, Pierazzo and Morel 2017, SIAM J. Imaging Sci. 10(3).
 pub(super) struct Recomposer<F> {
     // Coarse estimate; planes below `done` hold the estimate minus the binned fine estimate.
     correction: Array3<F>,

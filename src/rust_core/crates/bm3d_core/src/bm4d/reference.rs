@@ -130,6 +130,15 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
     let adapt_hard = adaptation.adapt_hard_match_threshold;
     let adapt_wiener = adaptation.adapt_wiener_match_threshold;
 
+    let coarse = if multiscale_applies(config, adaptation, noisy.dim()) {
+        let waiting = |_: usize, _: usize| report_progress(progress, 0, total);
+        let binned = bin2(noisy.view()).mapv_into(|value| value * range + origin);
+        let coarse = denoise_with(binned.view(), config, adaptation, Some(&waiting), stage)?;
+        Some(coarse.mapv_into(|value| (value - origin) / range))
+    } else {
+        None
+    };
+
     let hard_progress = |completed, _| report_progress(progress, completed, total);
     let wiener_progress = |completed, _| report_progress(progress, hard_count + completed, total);
     let basic = stage(
@@ -153,14 +162,12 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         Some(&wiener_progress),
     )?;
     let (depth, rows, cols) = noisy.dim();
-    let estimate = if multiscale_applies(config, adaptation, noisy.dim()) {
-        let coarse = bin2(noisy.view()).mapv_into(|value| value * range + origin);
-        let mut correction = denoise_with(coarse.view(), config, adaptation, None, stage)?
-            .mapv_into(|value| (value - origin) / range);
-        correction -= &bin2(estimate.view());
-        estimate + upsample2(correction.view(), 0..depth, rows, cols)
-    } else {
-        estimate
+    let estimate = match coarse {
+        Some(mut correction) => {
+            correction -= &bin2(estimate.view());
+            estimate + upsample2(correction.view(), 0..depth, rows, cols)
+        }
+        None => estimate,
     };
     finite_estimate(estimate.mapv(|value| value * range + origin))
 }
@@ -385,15 +392,21 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
     )
 }
 
-/// Whether a 2x binned level is filtered first: estimated noise and at least 32 voxels per axis.
+/// Whether a 2x binned level is filtered first.
+///
+/// Needs an estimated sigma, at least 32 voxels per axis, and a binned volume that holds
+/// the stage cubes, counting the 5-voxel cube the adaptation may select.
 pub(super) fn multiscale_applies<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     adaptation: Bm4dAdaptation,
     (depth, rows, cols): (usize, usize, usize),
 ) -> bool {
+    let edge = depth.min(rows).min(cols);
+    let cube = config.hard.cube_size.max(config.wiener.cube_size).max(5);
     adaptation.multiscale
         && config.sigma == F::zero()
-        && depth.min(rows).min(cols) >= MIN_PYRAMID_EDGE
+        && edge >= MIN_PYRAMID_EDGE
+        && edge / 2 >= cube
 }
 
 pub(super) fn kaiser_beta() -> f64 {
@@ -1163,6 +1176,9 @@ mod tests {
         config.slab_depth = 5;
         let auto = Bm4dAdaptation::normal_defaults();
         assert!(multiscale_applies(&config, auto, volume.dim()));
+        let mut wide = config;
+        wide.hard.cube_size = 32;
+        assert!(!multiscale_applies(&wide, auto, volume.dim()));
         let fast =
             crate::bm4d::bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
         let oracle = bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
