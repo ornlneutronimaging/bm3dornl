@@ -265,7 +265,10 @@ pub fn estimate_noise_sigma_3d<F: Bm3dFloat>(volume: ArrayView3<F>) -> F {
             .unwrap_or_else(|_| F::nan());
     }
     match estimate_3d_dct_spectrum((depth, rows, cols), 4, 16, &mut read) {
-        Ok(DctSpectrum::Estimated { sigma, .. }) => F::from_f64_c(sigma),
+        Ok(DctSpectrum::Estimated { sigma, .. }) => {
+            let value = F::from_f64_c(sigma);
+            if value.is_finite() { value } else { F::nan() }
+        }
         Ok(DctSpectrum::TooFewCubes) => {
             estimate_haar_streaming((depth, rows, cols), &mut read).unwrap_or_else(|_| F::nan())
         }
@@ -336,14 +339,39 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     let total_xy = ny * nx;
     let bytes_per_cube = len.saturating_mul(std::mem::size_of::<f64>()).max(8);
     let max_blocks_per_slab =
-        (MAX_SPECTRUM_BYTES / samples.max(1) / bytes_per_cube).clamp(1, MAX_BLOCKS_PER_SLAB);
-    let stride = ((total_xy as f64 / max_blocks_per_slab as f64).sqrt().ceil() as usize).max(1);
-    let gy = ny.div_ceil(stride);
-    let gx = nx.div_ceil(stride);
+        (MAX_SPECTRUM_BYTES / samples.max(1) / bytes_per_cube).min(MAX_BLOCKS_PER_SLAB);
+    if max_blocks_per_slab == 0 {
+        return Ok(DctSpectrum::TooFewCubes);
+    }
+    let common_stride =
+        ((total_xy as f64 / max_blocks_per_slab as f64).sqrt().ceil() as usize).max(1);
+    let mut stride_y = common_stride.min(ny);
+    let max_gx = (max_blocks_per_slab / ny.div_ceil(stride_y).max(1)).max(1);
+    let mut stride_x = common_stride.max(nx.div_ceil(max_gx)).min(nx);
+    while ny.div_ceil(stride_y) * nx.div_ceil(stride_x) > max_blocks_per_slab {
+        if ny.div_ceil(stride_y) >= nx.div_ceil(stride_x) && stride_y < ny {
+            stride_y += 1;
+        } else if stride_x < nx {
+            stride_x += 1;
+        } else {
+            break;
+        }
+    }
+    let gy = ny.div_ceil(stride_y);
+    let gx = nx.div_ceil(stride_x);
+    let Some(sampled_cubes) = samples.checked_mul(gy).and_then(|n| n.checked_mul(gx)) else {
+        return Ok(DctSpectrum::TooFewCubes);
+    };
+    let Some(total_bytes) = sampled_cubes.checked_mul(bytes_per_cube) else {
+        return Ok(DctSpectrum::TooFewCubes);
+    };
+    if sampled_cubes < MIN_DCT_CUBES || total_bytes > MAX_SPECTRUM_BYTES {
+        return Ok(DctSpectrum::TooFewCubes);
+    }
     let basis = dct::<f64>(size);
 
     // Store each sampled cube once in a flat buffer and select subsets by cube index.
-    let mut coeffs_flat = Vec::with_capacity(samples * gy * gx * len);
+    let mut coeffs_flat = Vec::with_capacity(sampled_cubes * len);
     let mut active_indices = Vec::new();
     let mut quiet_indices = Vec::new();
     let mut plane_active_counts = Vec::with_capacity(samples);
@@ -361,8 +389,8 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
         let mut slab_act = Vec::with_capacity(gy * gx);
         let mut slab_active = 0_usize;
 
-        for by in (0..ny).step_by(stride) {
-            for bx in (0..nx).step_by(stride) {
+        for by in (0..ny).step_by(stride_y) {
+            for bx in (0..nx).step_by(stride_x) {
                 let y0 = by * size;
                 let x0 = bx * size;
                 let half = (size / 2).max(1);
@@ -435,12 +463,7 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     }
     let max_ac = sigmas[1..].iter().copied().fold(0.0_f64, f64::max);
     if max_ac <= 0.0 {
-        return Ok(DctSpectrum::Estimated {
-            sigma: 0.0,
-            shrunk_var: vec![1.0; len],
-            alpha: 0.0,
-            median_active,
-        });
+        return Ok(DctSpectrum::TooFewCubes);
     }
 
     // Separable low-frequency extrapolation for the 3D DC variance, scaled by max_ac.
@@ -717,7 +740,11 @@ fn estimate_haar_streaming<F: Bm3dFloat>(
     if band.is_empty() {
         return Ok(F::zero());
     }
-    Ok(F::from_f64_c(mad_f64(&mut band)? / GAUSSIAN_MAD_SCALE))
+    let sigma = F::from_f64_c(mad_f64(&mut band)? / GAUSSIAN_MAD_SCALE);
+    if !sigma.is_finite() {
+        return Err("normalized sigma must be finite and nonnegative".into());
+    }
+    Ok(sigma)
 }
 
 fn mad_f64(values: &mut [f64]) -> Result<f64, String> {

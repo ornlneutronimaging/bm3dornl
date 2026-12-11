@@ -948,6 +948,61 @@ mod tests {
     }
 
     #[test]
+    fn dc_only_cache_fallback_recomputes_ac_and_matches_oracle() {
+        let volume = Array3::from_shape_fn((6, 6, 8), |(z, y, x)| {
+            ((z * 19 + y * 37 + x * 11) as f64 * 0.7).sin()
+        });
+        let size = 4;
+        let spatial = dct::<f64>(size);
+        let sigmas = vec![0.01; volume.dim().0];
+        let psd = vec![1.0; 64];
+        let mut autocorr = [[[0.0; 5]; 5]; 5];
+        autocorr[0][0][0] = 1.0;
+        let ctx = test_ctx(&spatial, &sigmas, &psd, &autocorr);
+        let references = [&[0, 1][..], &[0, 1][..], &[0, 2][..]];
+        let params = Bm4dStageParams {
+            cube_size: size,
+            search_window: 5,
+            max_matches: 8,
+            match_threshold: 2.0,
+            ..Bm4dStageParams::default()
+        };
+        // Metadata for 3*3*5 = 45 origins is 45 * 25 = 1125 bytes; budget 2400 enables metadata
+        // with room for only ~33 f64 AC coefficients, forcing later candidates into ready == 2.
+        let mut table =
+            TilePrethreshold::with_byte_budget(volume.shape(), references, 2, size, 2400);
+        assert!(table.enabled);
+        let mut matches = Vec::new();
+        let mut origins = Vec::new();
+        let mut ref_buf = Vec::new();
+        for reference in [[0, 0, 0], [1, 1, 2]] {
+            group_origins_pruned(
+                volume.view(),
+                reference,
+                &params,
+                Bm3dMode::HardThreshold,
+                &ctx,
+                None,
+                Some(&mut table),
+                &mut ref_buf,
+                &mut matches,
+                &mut origins,
+            );
+            assert!(table.ready.contains(&2));
+            assert_eq!(
+                origins,
+                group_origins(
+                    volume.view(),
+                    reference,
+                    &params,
+                    Bm3dMode::HardThreshold,
+                    &ctx,
+                )
+            );
+        }
+    }
+
+    #[test]
     fn wiener_size_five_distance_conversion_matches_at_strict_cutoff() {
         let mut volume = Array3::<f64>::zeros((5, 5, 6));
         volume[[0, 0, 5]] = 3.0 / 1024.0;

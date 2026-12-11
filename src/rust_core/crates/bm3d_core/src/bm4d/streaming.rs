@@ -126,14 +126,15 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
         }
         Ok(slab)
     };
-    let noise = if min == max {
-        NoiseProfile::white(
-            depth,
-            F::zero(),
-            config.hard.cube_size,
-            config.wiener.cube_size,
-        )
-    } else if config.sigma > F::zero() {
+    if min == max {
+        report_progress(progress, total, total)?;
+        for planes in slabs(depth, slab_depth) {
+            let slab = read(planes.clone())?;
+            write(planes, slab)?;
+        }
+        return Ok(());
+    }
+    let noise = if config.sigma > F::zero() {
         NoiseProfile::white(
             depth,
             config.sigma / span,

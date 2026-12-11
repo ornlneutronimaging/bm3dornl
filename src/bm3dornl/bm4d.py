@@ -57,7 +57,8 @@ def bm4d_denoise(
     sigma : float or None
         Noise standard deviation in data units. None or zero estimates the
         noise level and 3D spectrum, falling back to a scalar Haar
-        white-noise estimate on short volumes. Zero leaves the volume unchanged.
+        white-noise estimate on short volumes. If the estimated noise level is
+        zero, the volume is returned unchanged.
     profile : {"normal", "modified"}
         Selects the stage defaults from Table I of Maggioni et al. (2013).
     cube_size : int or None
@@ -68,9 +69,13 @@ def bm4d_denoise(
     search_window : int
         Positive odd edge length of the search cube.
     max_matches : int or None
-        Positive cap on group size. None uses the selected profile's caps.
+        Positive cap on group size. None uses the profile caps (16 and 32 for
+        normal, raising stage one to 32 when sigma over the working intensity
+        span reaches 0.08; 32 for both modified stages).
     threshold : float or None
-        Nonnegative hard-threshold multiplier. None uses the profile default.
+        Nonnegative hard-threshold multiplier. None uses the profile default
+        (2.7 for normal, rising to 2.8 when sigma over the working intensity
+        span reaches 0.08; 2.8 for modified).
     signal_range : float or None
         Positive intensity span in data units, anchored at zero. With None,
         the 1st and 99th percentiles set the normalization endpoints.

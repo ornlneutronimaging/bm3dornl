@@ -168,6 +168,12 @@ fn robust_normalization<F: Bm3dFloat>(volume: ArrayView3<F>, min: F, max: F) -> 
 /// Filter a volume on its current intensity scale, with white-noise sigma on that scale.
 /// Hard thresholding uses the noisy volume for matching and filtering. Wiener
 /// uses the pilot for matching and shrinkage, and filters the noisy cubes.
+struct StagePreflight<'a, F> {
+    matching_volume: ArrayView3<'a, F>,
+    grid: [Vec<usize>; 3],
+    total: usize,
+}
+
 pub fn run_bm4d_stage<F: Bm3dFloat>(
     noisy: ArrayView3<F>,
     pilot: ArrayView3<F>,
@@ -177,6 +183,52 @@ pub fn run_bm4d_stage<F: Bm3dFloat>(
     threshold: F,
     progress: Option<&ProgressCallback<'_>>,
 ) -> Result<Array3<F>, String> {
+    let preflight = validate_stage_preflight(noisy, pilot, mode, sigma, params, threshold)?;
+    if sigma == F::zero() {
+        return identity(noisy, preflight.total, progress);
+    }
+    let noise = NoiseProfile::white(noisy.dim().0, sigma, params.cube_size, params.cube_size);
+    run_bm4d_stage_validated(
+        noisy, pilot, &preflight, mode, &noise, false, params, threshold, progress,
+    )
+}
+
+pub(super) fn run_bm4d_stage_with_noise<F: Bm3dFloat>(
+    noisy: ArrayView3<F>,
+    pilot: ArrayView3<F>,
+    mode: Bm3dMode,
+    noise: &NoiseProfile<F>,
+    adaptive_threshold: bool,
+    params: &Bm4dStageParams<F>,
+    threshold: F,
+    progress: Option<&ProgressCallback<'_>>,
+) -> Result<Array3<F>, String> {
+    let preflight =
+        validate_stage_preflight(noisy, pilot, mode, noise.sigma_global, params, threshold)?;
+    if noise.sigma_global == F::zero() {
+        return identity(noisy, preflight.total, progress);
+    }
+    run_bm4d_stage_validated(
+        noisy,
+        pilot,
+        &preflight,
+        mode,
+        noise,
+        adaptive_threshold,
+        params,
+        threshold,
+        progress,
+    )
+}
+
+fn validate_stage_preflight<'a, F: Bm3dFloat>(
+    noisy: ArrayView3<'a, F>,
+    pilot: ArrayView3<'a, F>,
+    mode: Bm3dMode,
+    sigma: F,
+    params: &Bm4dStageParams<F>,
+    threshold: F,
+) -> Result<StagePreflight<'a, F>, String> {
     params.validate()?;
     check_nonnegative(sigma, "sigma")?;
     check_nonnegative(threshold, "threshold")?;
@@ -201,18 +253,17 @@ pub fn run_bm4d_stage<F: Bm3dFloat>(
     {
         return Err("stage inputs must contain only finite values".into());
     }
-    if sigma == F::zero() {
-        return identity(noisy, total, progress);
-    }
-    let noise = NoiseProfile::white(noisy.dim().0, sigma, params.cube_size, params.cube_size);
-    run_bm4d_stage_with_noise(
-        noisy, pilot, mode, &noise, false, params, threshold, progress,
-    )
+    Ok(StagePreflight {
+        matching_volume,
+        grid,
+        total,
+    })
 }
 
-pub(super) fn run_bm4d_stage_with_noise<F: Bm3dFloat>(
+fn run_bm4d_stage_validated<F: Bm3dFloat>(
     noisy: ArrayView3<F>,
     pilot: ArrayView3<F>,
+    preflight: &StagePreflight<'_, F>,
     mode: Bm3dMode,
     noise: &NoiseProfile<F>,
     adaptive_threshold: bool,
@@ -220,34 +271,9 @@ pub(super) fn run_bm4d_stage_with_noise<F: Bm3dFloat>(
     threshold: F,
     progress: Option<&ProgressCallback<'_>>,
 ) -> Result<Array3<F>, String> {
-    params.validate()?;
-    check_nonnegative(noise.sigma_global, "sigma")?;
-    check_nonnegative(threshold, "threshold")?;
-    let matching_volume = match mode {
-        Bm3dMode::HardThreshold => {
-            check_haar_cube(params.cube_size)?;
-            noisy
-        }
-        Bm3dMode::Wiener => {
-            if noisy.dim() != pilot.dim() {
-                return Err("pilot dimensions must match the noisy volume".into());
-            }
-            pilot
-        }
-    };
-    let grid = reference_grid(noisy, params)?;
-    let total = reference_count(&grid);
-    if noisy
-        .iter()
-        .chain(matching_volume.iter())
-        .any(|value| !value.is_finite())
-    {
-        return Err("stage inputs must contain only finite values".into());
-    }
-    if noise.sigma_global == F::zero() {
-        return identity(noisy, total, progress);
-    }
-
+    let matching_volume = preflight.matching_volume;
+    let grid = &preflight.grid;
+    let total = preflight.total;
     let size = params.cube_size;
     // §III-A and Dabov et al. (2007) Table I: 3D DCT spatially, 1D Haar along the group axis.
     let spatial = dct(size);
@@ -903,7 +929,7 @@ mod tests {
 
     #[test]
     fn extreme_finite_dct_overflow_returns_err_and_nan_without_panic() {
-        let mut volume = Array3::from_elem((4, 4, 8), 1e308_f64);
+        let mut volume = Array3::from_elem((16, 16, 16), 1e308_f64);
         volume[[0, 0, 0]] = f64::from_bits(1e308_f64.to_bits() - 1);
         assert!(estimate_noise_sigma_3d(volume.view()).is_nan());
         let mut config = lean_config();
@@ -924,6 +950,30 @@ mod tests {
             bm4d_denoise(volume.view(), &lean_config(), None).unwrap(),
             volume
         );
+    }
+
+    #[test]
+    fn periodic_identical_dct_cubes_fall_back_to_haar_estimator() {
+        let volume = Array3::from_shape_fn((4, 8, 16), |(z, y, x)| {
+            let (lz, ly, lx) = (z % 4, y % 4, x % 4);
+            let amp = ((lz / 2) * 4 + (ly / 2) * 2 + (lx / 2) + 1) as f64;
+            let sign = if (lz + ly + lx) % 2 == 0 { 1.0 } else { -1.0 };
+            sign * amp
+        });
+        assert!(estimate_noise_sigma_3d(volume.view()) > 0.0);
+        assert_ne!(
+            bm4d_denoise(volume.view(), &lean_config(), None).unwrap(),
+            volume
+        );
+    }
+
+    #[test]
+    fn haar_overflow_in_f32_returns_nan_sentinel() {
+        let volume = Array3::from_shape_fn((2, 2, 4), |(z, y, x)| {
+            let flip = ((z + y + x) % 2 == 0) ^ (x >= 2);
+            if flip { f32::MAX } else { -f32::MAX }
+        });
+        assert!(estimate_noise_sigma_3d(volume.view()).is_nan());
     }
 
     #[test]
