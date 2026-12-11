@@ -576,7 +576,8 @@ impl<F: Bm3dFloat> PairCorrelation<F> {
         // Two cubes of a group are at most `search_window - 1` voxels apart on each axis.
         let extent = (n + 4).min(params.search_window);
         let entries = extent.checked_pow(3)?.checked_mul(n.checked_pow(3)?)?;
-        if !colored || params.max_matches < 2 || entries > MAX_PAIR_ENTRIES {
+        let single = params.max_matches < 2 || params.search_window < 2;
+        if !colored || single || entries > MAX_PAIR_ENTRIES {
             return None;
         }
         let spatial = dct::<F>(n);
@@ -1615,6 +1616,9 @@ mod tests {
         let mut single = params;
         single.max_matches = 1;
         assert!(PairCorrelation::for_stage(true, &white, &single).is_none());
+        let mut alone = params;
+        alone.search_window = 1;
+        assert!(PairCorrelation::for_stage(true, &white, &alone).is_none());
         let mut large = params;
         large.cube_size = 32;
         assert!(PairCorrelation::for_stage(true, &white, &large).is_none());
