@@ -198,28 +198,29 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
                         .collect();
                 plane_sigmas.extend(chunk?);
             }
-            let mean = plane_sigmas.iter().sum::<f64>() / depth as f64;
-            if mean > 0.0 && mean.is_finite() {
-                let var = plane_sigmas
+            let max_s = plane_sigmas.iter().copied().fold(0.0_f64, f64::max);
+            if max_s > 0.0 && max_s.is_finite() {
+                let scaled_mean =
+                    plane_sigmas.iter().map(|&s| s / max_s).sum::<f64>() / depth as f64;
+                let scaled_var = plane_sigmas
                     .iter()
-                    .map(|&s| (s - mean) * (s - mean))
+                    .map(|&s| (s / max_s - scaled_mean).powi(2))
                     .sum::<f64>()
                     / depth as f64;
-                let cv = var.sqrt() / mean;
-                let effective_blocks = (QUIET_GRADIENT_QUANTILE * median_active_4 as f64).max(32.0);
-                let cv_floor = 3.0 * 1.36 / (15.0 * effective_blocks).sqrt();
-                let max_s = plane_sigmas.iter().copied().fold(0.0_f64, f64::max);
-                let rms = if max_s > 0.0 {
-                    max_s
-                        * (plane_sigmas
-                            .iter()
-                            .map(|&s| (s / max_s).powi(2))
-                            .sum::<f64>()
-                            / depth as f64)
-                            .sqrt()
+                let cv = if scaled_mean > 0.0 {
+                    scaled_var.sqrt() / scaled_mean
                 } else {
                     0.0
                 };
+                let effective_blocks = (QUIET_GRADIENT_QUANTILE * median_active_4 as f64).max(32.0);
+                let cv_floor = 3.0 * 1.36 / (15.0 * effective_blocks).sqrt();
+                let rms = max_s
+                    * (plane_sigmas
+                        .iter()
+                        .map(|&s| (s / max_s).powi(2))
+                        .sum::<f64>()
+                        / depth as f64)
+                        .sqrt();
                 if !rms.is_finite() {
                     return Err("normalized sigma must be finite and nonnegative".into());
                 }
@@ -232,6 +233,8 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
                 } else {
                     sigma_z.fill(sigma_global);
                 }
+            } else if !max_s.is_finite() {
+                return Err("normalized sigma must be finite and nonnegative".into());
             }
         }
 
@@ -430,7 +433,8 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
         band.extend(selected.iter().map(|&idx| coeffs_flat[idx * len + k]));
         *slot = mad_f64(&mut band)? / GAUSSIAN_MAD_SCALE;
     }
-    if sigmas[1..].iter().all(|&s| s == 0.0) {
+    let max_ac = sigmas[1..].iter().copied().fold(0.0_f64, f64::max);
+    if max_ac <= 0.0 {
         return Ok(DctSpectrum::Estimated {
             sigma: 0.0,
             shrunk_var: vec![1.0; len],
@@ -439,21 +443,21 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
         });
     }
 
-    // Separable low-frequency extrapolation for the 3D DC variance.
+    // Separable low-frequency extrapolation for the 3D DC variance, scaled by max_ac.
     let idx = |kz: usize, ky: usize, kx: usize| (kz * size + ky) * size + kx;
-    let v100 = sigmas[idx(1, 0, 0)].powi(2);
-    let v010 = sigmas[idx(0, 1, 0)].powi(2);
-    let v001 = sigmas[idx(0, 0, 1)].powi(2);
-    let v110 = sigmas[idx(1, 1, 0)].powi(2);
-    let v101 = sigmas[idx(1, 0, 1)].powi(2);
-    let v011 = sigmas[idx(0, 1, 1)].powi(2);
+    let v100 = (sigmas[idx(1, 0, 0)] / max_ac).powi(2);
+    let v010 = (sigmas[idx(0, 1, 0)] / max_ac).powi(2);
+    let v001 = (sigmas[idx(0, 0, 1)] / max_ac).powi(2);
+    let v110 = (sigmas[idx(1, 1, 0)] / max_ac).powi(2);
+    let v101 = (sigmas[idx(1, 0, 1)] / max_ac).powi(2);
+    let v011 = (sigmas[idx(0, 1, 1)] / max_ac).powi(2);
     let s1 = (v100 + v010 + v001) / 3.0;
     let s2 = (v110 + v101 + v011) / 3.0;
     let dc_var = (if s2 > 0.0 { s1 * s1 / s2 } else { s1 })
         .max(v100)
         .max(v010)
         .max(v001);
-    sigmas[0] = dc_var.sqrt();
+    sigmas[0] = max_ac * dc_var.sqrt();
     if sigmas.iter().any(|s| !s.is_finite()) {
         return Err("normalized sigma must be finite and nonnegative".into());
     }
