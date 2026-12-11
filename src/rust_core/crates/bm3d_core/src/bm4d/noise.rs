@@ -12,7 +12,7 @@ const GAUSSIAN_MAD_SCALE: f64 = 0.6745;
 const MAD_VARIANCE_FLOOR: f64 = 8.16;
 const MAX_BLOCKS_PER_SLAB: usize = 4096;
 const MAX_SPECTRUM_BYTES: usize = 32 * 1024 * 1024;
-const MIN_PLANE_BLOCKS: usize = 256;
+pub(super) const MIN_PLANE_BLOCKS: usize = 256;
 const MIN_DCT_CUBES: usize = 8;
 // Quietest fraction of interior blocks ranked by orthogonal 4-neighbor DC gradient.
 const QUIET_GRADIENT_QUANTILE: f64 = 0.30;

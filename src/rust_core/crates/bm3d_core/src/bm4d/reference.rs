@@ -8,7 +8,7 @@ use crate::{
 use super::{
     Bm4dAdaptation, Bm4dConfig, Bm4dStageParams, check_haar_cube, check_nonnegative,
     matching::{MatchContext, Origin, group_origins},
-    noise::{NoiseProfile, SpatialNoiseField},
+    noise::{MIN_PLANE_BLOCKS, NoiseProfile, SpatialNoiseField},
     pyramid::{MIN_PYRAMID_EDGE, bin2, upsample2},
     transforms::{dct, haar, kaiser_window_3d, transform},
 };
@@ -395,7 +395,7 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
 /// Whether a 2x binned level is filtered first.
 ///
 /// Needs an estimated sigma, at least 32 voxels per axis, and a binned volume that holds
-/// the stage cubes, counting the 5-voxel cube the adaptation may select.
+/// the stage cubes (5 voxels after adaptation) and the 256 blocks per plane of the noise model.
 pub(super) fn multiscale_applies<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     adaptation: Bm4dAdaptation,
@@ -407,6 +407,7 @@ pub(super) fn multiscale_applies<F: Bm3dFloat>(
         && config.sigma == F::zero()
         && edge >= MIN_PYRAMID_EDGE
         && edge / 2 >= cube
+        && (rows / 8) * (cols / 8) >= MIN_PLANE_BLOCKS
 }
 
 pub(super) fn kaiser_beta() -> f64 {
@@ -1169,16 +1170,18 @@ mod tests {
 
     #[test]
     fn fast_path_matches_the_oracle_with_a_coarse_level() {
-        let volume = center_amplified(32, 32, 0.30, false);
+        let volume = center_amplified(32, 128, 0.30, false);
         let mut config = lean_config();
-        config.hard.search_window = 3;
-        config.wiener.search_window = 3;
+        config.hard.search_window = 1;
+        config.wiener.search_window = 1;
         config.slab_depth = 5;
         let auto = Bm4dAdaptation::normal_defaults();
         assert!(multiscale_applies(&config, auto, volume.dim()));
         let mut wide = config;
         wide.hard.cube_size = 32;
         assert!(!multiscale_applies(&wide, auto, volume.dim()));
+        // A binned plane of 60 x 60 voxels has 225 blocks, too few for the noise model.
+        assert!(!multiscale_applies(&config, auto, (32, 120, 120)));
         let fast =
             crate::bm4d::bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
         let oracle = bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
