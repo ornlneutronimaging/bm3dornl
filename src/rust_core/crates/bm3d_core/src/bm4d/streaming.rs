@@ -11,7 +11,7 @@ use super::{
     Bm4dAdaptation, Bm4dConfig, Bm4dStageParams, ProgressCallback, check_nonnegative,
     noise::NoiseProfile,
     pyramid::{Recomposer, bin2},
-    reference::{finite_estimate, multiscale_applies, report_progress},
+    reference::{PairCorrelation, finite_estimate, multiscale_applies, report_progress},
     stage::Stage,
 };
 
@@ -168,6 +168,8 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
     let total = hard.count + wiener.count;
     let adapt_hard = adaptation.adapt_hard_match_threshold;
     let adapt_wiener = adaptation.adapt_wiener_match_threshold;
+    let hard_pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, &adapted.hard);
+    let wiener_pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, &adapted.wiener);
 
     // The estimate of the 2x binned volume is held in memory: one eighth of the voxels.
     let mut recomposer = if multiscale_applies(config, adaptation, shape) {
@@ -208,6 +210,7 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
                 &noise.psd_hard,
                 &noise.autocorr,
                 noise.colored,
+                hard_pairs.as_ref(),
                 adapt_hard,
                 &adapted.hard,
                 adapted.threshold,
@@ -226,6 +229,7 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             &noise.psd_wiener,
             &noise.autocorr,
             noise.colored,
+            wiener_pairs.as_ref(),
             adapt_wiener,
             &adapted.wiener,
             adapted.threshold,

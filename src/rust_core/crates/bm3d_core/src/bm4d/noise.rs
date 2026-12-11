@@ -172,6 +172,10 @@ impl<F: Bm3dFloat> SpatialNoiseField<F> {
     /// It exceeds 1 where the noise of a column along z is coherent across the cube footprint.
     #[inline]
     pub fn column_excess(&self, [_, y, x]: [usize; 3], size: usize) -> f64 {
+        // The block ratio describes 4x4 means, which a smaller cube does not hold.
+        if size < 4 {
+            return 1.0;
+        }
         self.column.as_deref().map_or(1.0, |column| {
             (column.block_ratio(y, x, size) / column.voxel_ratio(y, x, size)).max(1.0)
         })
@@ -887,7 +891,7 @@ fn estimate_noise_field<F: Bm3dFloat>(
         return Ok((None, None, None));
     }
     let mut spectrum = SpectrumSums::new(gy, gx);
-    let mut columns = ColumnCounts::new(rows, cols);
+    let mut columns = ColumnCounts::new(depth, rows, cols);
     let bins = (gz / FIELD_BIN_SLABS).max(1);
     let basis = dct::<f64>(4);
     let mut values = vec![1.0_f64; bins * cy * cx];
@@ -1101,8 +1105,10 @@ struct ColumnCounts {
 }
 
 impl ColumnCounts {
-    fn new(rows: usize, cols: usize) -> Self {
-        let dims = if rows.min(cols) >= MIN_COLUMN_EDGE {
+    fn new(depth: usize, rows: usize, cols: usize) -> Self {
+        // Three plane pairs per 4-plane slab.
+        let samples = 3 * (depth / 4);
+        let dims = if rows.min(cols) >= MIN_COLUMN_EDGE && samples >= MIN_COLUMN_SAMPLES as usize {
             [rows, cols]
         } else {
             [0, 0]

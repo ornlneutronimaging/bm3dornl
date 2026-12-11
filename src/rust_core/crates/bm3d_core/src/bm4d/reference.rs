@@ -16,6 +16,8 @@ use super::{
 pub type ProgressCallback<'a> = dyn Fn(usize, usize) -> Result<(), String> + 'a;
 
 const KAISER_BETA: f64 = 2.0;
+// Largest pair-correlation table: 64 MiB of f32.
+const MAX_PAIR_ENTRIES: usize = 1 << 24;
 
 /// Denoise a volume using the two BM4D stages in §II-B and §II-C.
 /// A zero noise estimate leaves the input unchanged.
@@ -325,9 +327,7 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
         colored: noise.colored,
         adaptive_threshold,
     };
-    let pairs = noise
-        .colored
-        .then(|| PairCorrelation::new(&noise.autocorr, &spatial));
+    let pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, params);
 
     let mut numerator = Array3::<F>::zeros(noisy.dim());
     let mut denominator = Array3::<F>::zeros(noisy.dim());
@@ -563,12 +563,23 @@ pub(super) struct PairCorrelation<F: Bm3dFloat> {
 }
 
 impl<F: Bm3dFloat> PairCorrelation<F> {
-    /// Table for cubes with the 1D basis `spatial` in noise with autocorrelation `autocorr`.
+    /// Table for the groups of one stage in noise with autocorrelation `autocorr`.
     ///
-    /// Cubes that share voxels are correlated in white noise as well.
-    pub fn new(autocorr: &[[[F; 5]; 5]; 5], spatial: &Array2<F>) -> Self {
-        let n = spatial.nrows();
-        let extent = n + 4;
+    /// `None` for white noise, for groups of one cube and where the table would exceed
+    /// `MAX_PAIR_ENTRIES`; the cubes of a group then count as independent.
+    pub fn for_stage(
+        colored: bool,
+        autocorr: &[[[F; 5]; 5]; 5],
+        params: &Bm4dStageParams<F>,
+    ) -> Option<Self> {
+        let n = params.cube_size;
+        // Two cubes of a group are at most `search_window - 1` voxels apart on each axis.
+        let extent = (n + 4).min(params.search_window);
+        let entries = extent.checked_pow(3)?.checked_mul(n.checked_pow(3)?)?;
+        if !colored || params.max_matches < 2 || entries > MAX_PAIR_ENTRIES {
+            return None;
+        }
+        let spatial = dct::<F>(n);
         // Autocorrelation of each basis vector at lags 0..n.
         let basis: Vec<f64> = (0..n * n)
             .map(|index| {
@@ -645,11 +656,11 @@ impl<F: Bm3dFloat> PairCorrelation<F> {
             };
             *slot = F::from_f64_c(correlation.clamp(-1.0, 1.0));
         }
-        Self {
+        Some(Self {
             extent,
             modes,
             values,
-        }
+        })
     }
 
     // Correlations of all modes between cubes at `a` and `b`, or `None` where they vanish.
@@ -1549,6 +1560,13 @@ mod tests {
         let excess = profile.spatial.column_excess([8, 30, 40], 4);
         assert!(excess > 2.0, "{excess}");
         assert_eq!(profile.spatial.column_excess([8, 10, 10], 4), 1.0);
+        // A 2-voxel cube holds no 4 x 4 mean.
+        assert_eq!(profile.spatial.column_excess([8, 30, 40], 2), 1.0);
+        // 64 planes give 48 plane pairs, too few for a map.
+        let shallow = volume.slice(ndarray::s![..64, .., ..]).to_owned();
+        let shallow = estimate_profile(&shallow);
+        assert_eq!(shallow.spatial.column_excess([8, 30, 40], 4), 1.0);
+        assert_eq!(shallow.spatial.at_cube([8, 30, 40], 4), 1.0);
 
         let plain = white_noise(128, 0.2)
             .slice(ndarray::s![.., 32..96, 32..96])
@@ -1558,10 +1576,10 @@ mod tests {
 
     #[test]
     fn pair_correlation_counts_shared_voxels_and_noise_correlation() {
-        let spatial = dct::<f64>(4);
+        let params = Bm4dStageParams::<f64>::default();
         let mut white = [[[0.0; 5]; 5]; 5];
         white[0][0][0] = 1.0;
-        let pairs = PairCorrelation::new(&white, &spatial);
+        let pairs = PairCorrelation::for_stage(true, &white, &params).unwrap();
         let at = |a: Origin, b: Origin, mode: usize| pairs.between(a, b).map(|row| row[mode]);
         let origin = [8, 8, 8];
         for mode in 0..64 {
@@ -1578,7 +1596,7 @@ mod tests {
         // Noise correlated along x: brute-force covariance of two shifted mean modes.
         let mut red = white;
         (red[0][0][1], red[0][0][2]) = (0.5, 0.2);
-        let pairs = PairCorrelation::new(&red, &spatial);
+        let pairs = PairCorrelation::for_stage(true, &red, &params).unwrap();
         let lag = |d: usize| [1.0, 0.5, 0.2].get(d).copied().unwrap_or(0.0);
         let covariance = |shift: usize| -> f64 {
             (0..4)
@@ -1591,7 +1609,21 @@ mod tests {
         assert!((actual - expected).abs() < 1e-12, "{actual} {expected}");
 
         let mut gains = Vec::new();
-        let white_pairs = PairCorrelation::new(&white, &spatial);
+        let white_pairs = PairCorrelation::for_stage(true, &white, &params).unwrap();
+        // No table without correlation to describe, and none beyond the size limit.
+        assert!(PairCorrelation::for_stage(false, &white, &params).is_none());
+        let mut single = params;
+        single.max_matches = 1;
+        assert!(PairCorrelation::for_stage(true, &white, &single).is_none());
+        let mut large = params;
+        large.cube_size = 32;
+        assert!(PairCorrelation::for_stage(true, &white, &large).is_none());
+        // Cubes of a 3-voxel window are at most two voxels apart.
+        let mut near = params;
+        near.search_window = 3;
+        let near_pairs = PairCorrelation::for_stage(true, &white, &near).unwrap();
+        assert_eq!(near_pairs.between(origin, [8, 8, 10]).unwrap()[0], 0.5);
+        assert!(near_pairs.between(origin, [8, 8, 11]).is_none());
         group_gains(&[origin, [8, 8, 9]], Some(&white_pairs), &mut gains);
         assert!((gains[0] - 1.75_f64.sqrt()).abs() < 1e-12);
         assert!((gains[64] - 0.5).abs() < 1e-12);

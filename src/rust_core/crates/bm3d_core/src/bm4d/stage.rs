@@ -30,6 +30,7 @@ pub(super) struct Stage<'a, F: Bm3dFloat> {
     pub psd: &'a [F],
     pub autocorr: &'a [[[F; 5]; 5]; 5],
     pub colored: bool,
+    pub pairs: Option<&'a PairCorrelation<F>>,
     pub adaptive_threshold: bool,
     pub params: &'a Bm4dStageParams<F>,
     pub threshold: F,
@@ -49,6 +50,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         psd: &'a [F],
         autocorr: &'a [[[F; 5]; 5]; 5],
         colored: bool,
+        pairs: Option<&'a PairCorrelation<F>>,
         adaptive_threshold: bool,
         params: &'a Bm4dStageParams<F>,
         threshold: F,
@@ -64,6 +66,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
             psd,
             autocorr,
             colored,
+            pairs,
             adaptive_threshold,
             params,
             threshold,
@@ -85,16 +88,13 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         let spatial = dct(size);
         let window = kaiser_window_3d(size, kaiser_beta());
         let cube_sigmas = compute_cube_sigmas(self.sigma_z, size);
-        let pairs = self
-            .colored
-            .then(|| PairCorrelation::new(self.autocorr, &spatial));
         let (depth, rows, cols) = self.noisy.dim();
         let mut output = Array3::zeros((slab.len(), rows, cols));
         let tiles = tiles(grid, [depth, rows, cols], slab.clone(), radius, size);
         for batch in tiles.chunks(rayon::current_num_threads()) {
             let accumulators: Vec<_> = batch
                 .par_iter()
-                .map(|tile| self.filter_tile(tile, &spatial, &window, &cube_sigmas, pairs.as_ref()))
+                .map(|tile| self.filter_tile(tile, &spatial, &window, &cube_sigmas))
                 .collect();
             let previous = *completed;
             for (tile, accumulator) in batch.iter().zip(accumulators) {
@@ -114,7 +114,6 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         spatial: &Array2<F>,
         window: &Array3<F>,
         cube_sigmas: &[F],
-        pairs: Option<&PairCorrelation<F>>,
     ) -> Accumulator<F> {
         let mut accumulator = Accumulator::new(&tile.bounds);
         // Revisit halo references so each voxel receives contributions in reference order.
@@ -206,7 +205,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                         bases.push(haar(1 << bases.len()));
                     }
                     let group_basis = &bases[power];
-                    group_gains(&origins, pairs, &mut gamma);
+                    group_gains(&origins, self.pairs, &mut gamma);
                     let (sigma_g, rel_sigma) = group_sigma(
                         &origins,
                         cube_sigmas,
@@ -324,6 +323,7 @@ fn bm4d_denoise_phase2<F: Bm3dFloat>(
         None,
         &|noisy, pilot, mode, noise, adaptive, params, threshold, progress| {
             let psd = noise.psd(mode == Bm3dMode::Wiener);
+            let pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, params);
             let mut stage = Stage::new(
                 noisy,
                 pilot,
@@ -335,6 +335,7 @@ fn bm4d_denoise_phase2<F: Bm3dFloat>(
                 psd,
                 &noise.autocorr,
                 noise.colored,
+                pairs.as_ref(),
                 adaptive,
                 params,
                 threshold,
@@ -540,6 +541,7 @@ mod tests {
             spatial_noise: SpatialNoiseField::unit(),
             psd: &psd,
             autocorr: &autocorr,
+            pairs: None,
             colored: false,
             adaptive_threshold: false,
             params: &params,
