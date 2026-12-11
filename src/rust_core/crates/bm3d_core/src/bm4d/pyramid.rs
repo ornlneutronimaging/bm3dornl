@@ -82,11 +82,11 @@ pub(super) fn upsample2<F: Bm3dFloat>(
     Array3::from_shape_vec((planes.len(), rows, cols), values).expect("one value per fine voxel")
 }
 
-/// Replaces scales of two voxels and above in fine planes with the coarse estimate.
+/// Adds to fine planes the upsampled difference of the coarse estimate and their 2x binning.
 ///
 /// Fine planes arrive in order; a plane is released once both coarse planes it interpolates
-/// between are known. The correction is interpolated trilinearly, so the 2x binned result
-/// is the coarse estimate smoothed with weights 1/8, 3/4, 1/8 per axis, not the estimate itself.
+/// between are known. With fine estimate `F`, coarse estimate `C` and binning `B`, the binned
+/// output is `B(F) + S(C - B(F))`, where `S` smooths with weights 1/8, 3/4, 1/8 per axis.
 ///
 /// # References
 ///
@@ -189,6 +189,37 @@ mod tests {
                 }
             }
             assert_eq!(next, 11);
+        }
+    }
+
+    #[test]
+    fn binned_recomposition_is_the_binned_fine_plus_the_smoothed_difference() {
+        let fine = Array3::from_shape_fn((8, 6, 10), |(z, y, x)| {
+            ((5 * z + 7 * y + 3 * x) % 11) as f64
+        });
+        let coarse = Array3::from_shape_fn((4, 3, 5), |(z, y, x)| ((3 * z + y + 2 * x) % 7) as f64);
+        let binned = bin2(fine.view());
+        let difference = &coarse - &binned;
+        let mut out = fine.clone();
+        out += &upsample2(difference.view(), 0..8, 6, 10);
+        // Weights 1/8, 3/4, 1/8 along each axis with replicated edges.
+        let smooth = |i: usize, n: usize| {
+            [
+                (i.saturating_sub(1), 0.125),
+                (i, 0.75),
+                ((i + 1).min(n - 1), 0.125),
+            ]
+        };
+        for ((z, y, x), &value) in bin2(out.view()).indexed_iter() {
+            let mut expected = binned[[z, y, x]];
+            for (zi, wz) in smooth(z, 4) {
+                for (yi, wy) in smooth(y, 3) {
+                    for (xi, wx) in smooth(x, 5) {
+                        expected += wz * wy * wx * difference[[zi, yi, xi]];
+                    }
+                }
+            }
+            assert!((value - expected).abs() < 1e-12);
         }
     }
 

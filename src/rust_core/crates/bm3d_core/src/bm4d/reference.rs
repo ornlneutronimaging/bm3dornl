@@ -139,8 +139,13 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         None
     };
 
+    // With a coarse level the last count waits for the recomposition.
+    let pending = usize::from(coarse.is_some());
     let hard_progress = |completed, _| report_progress(progress, completed, total);
-    let wiener_progress = |completed, _| report_progress(progress, hard_count + completed, total);
+    let wiener_progress = |completed: usize, _| {
+        let done = (hard_count + completed).min(total.saturating_sub(pending));
+        report_progress(progress, done, total)
+    };
     let basic = stage(
         noisy.view(),
         noisy.view(),
@@ -169,7 +174,11 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         }
         None => estimate,
     };
-    finite_estimate(estimate.mapv(|value| value * range + origin))
+    let estimate = finite_estimate(estimate.mapv(|value| value * range + origin))?;
+    if pending == 1 {
+        report_progress(progress, total, total)?;
+    }
+    Ok(estimate)
 }
 
 fn robust_normalization<F: Bm3dFloat>(volume: ArrayView3<F>, min: F, max: F) -> (F, F) {
