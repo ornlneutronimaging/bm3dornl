@@ -13,29 +13,26 @@ pub(super) fn bin2<F: Bm3dFloat>(volume: ArrayView3<F>) -> Array3<F> {
     let (depth, rows, cols) = volume.dim();
     let eighth = F::from_f64_c(0.125);
     let dim = (depth / 2, rows / 2, cols / 2);
-    let planes: Vec<Vec<F>> = (0..dim.0)
-        .into_par_iter()
-        .map(|z| {
-            let mut plane = Vec::with_capacity(dim.1 * dim.2);
-            for y in 0..dim.1 {
-                for x in 0..dim.2 {
-                    let mut mean = F::zero();
+    let mut values = vec![F::zero(); dim.0 * dim.1 * dim.2];
+    if !values.is_empty() {
+        values
+            .par_chunks_mut(dim.1 * dim.2)
+            .enumerate()
+            .for_each(|(z, plane)| {
+                for (index, slot) in plane.iter_mut().enumerate() {
+                    let (y, x) = (index / dim.2, index % dim.2);
                     for dz in 0..2 {
                         for dy in 0..2 {
                             for dx in 0..2 {
                                 // Scaled first so a finite block mean cannot overflow.
-                                mean += volume[[2 * z + dz, 2 * y + dy, 2 * x + dx]] * eighth;
+                                *slot += volume[[2 * z + dz, 2 * y + dy, 2 * x + dx]] * eighth;
                             }
                         }
                     }
-                    plane.push(mean);
                 }
-            }
-            plane
-        })
-        .collect();
-    Array3::from_shape_vec(dim, planes.into_iter().flatten().collect())
-        .expect("one value per binned voxel")
+            });
+    }
+    Array3::from_shape_vec(dim, values).expect("one value per binned voxel")
 }
 
 // Nearest and second-nearest coarse cell of fine index `i`, clamped to `n` cells.
@@ -64,29 +61,25 @@ pub(super) fn upsample2<F: Bm3dFloat>(
     let (near, far) = (F::from_f64_c(0.75), F::from_f64_c(0.25));
     let ys: Vec<_> = (0..rows).map(|y| taps(y, coarse_rows)).collect();
     let xs: Vec<_> = (0..cols).map(|x| taps(x, coarse_cols)).collect();
-    let values: Vec<Vec<F>> = planes
-        .clone()
-        .into_par_iter()
-        .map(|z| {
-            let (z0, z1) = taps(z, depth);
-            let mut out = Vec::with_capacity(rows * cols);
-            for &(y0, y1) in &ys {
-                for &(x0, x1) in &xs {
-                    let line = |zi: usize, yi: usize| {
-                        near * coarse[[zi, yi, x0]] + far * coarse[[zi, yi, x1]]
-                    };
-                    let plane = |zi: usize| near * line(zi, y0) + far * line(zi, y1);
-                    out.push(near * plane(z0) + far * plane(z1));
+    let mut values = vec![F::zero(); planes.len() * rows * cols];
+    if !values.is_empty() {
+        values
+            .par_chunks_mut(rows * cols)
+            .zip(planes.clone())
+            .for_each(|(out, z)| {
+                let (z0, z1) = taps(z, depth);
+                for (row, &(y0, y1)) in out.chunks_exact_mut(cols).zip(&ys) {
+                    for (slot, &(x0, x1)) in row.iter_mut().zip(&xs) {
+                        let line = |zi: usize, yi: usize| {
+                            near * coarse[[zi, yi, x0]] + far * coarse[[zi, yi, x1]]
+                        };
+                        let plane = |zi: usize| near * line(zi, y0) + far * line(zi, y1);
+                        *slot = near * plane(z0) + far * plane(z1);
+                    }
                 }
-            }
-            out
-        })
-        .collect();
-    Array3::from_shape_vec(
-        (planes.len(), rows, cols),
-        values.into_iter().flatten().collect(),
-    )
-    .expect("one value per fine voxel")
+            });
+    }
+    Array3::from_shape_vec((planes.len(), rows, cols), values).expect("one value per fine voxel")
 }
 
 /// Replaces scales of two voxels and above in fine planes with the coarse estimate.
