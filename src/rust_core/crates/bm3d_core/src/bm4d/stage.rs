@@ -281,7 +281,7 @@ fn bm4d_denoise_phase2<F: Bm3dFloat>(
     super::reference::denoise_with(
         volume,
         config,
-        super::Bm4dAdaptation::from_config(config),
+        super::Bm4dAdaptation::default(),
         None,
         |noisy, pilot, mode, noise, adaptive, params, threshold, progress| {
             let psd = noise.psd(mode == Bm3dMode::Wiener);

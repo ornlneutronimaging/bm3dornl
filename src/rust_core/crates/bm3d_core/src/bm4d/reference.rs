@@ -25,12 +25,7 @@ pub fn bm4d_denoise<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     progress: Option<&ProgressCallback<'_>>,
 ) -> Result<Array3<F>, String> {
-    bm4d_denoise_with_adaptation(
-        volume,
-        config,
-        Bm4dAdaptation::from_config(config),
-        progress,
-    )
+    bm4d_denoise_with_adaptation(volume, config, Bm4dAdaptation::default(), progress)
 }
 
 /// Denoise a volume with explicit control over automatic high-noise parameter adaptation.

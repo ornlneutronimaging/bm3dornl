@@ -20,12 +20,7 @@ pub fn bm4d_denoise<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     progress: Option<&ProgressCallback<'_>>,
 ) -> Result<Array3<F>, String> {
-    bm4d_denoise_with_adaptation(
-        volume,
-        config,
-        Bm4dAdaptation::from_config(config),
-        progress,
-    )
+    bm4d_denoise_with_adaptation(volume, config, Bm4dAdaptation::default(), progress)
 }
 
 /// Denoise an in-memory volume with explicit high-noise adaptation control.
@@ -73,7 +68,7 @@ pub fn bm4d_denoise_streaming<F: Bm3dFloat>(
     bm4d_denoise_streaming_with_adaptation(
         shape,
         config,
-        Bm4dAdaptation::from_config(config),
+        Bm4dAdaptation::default(),
         progress,
         read,
         write,

@@ -26,7 +26,7 @@ pub use streaming::{
 };
 
 /// Flags controlling automatic high-noise parameter adaptation for omitted options.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Bm4dAdaptation {
     /// Escalate Stage 1 group cap from 16 to 32 in the high-noise regime.
     pub escalate_max_matches: bool,
@@ -39,15 +39,13 @@ pub struct Bm4dAdaptation {
 }
 
 impl Bm4dAdaptation {
-    /// Enable high-noise adaptation for fields equal to the Normal profile defaults.
-    pub fn from_config<F: Bm3dFloat>(config: &Bm4dConfig<F>) -> Self {
-        let normal = Bm4dConfig::<F>::default();
+    /// Enable all Normal-profile high-noise adaptations for omitted options.
+    pub const fn normal_defaults() -> Self {
         Self {
-            escalate_max_matches: config.hard.max_matches == normal.hard.max_matches,
-            escalate_threshold: config.threshold == normal.threshold,
-            adapt_hard_match_threshold: config.hard.match_threshold == normal.hard.match_threshold,
-            adapt_wiener_match_threshold: config.wiener.match_threshold
-                == normal.wiener.match_threshold,
+            escalate_max_matches: true,
+            escalate_threshold: true,
+            adapt_hard_match_threshold: true,
+            adapt_wiener_match_threshold: true,
         }
     }
 }
