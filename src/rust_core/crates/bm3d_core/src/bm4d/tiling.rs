@@ -4,7 +4,6 @@ use ndarray::{Array3, ArrayView3, ArrayViewMut3, Zip, s};
 
 use crate::Bm3dFloat;
 
-// Wider in-plane tiles share more candidates and repeat less halo work.
 const TILE_REFERENCES: [usize; 3] = [8, 16, 16];
 
 pub(super) struct Tile<'a> {
@@ -33,8 +32,18 @@ pub(super) fn tiles(
     size: usize,
 ) -> Vec<Tile<'_>> {
     let halo = radius.saturating_add(size - 1);
+    // Narrow searches leave more room for shared z halos in the prethreshold cache.
+    let z_count = if radius <= 3 && slab.len() <= 32 {
+        16
+    } else {
+        TILE_REFERENCES[0]
+    };
     let [zs, ys, xs] = [
-        tile_bounds(&grid[0], slab, TILE_REFERENCES[0]),
+        tile_bounds(
+            &grid[0][grid[0].partition_point(|&z| z < slab.start)..],
+            slab,
+            z_count,
+        ),
         tile_bounds(&grid[1], 0..shape[1], TILE_REFERENCES[1]),
         tile_bounds(&grid[2], 0..shape[2], TILE_REFERENCES[2]),
     ];

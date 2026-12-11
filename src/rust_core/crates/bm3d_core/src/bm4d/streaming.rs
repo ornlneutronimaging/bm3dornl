@@ -172,6 +172,7 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
     let wiener_pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, &adapted.wiener);
 
     // The estimate of the 2x binned volume is held in memory: one eighth of the voxels.
+    let mut columns = None;
     let mut recomposer = if multiscale_applies(config, adaptation, shape) {
         let even = depth / 2 * 2;
         let chunk = (slab_depth / 2).max(1) * 2;
@@ -187,7 +188,14 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
         let waiting = |_: usize, _: usize| report_progress(progress, 0, total);
         let coarser = adaptation.for_binned_level();
         let coarse = bm4d_denoise_with_adaptation(binned.view(), config, coarser, Some(&waiting))?;
-        Some(Recomposer::new(coarse.mapv_into(normalize), depth))
+        let coarse = coarse.mapv_into(normalize);
+        columns = super::columns::ColumnMeans::estimate(
+            binned.view(),
+            coarse.view(),
+            &noise,
+            adaptation.binned_levels,
+        );
+        Some(Recomposer::new(coarse, depth))
     } else {
         None
     };
@@ -246,7 +254,10 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             Some(recomposer) => recomposer.push(slab),
             None => Some((output, slab)),
         };
-        if let Some((planes, slab)) = ready {
+        if let Some((planes, mut slab)) = ready {
+            if let Some(columns) = &columns {
+                columns.apply(planes.start, &mut slab);
+            }
             let slab = finite_estimate(slab.mapv_into(|value| value * span + origin))?;
             write(planes, slab)?;
         }

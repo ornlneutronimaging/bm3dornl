@@ -5,6 +5,7 @@
 //! Table I thresholds use a factor of 1000/255², a convention inferred from BM3D thresholds.
 
 mod cache;
+mod columns;
 mod matching;
 mod noise;
 mod pyramid;
@@ -28,6 +29,7 @@ pub use streaming::{
 
 /// Search window edge on a level whose coarse scales come from a binned level.
 const FINE_SEARCH_WINDOW: usize = 7;
+const MEDIUM_NOISE: f64 = 0.08;
 
 /// Flags controlling automatic high-noise parameter adaptation for omitted options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -165,7 +167,7 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
         policy: Bm4dAdaptation,
     ) -> Self {
         let mut adapted = *self;
-        if sigma_global >= F::from_f64_c(0.08) {
+        if sigma_global >= F::from_f64_c(MEDIUM_NOISE) {
             if policy.escalate_max_matches {
                 adapted.hard.max_matches = 32;
             }

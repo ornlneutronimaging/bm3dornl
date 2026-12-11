@@ -64,6 +64,9 @@ def bm4d_denoise(
         filtered first and held in memory.
     profile : {"normal", "modified"}
         Selects the stage defaults from Table I of Maggioni et al. (2013).
+        For estimated correlated noise ≥ 0.08 of the working span,
+        the normal profile can soften weak detail near noisy columns
+        along axis 0.
     cube_size : int or None
         Cube edge length for both stages, a power of two. None uses 4 for
         both normal stages, raising stage two to 5 for correlated noise when

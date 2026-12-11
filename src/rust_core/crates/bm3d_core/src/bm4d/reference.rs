@@ -132,12 +132,20 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
     let adapt_hard = adaptation.adapt_hard_match_threshold;
     let adapt_wiener = adaptation.adapt_wiener_match_threshold;
 
+    let mut columns = None;
     let coarse = if multiscale_applies(config, adaptation, noisy.dim()) {
         let waiting = |_: usize, _: usize| report_progress(progress, 0, total);
         let binned = bin2(noisy.view()).mapv_into(|value| value * range + origin);
         let coarser = adaptation.for_binned_level();
         let coarse = denoise_with(binned.view(), config, coarser, Some(&waiting), stage)?;
-        Some(coarse.mapv_into(|value| (value - origin) / range))
+        let coarse = coarse.mapv_into(|value| (value - origin) / range);
+        columns = super::columns::ColumnMeans::estimate(
+            binned.view(),
+            coarse.view(),
+            &noise,
+            adaptation.binned_levels,
+        );
+        Some(coarse)
     } else {
         None
     };
@@ -170,13 +178,16 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         Some(&wiener_progress),
     )?;
     let (depth, rows, cols) = noisy.dim();
-    let estimate = match coarse {
+    let mut estimate = match coarse {
         Some(mut correction) => {
             correction -= &bin2(estimate.view());
             estimate + upsample2(correction.view(), 0..depth, rows, cols)
         }
         None => estimate,
     };
+    if let Some(columns) = columns {
+        columns.apply(0, &mut estimate);
+    }
     let estimate = finite_estimate(estimate.mapv(|value| value * range + origin))?;
     if pending == 1 {
         report_progress(progress, total, total)?;
