@@ -59,8 +59,9 @@ def bm4d_denoise(
         noise level, its variation across the volume and its 3D spectrum,
         falling back to a scalar Haar white-noise estimate on short volumes.
         If the estimated noise level is zero, the volume is returned unchanged.
-        With an estimated sigma, the normal profile and at least 32 voxels per
-        axis, the 2x binned volume is filtered first and held in memory.
+        With an estimated sigma, the normal profile, at least 32 planes and
+        planes of about 128 by 128 voxels or more, the 2x binned volume is
+        filtered first and held in memory.
     profile : {"normal", "modified"}
         Selects the stage defaults from Table I of Maggioni et al. (2013).
     cube_size : int or None

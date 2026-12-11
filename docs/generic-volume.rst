@@ -53,11 +53,13 @@ three axes. Use slice-wise Generic mode when filtering along a chosen plane.
 The CPU filter accepts sigma in the original data units and estimates it from
 the volume when omitted. The estimate follows changes of the noise level along
 axis 0 and across the volume, such as the higher noise inside a strongly
-attenuating sample in a CT reconstruction. With an estimated sigma and at
-least 32 voxels along every axis, the 2x binned volume is filtered first and
-supplies every scale of two voxels and above, which removes noise that is
-correlated over more than the search window. The coarse estimates stay in
-memory: about one seventh of the volume. It returns float32 by default. Automatic intensity
+attenuating sample in a CT reconstruction. With an estimated sigma, at least
+32 planes and planes of about 128 by 128 voxels or more, the 2x binned volume
+is filtered first and supplies every scale of two voxels and above, which
+removes noise that is correlated over more than the search window. Binning
+repeats while a binned plane still holds 256 blocks of 4 by 4 voxels. The
+coarse estimates stay in memory: up to one seventh of the volume. It returns
+float32 by default. Automatic intensity
 normalization uses the 1st and 99th percentiles. If they coincide or the
 volume has 100 voxels or fewer, normalization subtracts the volume minimum
 and divides by the full intensity span. A supplied ``signal_range`` sets the
