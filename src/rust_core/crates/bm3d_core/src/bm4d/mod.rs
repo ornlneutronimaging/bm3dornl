@@ -16,8 +16,41 @@ mod transforms;
 use crate::{Bm3dFloat, pipeline::check_step_size};
 
 pub use noise::estimate_noise_sigma_3d;
-pub use reference::{ProgressCallback, bm4d_denoise as bm4d_denoise_reference, run_bm4d_stage};
-pub use streaming::{bm4d_denoise, bm4d_denoise_streaming};
+pub use reference::{
+    ProgressCallback, bm4d_denoise as bm4d_denoise_reference,
+    bm4d_denoise_with_adaptation as bm4d_denoise_reference_with_adaptation, run_bm4d_stage,
+};
+pub use streaming::{
+    bm4d_denoise, bm4d_denoise_streaming, bm4d_denoise_streaming_with_adaptation,
+    bm4d_denoise_with_adaptation,
+};
+
+/// Flags controlling automatic high-noise parameter adaptation for omitted options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bm4dAdaptation {
+    /// Escalate Stage 1 group cap from 16 to 32 in the high-noise regime.
+    pub escalate_max_matches: bool,
+    /// Escalate hard-threshold multiplier from 2.7 to 2.8 in the high-noise regime.
+    pub escalate_threshold: bool,
+    /// Scale Stage 1 match threshold with local noise variance.
+    pub adapt_hard_match_threshold: bool,
+    /// Scale Stage 2 match threshold with local noise variance.
+    pub adapt_wiener_match_threshold: bool,
+}
+
+impl Bm4dAdaptation {
+    /// Enable high-noise adaptation for fields equal to the Normal profile defaults.
+    pub fn from_config<F: Bm3dFloat>(config: &Bm4dConfig<F>) -> Self {
+        let normal = Bm4dConfig::<F>::default();
+        Self {
+            escalate_max_matches: config.hard.max_matches == normal.hard.max_matches,
+            escalate_threshold: config.threshold == normal.threshold,
+            adapt_hard_match_threshold: config.hard.match_threshold == normal.hard.match_threshold,
+            adapt_wiener_match_threshold: config.wiener.match_threshold
+                == normal.wiener.match_threshold,
+        }
+    }
+}
 
 /// Cube matching parameters for one BM4D stage.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -104,15 +137,14 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
         }
     }
 
-    /// Escalate default Normal parameters in the medium/high-noise regime (Table I).
-    pub(super) fn adapted_for_noise(&self, sigma_global: F) -> Self {
+    /// Escalate omitted Normal parameters in the medium/high-noise regime (Table I).
+    pub(super) fn adapted_for_noise(&self, sigma_global: F, policy: Bm4dAdaptation) -> Self {
         let mut adapted = *self;
-        let normal = Self::default();
         if sigma_global >= F::from_f64_c(0.08) {
-            if adapted.hard.max_matches == normal.hard.max_matches {
+            if policy.escalate_max_matches {
                 adapted.hard.max_matches = 32;
             }
-            if adapted.threshold == normal.threshold {
+            if policy.escalate_threshold {
                 adapted.threshold = F::from_f64_c(2.8);
             }
         }

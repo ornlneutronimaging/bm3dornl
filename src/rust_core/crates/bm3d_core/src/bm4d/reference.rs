@@ -6,7 +6,7 @@ use crate::{
 };
 
 use super::{
-    Bm4dConfig, Bm4dStageParams, check_haar_cube, check_nonnegative,
+    Bm4dAdaptation, Bm4dConfig, Bm4dStageParams, check_haar_cube, check_nonnegative,
     matching::{MatchContext, Origin, group_origins},
     noise::NoiseProfile,
     transforms::{dct, haar, kaiser_window_3d, transform},
@@ -25,12 +25,34 @@ pub fn bm4d_denoise<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     progress: Option<&ProgressCallback<'_>>,
 ) -> Result<Array3<F>, String> {
-    denoise_with(volume, config, progress, run_bm4d_stage_with_noise)
+    bm4d_denoise_with_adaptation(
+        volume,
+        config,
+        Bm4dAdaptation::from_config(config),
+        progress,
+    )
+}
+
+/// Denoise a volume with explicit control over automatic high-noise parameter adaptation.
+pub fn bm4d_denoise_with_adaptation<F: Bm3dFloat>(
+    volume: ArrayView3<F>,
+    config: &Bm4dConfig<F>,
+    adaptation: Bm4dAdaptation,
+    progress: Option<&ProgressCallback<'_>>,
+) -> Result<Array3<F>, String> {
+    denoise_with(
+        volume,
+        config,
+        adaptation,
+        progress,
+        run_bm4d_stage_with_noise,
+    )
 }
 
 pub(super) fn denoise_with<F: Bm3dFloat>(
     volume: ArrayView3<F>,
     config: &Bm4dConfig<F>,
+    adaptation: Bm4dAdaptation,
     progress: Option<&ProgressCallback<'_>>,
     stage: impl Fn(
         ArrayView3<F>,
@@ -100,10 +122,9 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         return identity(volume, total, progress);
     }
 
-    let defaults = Bm4dConfig::<F>::default();
-    let adapted = config.adapted_for_noise(noise.sigma_global);
-    let adapt_hard = config.hard.match_threshold == defaults.hard.match_threshold;
-    let adapt_wiener = config.wiener.match_threshold == defaults.wiener.match_threshold;
+    let adapted = config.adapted_for_noise(noise.sigma_global, adaptation);
+    let adapt_hard = adaptation.adapt_hard_match_threshold;
+    let adapt_wiener = adaptation.adapt_wiener_match_threshold;
 
     let hard_progress = |completed, _| report_progress(progress, completed, total);
     let wiener_progress = |completed, _| report_progress(progress, hard_count + completed, total);
@@ -163,6 +184,31 @@ pub fn run_bm4d_stage<F: Bm3dFloat>(
 ) -> Result<Array3<F>, String> {
     params.validate()?;
     check_nonnegative(sigma, "sigma")?;
+    check_nonnegative(threshold, "threshold")?;
+    let matching_volume = match mode {
+        Bm3dMode::HardThreshold => {
+            check_haar_cube(params.cube_size)?;
+            noisy
+        }
+        Bm3dMode::Wiener => {
+            if noisy.dim() != pilot.dim() {
+                return Err("pilot dimensions must match the noisy volume".into());
+            }
+            pilot
+        }
+    };
+    let grid = reference_grid(noisy, params)?;
+    let total = reference_count(&grid);
+    if noisy
+        .iter()
+        .chain(matching_volume.iter())
+        .any(|value| !value.is_finite())
+    {
+        return Err("stage inputs must contain only finite values".into());
+    }
+    if sigma == F::zero() {
+        return identity(noisy, total, progress);
+    }
     let noise = NoiseProfile::white(noisy.dim().0, sigma, params.cube_size, params.cube_size);
     run_bm4d_stage_with_noise(
         noisy, pilot, mode, &noise, false, params, threshold, progress,
@@ -370,15 +416,21 @@ pub(super) fn group_sigma<F: Bm3dFloat>(
         };
         return (first, rel);
     }
-    let mean_sq = origins
-        .iter()
-        .map(|o| {
-            let s = cube_sigmas[o[0]].to_f64().unwrap_or(0.0);
-            s * s
-        })
-        .sum::<f64>()
-        / origins.len() as f64;
-    let sigma_g = F::from_f64_c(mean_sq.sqrt());
+    let max_abs = origins.iter().fold(0.0_f64, |acc, o| {
+        acc.max(cube_sigmas[o[0]].to_f64().unwrap_or(0.0).abs())
+    });
+    let sigma_g = if max_abs == 0.0 {
+        F::zero()
+    } else if !max_abs.is_finite() {
+        F::infinity()
+    } else {
+        let mean_scaled_sq = origins
+            .iter()
+            .map(|o| (cube_sigmas[o[0]].to_f64().unwrap_or(0.0) / max_abs).powi(2))
+            .sum::<f64>()
+            / origins.len() as f64;
+        F::from_f64_c(max_abs * mean_scaled_sq.sqrt())
+    };
     let rel = if sigma_global > F::zero() {
         sigma_g / sigma_global
     } else {
@@ -816,6 +868,83 @@ mod tests {
             assert_eq!(estimate[[0, 0, 0]], 0.0);
             assert!((estimate[[0, 0, 1]] - 2.0 / 3.0).abs() < 1e-11);
         }
+    }
+
+    #[test]
+    fn stage_rejects_oversized_cube_before_psd_allocation() {
+        let volume = Array3::zeros((4, 4, 4));
+        let params = Bm4dStageParams {
+            cube_size: 1_048_576,
+            step_size: 1,
+            ..Bm4dStageParams::<f64>::default()
+        };
+        let err = run_bm4d_stage(
+            volume.view(),
+            volume.view(),
+            Bm3dMode::HardThreshold,
+            0.0,
+            &params,
+            2.7,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("cube_size"));
+    }
+
+    #[test]
+    fn large_finite_homogeneous_sigma_matches_streaming_without_overflow() {
+        let mut volume = Array3::zeros((4, 4, 4));
+        volume[[0, 0, 0]] = 1.0_f64;
+        let mut config = lean_config();
+        config.sigma = 1e155;
+        config.signal_range = Some(1.0);
+        config.hard.max_matches = 1;
+        config.wiener.max_matches = 1;
+        let reference = bm4d_denoise(volume.view(), &config, None).unwrap();
+        let streaming = crate::bm4d::bm4d_denoise(volume.view(), &config, None).unwrap();
+        assert!(reference.iter().all(|v| v.is_finite()));
+        assert_eq!(reference, streaming);
+    }
+
+    #[test]
+    fn extreme_finite_dct_overflow_returns_err_and_nan_without_panic() {
+        let mut volume = Array3::from_elem((4, 4, 8), 1e308_f64);
+        volume[[0, 0, 0]] = f64::from_bits(1e308_f64.to_bits() - 1);
+        assert!(estimate_noise_sigma_3d(volume.view()).is_nan());
+        let mut config = lean_config();
+        config.signal_range = Some(1.0);
+        assert!(bm4d_denoise(volume.view(), &config, None).is_err());
+        assert!(crate::bm4d::bm4d_denoise(volume.view(), &config, None).is_err());
+    }
+
+    #[test]
+    fn single_cube_volume_uses_haar_fallback_to_estimate_noise() {
+        let volume = Array3::from_shape_fn((4, 4, 4), |(z, y, x)| {
+            let amp = ((z / 2) * 4 + (y / 2) * 2 + (x / 2) + 1) as f64;
+            let sign = if (z + y + x) % 2 == 0 { 1.0 } else { -1.0 };
+            sign * amp
+        });
+        assert!(estimate_noise_sigma_3d(volume.view()) > 0.0);
+        assert_ne!(
+            bm4d_denoise(volume.view(), &lean_config(), None).unwrap(),
+            volume
+        );
+    }
+
+    #[test]
+    fn sparse_active_region_inside_heavy_zero_padding_is_estimated_and_denoised() {
+        let mut volume = Array3::zeros((16, 64, 64));
+        let noise = white_noise(16, 0.25);
+        volume
+            .slice_mut(ndarray::s![.., 0..12, 0..12])
+            .assign(&noise.slice(ndarray::s![.., 0..12, 0..12]));
+        let est = estimate_noise_sigma_3d(volume.view());
+        assert!((est / 0.25 - 1.0).abs() < 0.25, "got {est}");
+        let denoised = crate::bm4d::bm4d_denoise(volume.view(), &lean_config(), None).unwrap();
+        assert_ne!(
+            denoised.slice(ndarray::s![.., 0..12, 0..12]),
+            volume.slice(ndarray::s![.., 0..12, 0..12])
+        );
     }
 
     #[test]

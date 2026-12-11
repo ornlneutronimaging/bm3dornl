@@ -8,7 +8,7 @@ use crate::{
 };
 
 use super::{
-    Bm4dConfig, Bm4dStageParams, ProgressCallback, check_nonnegative,
+    Bm4dAdaptation, Bm4dConfig, Bm4dStageParams, ProgressCallback, check_nonnegative,
     noise::NoiseProfile,
     reference::{finite_estimate, report_progress},
     stage::Stage,
@@ -20,10 +20,26 @@ pub fn bm4d_denoise<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     progress: Option<&ProgressCallback<'_>>,
 ) -> Result<Array3<F>, String> {
+    bm4d_denoise_with_adaptation(
+        volume,
+        config,
+        Bm4dAdaptation::from_config(config),
+        progress,
+    )
+}
+
+/// Denoise an in-memory volume with explicit high-noise adaptation control.
+pub fn bm4d_denoise_with_adaptation<F: Bm3dFloat>(
+    volume: ArrayView3<F>,
+    config: &Bm4dConfig<F>,
+    adaptation: Bm4dAdaptation,
+    progress: Option<&ProgressCallback<'_>>,
+) -> Result<Array3<F>, String> {
     let mut output = Array3::zeros(volume.dim());
-    bm4d_denoise_streaming(
+    bm4d_denoise_streaming_with_adaptation(
         volume.dim(),
         config,
+        adaptation,
         progress,
         |range| {
             Ok(volume
@@ -50,6 +66,25 @@ pub fn bm4d_denoise<F: Bm3dFloat>(
 pub fn bm4d_denoise_streaming<F: Bm3dFloat>(
     shape: (usize, usize, usize),
     config: &Bm4dConfig<F>,
+    progress: Option<&ProgressCallback<'_>>,
+    read: impl FnMut(Range<usize>) -> Result<Array3<F>, String>,
+    write: impl FnMut(Range<usize>, Array3<F>) -> Result<(), String>,
+) -> Result<(), String> {
+    bm4d_denoise_streaming_with_adaptation(
+        shape,
+        config,
+        Bm4dAdaptation::from_config(config),
+        progress,
+        read,
+        write,
+    )
+}
+
+/// Denoise with bounded slab storage and explicit high-noise adaptation control.
+pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
+    shape: (usize, usize, usize),
+    config: &Bm4dConfig<F>,
+    adaptation: Bm4dAdaptation,
     progress: Option<&ProgressCallback<'_>>,
     mut read: impl FnMut(Range<usize>) -> Result<Array3<F>, String>,
     mut write: impl FnMut(Range<usize>, Array3<F>) -> Result<(), String>,
@@ -129,10 +164,9 @@ pub fn bm4d_denoise_streaming<F: Bm3dFloat>(
         return Ok(());
     }
 
-    let defaults = Bm4dConfig::<F>::default();
-    let adapted = config.adapted_for_noise(noise.sigma_global);
-    let adapt_hard = config.hard.match_threshold == defaults.hard.match_threshold;
-    let adapt_wiener = config.wiener.match_threshold == defaults.wiener.match_threshold;
+    let adapted = config.adapted_for_noise(noise.sigma_global, adaptation);
+    let adapt_hard = adaptation.adapt_hard_match_threshold;
+    let adapt_wiener = adaptation.adapt_wiener_match_threshold;
 
     let mut completed = 0;
     let mut pilot = RollingPilot::new(rows, cols, depth, slab_depth, wiener.halo);

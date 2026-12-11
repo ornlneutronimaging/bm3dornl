@@ -56,8 +56,8 @@ def bm4d_denoise(
         the backing store of any input buffer must be identifiable.
     sigma : float or None
         Noise standard deviation in data units. None or zero estimates the
-        noise level and 3D spectrum from the volume. A zero estimate leaves
-        the volume unchanged.
+        noise level and 3D spectrum, falling back to a scalar Haar
+        white-noise estimate on short volumes. Zero leaves the volume unchanged.
     profile : {"normal", "modified"}
         Selects the stage defaults from Table I of Maggioni et al. (2013).
     cube_size : int or None

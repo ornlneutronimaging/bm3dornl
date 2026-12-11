@@ -11,9 +11,21 @@ const GAUSSIAN_MAD_SCALE: f64 = 0.6745;
 // Asymptotic variance 4 / (4 * 0.6745^2 * phi(0.6745)^2) = 5.44, times 1.5 safety factor.
 const MAD_VARIANCE_FLOOR: f64 = 8.16;
 const MAX_BLOCKS_PER_SLAB: usize = 4096;
+const MAX_SPECTRUM_BYTES: usize = 32 * 1024 * 1024;
 const MIN_PLANE_BLOCKS: usize = 256;
+const MIN_DCT_CUBES: usize = 8;
 // Quietest fraction of interior blocks ranked by orthogonal 4-neighbor DC gradient.
 const QUIET_GRADIENT_QUANTILE: f64 = 0.30;
+
+enum DctSpectrum {
+    Estimated {
+        sigma: f64,
+        shrunk_var: Vec<f64>,
+        alpha: f64,
+        median_active: usize,
+    },
+    TooFewCubes,
+}
 
 /// Noise level, 3D transform root-PSDs, and short-lag autocorrelation on the working scale.
 pub(super) struct NoiseProfile<F: Bm3dFloat> {
@@ -23,6 +35,37 @@ pub(super) struct NoiseProfile<F: Bm3dFloat> {
     pub psd_wiener: Vec<F>,
     pub autocorr: [[[F; 5]; 5]; 5],
     pub colored: bool,
+}
+
+/// Mean noise SD across the planes covered by each cube along axis 0.
+pub(super) fn compute_cube_sigmas<F: Bm3dFloat>(sigma_z: &[F], size: usize) -> Vec<F> {
+    if sigma_z.len() < size || size == 0 {
+        return Vec::new();
+    }
+    let first = sigma_z[0];
+    if sigma_z.iter().all(|&s| s == first) {
+        return vec![first; sigma_z.len() - size + 1];
+    }
+    (0..=sigma_z.len() - size)
+        .map(|z| {
+            let window = &sigma_z[z..z + size];
+            let max_abs = window
+                .iter()
+                .fold(0.0_f64, |acc, &s| acc.max(s.to_f64().unwrap_or(0.0).abs()));
+            if max_abs == 0.0 {
+                return F::zero();
+            }
+            if !max_abs.is_finite() {
+                return F::infinity();
+            }
+            let mean_scaled_sq = window
+                .iter()
+                .map(|&s| (s.to_f64().unwrap_or(0.0) / max_abs).powi(2))
+                .sum::<f64>()
+                / size as f64;
+            F::from_f64_c(max_abs * mean_scaled_sq.sqrt())
+        })
+        .collect()
 }
 
 impl<F: Bm3dFloat> NoiseProfile<F> {
@@ -39,25 +82,8 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
         }
     }
 
-    /// Mean noise SD across the planes covered by a cube starting at `z`.
     pub fn cube_sigmas(&self, size: usize) -> Vec<F> {
-        let depth = self.sigma_z.len();
-        if depth < size {
-            return Vec::new();
-        }
-        (0..=depth - size)
-            .map(|z| {
-                let mean_sq = self.sigma_z[z..z + size]
-                    .iter()
-                    .map(|&s| {
-                        let v = s.to_f64().unwrap_or(0.0);
-                        v * v
-                    })
-                    .sum::<f64>()
-                    / size as f64;
-                F::from_f64_c(mean_sq.sqrt())
-            })
-            .collect()
+        compute_cube_sigmas(&self.sigma_z, size)
     }
 
     pub fn psd(&self, is_wiener: bool) -> &[F] {
@@ -82,7 +108,18 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
         }
 
         let (sigma_4, var4, alpha4, median_active_4) =
-            estimate_3d_dct_spectrum((depth, rows, cols), 4, 16, read_normalized)?;
+            match estimate_3d_dct_spectrum((depth, rows, cols), 4, 16, read_normalized)? {
+                DctSpectrum::Estimated {
+                    sigma,
+                    shrunk_var,
+                    alpha,
+                    median_active,
+                } => (sigma, shrunk_var, alpha, median_active),
+                DctSpectrum::TooFewCubes => {
+                    let sigma = estimate_haar_streaming((depth, rows, cols), read_normalized)?;
+                    return Ok(Self::white(depth, sigma, hard_size, wiener_size));
+                }
+            };
         if !sigma_4.is_finite() {
             return Err("normalized sigma must be finite and nonnegative".into());
         }
@@ -94,9 +131,13 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
             if size == 4 {
                 return Ok(var4.iter().map(|&v| F::from_f64_c(v.sqrt())).collect());
             }
-            let (_, vars, _, _) =
-                estimate_3d_dct_spectrum((depth, rows, cols), size, 16, read_normalized)?;
-            Ok(vars.iter().map(|&v| F::from_f64_c(v.sqrt())).collect())
+            match estimate_3d_dct_spectrum((depth, rows, cols), size, 16, read_normalized)? {
+                DctSpectrum::Estimated { shrunk_var, .. } => Ok(shrunk_var
+                    .iter()
+                    .map(|&v| F::from_f64_c(v.sqrt()))
+                    .collect()),
+                DctSpectrum::TooFewCubes => Ok(vec![F::one(); size.pow(3)]),
+            }
         };
         let psd_hard = psd_from_size(hard_size)?;
         let psd_wiener = if wiener_size == hard_size {
@@ -109,12 +150,17 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
         autocorr[0][0][0] = F::one();
         let mut colored = alpha4 > 0.0;
         if colored && depth >= 8 && rows >= 8 && cols >= 8 {
-            let (_, var8, alpha8, _) =
-                estimate_3d_dct_spectrum((depth, rows, cols), 8, 8, read_normalized)?;
-            if alpha8 > 0.0 {
-                autocorr = autocorr_from_dct8(&var8);
-            } else {
-                colored = false;
+            match estimate_3d_dct_spectrum((depth, rows, cols), 8, 8, read_normalized)? {
+                DctSpectrum::Estimated {
+                    shrunk_var: var8,
+                    alpha: alpha8,
+                    ..
+                } if alpha8 > 0.0 => {
+                    autocorr = autocorr_from_dct8(&var8);
+                }
+                _ => {
+                    colored = false;
+                }
             }
         }
 
@@ -140,14 +186,17 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
             for start in (0..depth).step_by(step) {
                 let end = (start + step).min(depth);
                 let slab = read_normalized(start..end)?;
-                let chunk: Vec<f64> = (0..slab.dim().0)
-                    .into_par_iter()
-                    .map(|dz| {
-                        estimate_plane_sigma_2d(slab.index_axis(ndarray::Axis(0), dz), &basis4)
-                            / c_ac
-                    })
-                    .collect();
-                plane_sigmas.extend(chunk);
+                let chunk: Result<Vec<f64>, String> =
+                    (0..slab.dim().0)
+                        .into_par_iter()
+                        .map(|dz| {
+                            Ok(estimate_plane_sigma_2d(
+                                slab.index_axis(ndarray::Axis(0), dz),
+                                &basis4,
+                            )? / c_ac)
+                        })
+                        .collect();
+                plane_sigmas.extend(chunk?);
             }
             let mean = plane_sigmas.iter().sum::<f64>() / depth as f64;
             if mean > 0.0 && mean.is_finite() {
@@ -159,7 +208,21 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
                 let cv = var.sqrt() / mean;
                 let effective_blocks = (QUIET_GRADIENT_QUANTILE * median_active_4 as f64).max(32.0);
                 let cv_floor = 3.0 * 1.36 / (15.0 * effective_blocks).sqrt();
-                let rms = (plane_sigmas.iter().map(|&s| s * s).sum::<f64>() / depth as f64).sqrt();
+                let max_s = plane_sigmas.iter().copied().fold(0.0_f64, f64::max);
+                let rms = if max_s > 0.0 {
+                    max_s
+                        * (plane_sigmas
+                            .iter()
+                            .map(|&s| (s / max_s).powi(2))
+                            .sum::<f64>()
+                            / depth as f64)
+                            .sqrt()
+                } else {
+                    0.0
+                };
+                if !rms.is_finite() {
+                    return Err("normalized sigma must be finite and nonnegative".into());
+                }
                 sigma_global = F::from_f64_c(rms);
                 if cv > cv_floor {
                     sigma_z = plane_sigmas
@@ -186,21 +249,23 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
 /// Estimate noise sigma in input units using 3D DCT subband MAD with constant-padding exclusion.
 ///
 /// Uses up to 16 evenly spaced slabs. Falls back to the finest Haar HHH band
-/// when an axis is shorter than four samples. Returns zero if an axis has fewer
-/// than two samples, and NaN when a sampled voxel is nonfinite.
+/// when an axis is shorter than four samples or yields fewer than eight cubes.
+/// Returns zero below two samples on an axis, and NaN when a coefficient is nonfinite.
 pub fn estimate_noise_sigma_3d<F: Bm3dFloat>(volume: ArrayView3<F>) -> F {
     let (depth, rows, cols) = volume.dim();
     if depth < 2 || rows < 2 || cols < 2 {
         return F::zero();
     }
+    let mut read = |range: Range<usize>| Ok(volume.slice(s![range, .., ..]).to_owned());
     if depth < 4 || rows < 4 || cols < 4 {
-        let mut read = |range: Range<usize>| Ok(volume.slice(s![range, .., ..]).to_owned());
         return estimate_haar_streaming((depth, rows, cols), &mut read)
             .unwrap_or_else(|_| F::nan());
     }
-    let mut read = |range: Range<usize>| Ok(volume.slice(s![range, .., ..]).to_owned());
     match estimate_3d_dct_spectrum((depth, rows, cols), 4, 16, &mut read) {
-        Ok((sigma, _, _, _)) => F::from_f64_c(sigma),
+        Ok(DctSpectrum::Estimated { sigma, .. }) => F::from_f64_c(sigma),
+        Ok(DctSpectrum::TooFewCubes) => {
+            estimate_haar_streaming((depth, rows, cols), &mut read).unwrap_or_else(|_| F::nan())
+        }
         Err(_) => F::nan(),
     }
 }
@@ -228,7 +293,9 @@ fn quiet_grid_indices(dc: &[f64], active: &[bool], gh: usize, gw: usize) -> Vec<
                     + (dc[down] - center).abs()
                     + (dc[left] - center).abs()
                     + (dc[right] - center).abs();
-                candidates.push((grad, idx));
+                if grad.is_finite() {
+                    candidates.push((grad, idx));
+                }
             }
         }
     }
@@ -253,34 +320,40 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     size: usize,
     max_slabs: usize,
     read: &mut impl FnMut(Range<usize>) -> Result<Array3<F>, String>,
-) -> Result<(f64, Vec<f64>, f64, usize), String> {
+) -> Result<DctSpectrum, String> {
     let z_blocks = depth / size;
     let samples = z_blocks.min(max_slabs);
     let ny = rows / size;
     let nx = cols / size;
-    let len = size.pow(3);
+    let len = size.checked_pow(3).ok_or("cube_size is too large")?;
     if samples == 0 || ny == 0 || nx == 0 {
-        return Ok((0.0, vec![1.0; len], 0.0, 0));
+        return Ok(DctSpectrum::TooFewCubes);
     }
 
     let total_xy = ny * nx;
-    let stride = ((total_xy as f64 / MAX_BLOCKS_PER_SLAB as f64).sqrt().ceil() as usize).max(1);
+    let bytes_per_cube = len.saturating_mul(std::mem::size_of::<f64>()).max(8);
+    let max_blocks_per_slab =
+        (MAX_SPECTRUM_BYTES / samples.max(1) / bytes_per_cube).clamp(1, MAX_BLOCKS_PER_SLAB);
+    let stride = ((total_xy as f64 / max_blocks_per_slab as f64).sqrt().ceil() as usize).max(1);
     let gy = ny.div_ceil(stride);
     let gx = nx.div_ceil(stride);
     let basis = dct::<f64>(size);
-    let mut all_cubes: Vec<Vec<f64>> = Vec::new();
-    let mut active_cubes: Vec<Vec<f64>> = Vec::new();
-    let mut quiet_cubes: Vec<Vec<f64>> = Vec::new();
+
+    // Store each sampled cube once in a flat buffer and select subsets by cube index.
+    let mut coeffs_flat = Vec::with_capacity(samples * gy * gx * len);
+    let mut active_indices = Vec::new();
+    let mut quiet_indices = Vec::new();
     let mut plane_active_counts = Vec::with_capacity(samples);
+    let mut cube = vec![0.0_f64; len];
     let mut scratch = vec![0.0_f64; size];
 
     for sample in 0..samples {
         let z0 = sample_slab_start(sample, z_blocks, samples, size);
         let slab = read(z0..z0 + size)?;
         if slab.iter().any(|v| !v.is_finite()) {
-            return Err("nonfinite".into());
+            return Err("normalized sigma must be finite and nonnegative".into());
         }
-        let mut slab_cubes = Vec::with_capacity(gy * gx);
+        let slab_cube_base = coeffs_flat.len() / len;
         let mut slab_dc = Vec::with_capacity(gy * gx);
         let mut slab_act = Vec::with_capacity(gy * gx);
         let mut slab_active = 0_usize;
@@ -289,7 +362,6 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
             for bx in (0..nx).step_by(stride) {
                 let y0 = by * size;
                 let x0 = bx * size;
-                let mut cube = vec![0.0_f64; len];
                 let half = (size / 2).max(1);
                 let mut octant_lo = [f64::INFINITY; 8];
                 let mut octant_hi = [f64::NEG_INFINITY; 8];
@@ -307,52 +379,64 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
                     }
                 }
                 spatial_cube(&mut cube, basis.view(), &mut scratch);
+                if cube.iter().any(|v| !v.is_finite()) {
+                    return Err("normalized sigma must be finite and nonnegative".into());
+                }
+                let cube_index = coeffs_flat.len() / len;
+                coeffs_flat.extend_from_slice(&cube);
                 let is_active = octant_lo.iter().zip(&octant_hi).all(|(lo, hi)| hi > lo);
                 slab_dc.push(cube[0]);
                 slab_act.push(is_active);
                 if is_active {
                     slab_active += 1;
-                    active_cubes.push(cube.clone());
+                    active_indices.push(cube_index);
                 }
-                slab_cubes.push(cube);
             }
         }
-        let slab_sampled = slab_cubes.len();
+        let slab_sampled = slab_dc.len();
         let scaled_active = (slab_active * total_xy)
             .checked_div(slab_sampled)
             .unwrap_or(0);
         plane_active_counts.push(scaled_active);
 
         if scaled_active >= MIN_PLANE_BLOCKS {
-            for idx in quiet_grid_indices(&slab_dc, &slab_act, gy, gx) {
-                quiet_cubes.push(slab_cubes[idx].clone());
+            for local_idx in quiet_grid_indices(&slab_dc, &slab_act, gy, gx) {
+                quiet_indices.push(slab_cube_base + local_idx);
             }
         }
-        all_cubes.extend(slab_cubes);
+    }
+
+    let total_cubes = coeffs_flat.len() / len;
+    if total_cubes < MIN_DCT_CUBES {
+        return Ok(DctSpectrum::TooFewCubes);
     }
 
     let median_active = median_usize(&mut plane_active_counts);
-    let cubes = if median_active >= MIN_PLANE_BLOCKS && quiet_cubes.len() >= 64 {
-        quiet_cubes
-    } else if active_cubes.len() * 20 >= all_cubes.len() && !active_cubes.is_empty() {
-        active_cubes
+    let all_indices: Vec<usize>;
+    let selected: &[usize] = if median_active >= MIN_PLANE_BLOCKS && quiet_indices.len() >= 64 {
+        &quiet_indices
+    } else if active_indices.len() >= MIN_DCT_CUBES {
+        &active_indices
     } else {
-        all_cubes
+        all_indices = (0..total_cubes).collect();
+        &all_indices
     };
-    let count = cubes.len();
-    if count == 0 {
-        return Ok((0.0, vec![1.0; len], 0.0, 0));
-    }
+    let count = selected.len();
 
     let mut sigmas = vec![0.0_f64; len];
     let mut band = Vec::with_capacity(count);
-    for k in 1..len {
+    for (k, slot) in sigmas.iter_mut().enumerate().skip(1) {
         band.clear();
-        band.extend(cubes.iter().map(|c| c[k]));
-        sigmas[k] = mad_f64(&mut band) / GAUSSIAN_MAD_SCALE;
+        band.extend(selected.iter().map(|&idx| coeffs_flat[idx * len + k]));
+        *slot = mad_f64(&mut band)? / GAUSSIAN_MAD_SCALE;
     }
     if sigmas[1..].iter().all(|&s| s == 0.0) {
-        return Ok((0.0, vec![1.0; len], 0.0, 0));
+        return Ok(DctSpectrum::Estimated {
+            sigma: 0.0,
+            shrunk_var: vec![1.0; len],
+            alpha: 0.0,
+            median_active,
+        });
     }
 
     // Separable low-frequency extrapolation for the 3D DC variance.
@@ -370,12 +454,28 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
         .max(v010)
         .max(v001);
     sigmas[0] = dc_var.sqrt();
-
-    let mean_var = sigmas.iter().map(|s| s * s).sum::<f64>() / len as f64;
-    if mean_var <= 0.0 {
-        return Ok((0.0, vec![1.0; len], 0.0, 0));
+    if sigmas.iter().any(|s| !s.is_finite()) {
+        return Err("normalized sigma must be finite and nonnegative".into());
     }
-    let raw_psd_var: Vec<f64> = sigmas.iter().map(|s| (s * s) / mean_var).collect();
+
+    let max_s = sigmas.iter().copied().fold(0.0_f64, f64::max);
+    if max_s <= 0.0 {
+        return Ok(DctSpectrum::Estimated {
+            sigma: 0.0,
+            shrunk_var: vec![1.0; len],
+            alpha: 0.0,
+            median_active,
+        });
+    }
+    let scaled_mean_var = sigmas.iter().map(|&s| (s / max_s).powi(2)).sum::<f64>() / len as f64;
+    let sigma = max_s * scaled_mean_var.sqrt();
+    if !sigma.is_finite() {
+        return Err("normalized sigma must be finite and nonnegative".into());
+    }
+    let raw_psd_var: Vec<f64> = sigmas
+        .iter()
+        .map(|&s| (s / max_s).powi(2) / scaled_mean_var)
+        .collect();
 
     // Empirical Bayes shrinkage toward white noise (1.0) under finite-sample MAD variance.
     let ac_len = (len - 1) as f64;
@@ -402,22 +502,30 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
         }
     }
 
-    Ok((mean_var.sqrt(), shrunk_var, alpha, median_active))
+    Ok(DctSpectrum::Estimated {
+        sigma,
+        shrunk_var,
+        alpha,
+        median_active,
+    })
 }
 
-fn estimate_plane_sigma_2d<F: Bm3dFloat>(plane: ArrayView2<F>, basis4: &Array2<f64>) -> f64 {
+fn estimate_plane_sigma_2d<F: Bm3dFloat>(
+    plane: ArrayView2<F>,
+    basis4: &Array2<f64>,
+) -> Result<f64, String> {
     let (rows, cols) = plane.dim();
     let ny = rows / 4;
     let nx = cols / 4;
     let total = ny * nx;
     if total == 0 {
-        return 0.0;
+        return Ok(0.0);
     }
     let stride = ((total as f64 / MAX_BLOCKS_PER_SLAB as f64).sqrt().ceil() as usize).max(1);
     let gy = ny.div_ceil(stride);
     let gx = nx.div_ceil(stride);
     let mut all_patches: Vec<[f64; 15]> = Vec::with_capacity(gy * gx);
-    let mut active_patches: Vec<[f64; 15]> = Vec::new();
+    let mut active_indices = Vec::new();
     let mut dc_grid = Vec::with_capacity(gy * gx);
     let mut act_grid = Vec::with_capacity(gy * gx);
     let b = [0, 1, 2, 3].map(|r| [0, 1, 2, 3].map(|c| basis4[[r, c]]));
@@ -433,7 +541,7 @@ fn estimate_plane_sigma_2d<F: Bm3dFloat>(plane: ArrayView2<F>, basis4: &Array2<f
                 let qy = usize::from(dy >= 2) * 2;
                 for dx in 0..4 {
                     let q = qy + usize::from(dx >= 2);
-                    let v = plane[[y0 + dy, x0 + dx]].to_f64().unwrap_or(0.0);
+                    let v = plane[[y0 + dy, x0 + dx]].to_f64().unwrap_or(f64::NAN);
                     quad_lo[q] = quad_lo[q].min(v);
                     quad_hi[q] = quad_hi[q].max(v);
                     patch[dy][dx] = v;
@@ -464,47 +572,57 @@ fn estimate_plane_sigma_2d<F: Bm3dFloat>(plane: ArrayView2<F>, basis4: &Array2<f
                     idx += 1;
                 }
             }
+            if !dc.is_finite() || ac.iter().any(|v| !v.is_finite()) {
+                return Err("normalized sigma must be finite and nonnegative".into());
+            }
             let is_active = quad_lo.iter().zip(&quad_hi).all(|(lo, hi)| hi > lo);
+            let patch_idx = all_patches.len();
             dc_grid.push(dc);
             act_grid.push(is_active);
             if is_active {
-                active_patches.push(ac);
+                active_indices.push(patch_idx);
             }
             all_patches.push(ac);
         }
     }
 
-    let scaled_active = (active_patches.len() * total)
+    let scaled_active = (active_indices.len() * total)
         .checked_div(all_patches.len())
         .unwrap_or(0);
-    let quiet_patches: Vec<[f64; 15]> = if scaled_active >= MIN_PLANE_BLOCKS {
+    let quiet_indices = if scaled_active >= MIN_PLANE_BLOCKS {
         quiet_grid_indices(&dc_grid, &act_grid, gy, gx)
-            .into_iter()
-            .map(|idx| all_patches[idx])
-            .collect()
     } else {
         Vec::new()
     };
 
-    let patches = if quiet_patches.len() >= 32 {
-        quiet_patches
-    } else if active_patches.len() * 20 >= all_patches.len() && !active_patches.is_empty() {
-        active_patches
+    let all_indices: Vec<usize>;
+    let selected: &[usize] = if quiet_indices.len() >= 32 {
+        &quiet_indices
+    } else if active_indices.len() >= MIN_DCT_CUBES {
+        &active_indices
     } else {
-        all_patches
+        all_indices = (0..all_patches.len()).collect();
+        &all_indices
     };
-    if patches.is_empty() {
-        return 0.0;
+    if selected.is_empty() {
+        return Ok(0.0);
     }
-    let mut band = Vec::with_capacity(patches.len());
-    let mut sum_sq = 0.0;
-    for k in 0..15 {
+    let mut band = Vec::with_capacity(selected.len());
+    let mut sub_sigmas = [0.0_f64; 15];
+    for (k, slot) in sub_sigmas.iter_mut().enumerate() {
         band.clear();
-        band.extend(patches.iter().map(|p| p[k]));
-        let s = mad_f64(&mut band) / GAUSSIAN_MAD_SCALE;
-        sum_sq += s * s;
+        band.extend(selected.iter().map(|&idx| all_patches[idx][k]));
+        *slot = mad_f64(&mut band)? / GAUSSIAN_MAD_SCALE;
     }
-    (sum_sq / 15.0).sqrt()
+    let max_s = sub_sigmas.iter().copied().fold(0.0_f64, f64::max);
+    if max_s <= 0.0 {
+        return Ok(0.0);
+    }
+    let rms = max_s * (sub_sigmas.iter().map(|&s| (s / max_s).powi(2)).sum::<f64>() / 15.0).sqrt();
+    if !rms.is_finite() {
+        return Err("normalized sigma must be finite and nonnegative".into());
+    }
+    Ok(rms)
 }
 
 fn autocorr_from_dct8<F: Bm3dFloat>(var8: &[f64]) -> [[[F; 5]; 5]; 5] {
@@ -595,26 +713,29 @@ fn estimate_haar_streaming<F: Bm3dFloat>(
     if band.is_empty() {
         return Ok(F::zero());
     }
-    Ok(F::from_f64_c(mad_f64(&mut band) / GAUSSIAN_MAD_SCALE))
+    Ok(F::from_f64_c(mad_f64(&mut band)? / GAUSSIAN_MAD_SCALE))
 }
 
-fn mad_f64(values: &mut [f64]) -> f64 {
+fn mad_f64(values: &mut [f64]) -> Result<f64, String> {
     if values.is_empty() {
-        return 0.0;
+        return Ok(0.0);
     }
-    let center = median_f64(values);
+    let center = median_f64(values)?;
     for v in values.iter_mut() {
         *v = (*v - center).abs();
     }
     median_f64(values)
 }
 
-fn median_f64(values: &mut [f64]) -> f64 {
+fn median_f64(values: &mut [f64]) -> Result<f64, String> {
+    if values.iter().any(|v| !v.is_finite()) {
+        return Err("normalized sigma must be finite and nonnegative".into());
+    }
     let len = values.len();
     let mid = len / 2;
     let cmp = |a: &f64, b: &f64| a.partial_cmp(b).expect("finite noise coefficients");
     let (_, &mut upper, _) = values.select_nth_unstable_by(mid, cmp);
-    if len % 2 == 1 {
+    let result = if len % 2 == 1 {
         upper
     } else {
         let lower = values[..mid]
@@ -622,7 +743,11 @@ fn median_f64(values: &mut [f64]) -> f64 {
             .copied()
             .fold(f64::NEG_INFINITY, f64::max);
         0.5 * lower + 0.5 * upper
+    };
+    if !result.is_finite() {
+        return Err("normalized sigma must be finite and nonnegative".into());
     }
+    Ok(result)
 }
 
 fn median_usize(values: &mut [usize]) -> usize {

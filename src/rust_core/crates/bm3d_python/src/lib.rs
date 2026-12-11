@@ -13,7 +13,10 @@ use numpy::{
 };
 use pyo3::prelude::*;
 
-use bm3d_core::bm4d::{Bm4dConfig, bm4d_denoise, bm4d_denoise_streaming, estimate_noise_sigma_3d};
+use bm3d_core::bm4d::{
+    Bm4dAdaptation, Bm4dConfig, bm4d_denoise_streaming_with_adaptation,
+    bm4d_denoise_with_adaptation, estimate_noise_sigma_3d,
+};
 use bm3d_core::pipeline::check_image_size;
 use bm3d_core::{Bm3dConfig, RingRemovalMode, bm3d_ring_artifact_removal};
 use bm3d_core::{Bm3dFloat, Bm3dKernelConfig, Bm3dPlans};
@@ -1189,6 +1192,13 @@ macro_rules! bm4d_bindings {
                 "modified" => Bm4dConfig::modified_profile(),
                 _ => return Err(pyo3::exceptions::PyValueError::new_err("profile must be 'normal' or 'modified'")),
             };
+            let is_normal = profile == "normal";
+            let adaptation = Bm4dAdaptation {
+                escalate_max_matches: is_normal && max_matches.is_none(),
+                escalate_threshold: is_normal && threshold.is_none(),
+                adapt_hard_match_threshold: is_normal,
+                adapt_wiener_match_threshold: is_normal,
+            };
             config.sigma = sigma.unwrap_or(config.sigma);
             config.threshold = threshold.unwrap_or(config.threshold);
             config.signal_range = signal_range;
@@ -1208,9 +1218,10 @@ macro_rules! bm4d_bindings {
                         *io_error.borrow_mut() = Some(error);
                         "BM4D slab callback failed".to_string()
                     };
-                    let result = bm4d_denoise_streaming(
+                    let result = bm4d_denoise_streaming_with_adaptation(
                         shape,
                         &config,
+                        adaptation,
                         progress.as_deref(),
                         |range| Python::attach(|py| {
                             let slab = reader.call1(py, (range.start, range.end)).map_err(save_error)?;
@@ -1233,7 +1244,7 @@ macro_rules! bm4d_bindings {
             let volume = volume.extract::<PyReadonlyArray3<'_, $float>>()?.as_array().to_owned();
             let output = py.detach(|| {
                 let progress = progress_callback.map(make_progress_fn);
-                bm4d_denoise(volume.view(), &config, progress.as_deref())
+                bm4d_denoise_with_adaptation(volume.view(), &config, adaptation, progress.as_deref())
             });
             Ok(Some(map_stack_error(output)?.into_pyarray(py)))
         }

@@ -9,6 +9,7 @@ use super::{
     Bm4dStageParams, ProgressCallback,
     cache::CubeCache,
     matching::{CubeSums, MatchContext, TilePrethreshold, group_origins, group_origins_pruned},
+    noise::compute_cube_sigmas,
     reference::{
         extract_group, finite_estimate, group_correlation_scales, group_sigma,
         hard_threshold_colored, kaiser_beta, report_progress, wiener_filter_colored,
@@ -76,7 +77,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         let radius = self.params.search_window / 2;
         let spatial = dct(size);
         let window = kaiser_window_3d(size, kaiser_beta());
-        let cube_sigmas = slab_cube_sigmas(self.sigma_z, size);
+        let cube_sigmas = compute_cube_sigmas(self.sigma_z, size);
         let (depth, rows, cols) = self.noisy.dim();
         let mut output = Array3::zeros((slab.len(), rows, cols));
         let tiles = tiles(grid, [depth, rows, cols], slab.clone(), radius, size);
@@ -272,29 +273,6 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
     }
 }
 
-fn slab_cube_sigmas<F: Bm3dFloat>(sigma_z: &[F], size: usize) -> Vec<F> {
-    if sigma_z.len() < size {
-        return Vec::new();
-    }
-    let first = sigma_z[0];
-    if sigma_z.iter().all(|&s| s == first) {
-        return vec![first; sigma_z.len() - size + 1];
-    }
-    (0..=sigma_z.len() - size)
-        .map(|z| {
-            let mean_sq = sigma_z[z..z + size]
-                .iter()
-                .map(|&s| {
-                    let v = s.to_f64().unwrap_or(0.0);
-                    v * v
-                })
-                .sum::<f64>()
-                / size as f64;
-            F::from_f64_c(mean_sq.sqrt())
-        })
-        .collect()
-}
-
 #[cfg(test)]
 fn bm4d_denoise_phase2<F: Bm3dFloat>(
     volume: ArrayView3<F>,
@@ -303,6 +281,7 @@ fn bm4d_denoise_phase2<F: Bm3dFloat>(
     super::reference::denoise_with(
         volume,
         config,
+        super::Bm4dAdaptation::from_config(config),
         None,
         |noisy, pilot, mode, noise, adaptive, params, threshold, progress| {
             let psd = noise.psd(mode == Bm3dMode::Wiener);
