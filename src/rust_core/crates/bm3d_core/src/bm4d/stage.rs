@@ -11,8 +11,9 @@ use super::{
     matching::{CubeSums, MatchContext, TilePrethreshold, group_origins, group_origins_pruned},
     noise::{SpatialNoiseField, compute_cube_sigmas},
     reference::{
-        extract_group, finite_estimate, group_correlation_scales, group_sigma,
-        hard_threshold_colored, kaiser_beta, report_progress, wiener_filter_colored,
+        GroupNoise, PairCorrelation, extract_group, finite_estimate, group_column_variances,
+        group_gains, group_sigma, hard_threshold_colored, kaiser_beta, report_progress,
+        wiener_filter_colored,
     },
     tiling::{Accumulator, Tile, tiles},
     transforms::{dct, haar, inverse_cached, kaiser_window_3d, transform_with_scratch},
@@ -84,13 +85,16 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         let spatial = dct(size);
         let window = kaiser_window_3d(size, kaiser_beta());
         let cube_sigmas = compute_cube_sigmas(self.sigma_z, size);
+        let pairs = self
+            .colored
+            .then(|| PairCorrelation::new(self.autocorr, &spatial));
         let (depth, rows, cols) = self.noisy.dim();
         let mut output = Array3::zeros((slab.len(), rows, cols));
         let tiles = tiles(grid, [depth, rows, cols], slab.clone(), radius, size);
         for batch in tiles.chunks(rayon::current_num_threads()) {
             let accumulators: Vec<_> = batch
                 .par_iter()
-                .map(|tile| self.filter_tile(tile, &spatial, &window, &cube_sigmas))
+                .map(|tile| self.filter_tile(tile, &spatial, &window, &cube_sigmas, pairs.as_ref()))
                 .collect();
             let previous = *completed;
             for (tile, accumulator) in batch.iter().zip(accumulators) {
@@ -110,6 +114,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         spatial: &Array2<F>,
         window: &Array3<F>,
         cube_sigmas: &[F],
+        pairs: Option<&PairCorrelation<F>>,
     ) -> Accumulator<F> {
         let mut accumulator = Accumulator::new(&tile.bounds);
         // Revisit halo references so each voxel receives contributions in reference order.
@@ -166,6 +171,8 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         let mut bases = Vec::new();
         let mut gamma = Vec::new();
         let mut local_psd = Vec::new();
+        let mut excess = Vec::new();
+        let mut column = Vec::new();
         for &z in zs {
             for &y in ys {
                 for &x in xs {
@@ -199,7 +206,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                         bases.push(haar(1 << bases.len()));
                     }
                     let group_basis = &bases[power];
-                    group_correlation_scales(&origins, self.autocorr, self.colored, &mut gamma);
+                    group_gains(&origins, pairs, &mut gamma);
                     let (sigma_g, rel_sigma) = group_sigma(
                         &origins,
                         cube_sigmas,
@@ -230,14 +237,26 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                     } else {
                         self.psd
                     };
+                    excess.clear();
+                    excess.extend(
+                        origins
+                            .iter()
+                            .map(|&o| self.spatial_noise.column_excess(o, size)),
+                    );
+                    group_column_variances(&origins, &excess, spatial, &mut column);
+                    let group_noise = GroupNoise {
+                        gamma: &gamma,
+                        psd,
+                        column: &column,
+                        first_order: F::from_f64_c(1.0 / (1.0 + excess[0])),
+                    };
                     let weight = match self.mode {
                         Bm3dMode::HardThreshold => hard_threshold_colored(
                             &mut group,
                             sigma_g,
                             rel_sigma,
                             self.threshold,
-                            &gamma,
-                            psd,
+                            &group_noise,
                         ),
                         Bm3dMode::Wiener => {
                             let pilot_group = forward(self.pilot, &mut pilot_cache);
@@ -247,8 +266,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                                 sigma_g,
                                 rel_sigma,
                                 self.background,
-                                &gamma,
-                                psd,
+                                &group_noise,
                             )
                         }
                     };

@@ -35,7 +35,7 @@ def bm4d_denoise(
     profile="normal",
     cube_size=None,
     step_size=3,
-    search_window=11,
+    search_window=None,
     max_matches=None,
     threshold=None,
     signal_range=None,
@@ -71,8 +71,9 @@ def bm4d_denoise(
         the modified stages.
     step_size : int
         Reference cube spacing, from 1 through the smallest stage cube size.
-    search_window : int
-        Positive odd edge length of the search cube.
+    search_window : int or None
+        Positive odd edge length of the search cube. None uses 11, and 7
+        where the 2x binned volume is filtered first.
     max_matches : int or None
         Positive cap on group size. None uses the profile caps (16 and 32 for
         normal, raising stage one to 32 when sigma over the working intensity
@@ -132,7 +133,7 @@ def bm4d_denoise(
         "slab_depth": slab_depth,
     }
     for name, value in geometry.items():
-        if value is None and name in ("cube_size", "max_matches", "slab_depth"):
+        if value is None and name != "step_size":
             continue
         if isinstance(value, (bool, np.bool_)):
             raise ValueError(f"{name} must be a positive integer")

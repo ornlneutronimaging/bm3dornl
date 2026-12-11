@@ -26,6 +26,9 @@ pub use streaming::{
     bm4d_denoise_with_adaptation,
 };
 
+/// Search window edge on a level whose coarse scales come from a binned level.
+const FINE_SEARCH_WINDOW: usize = 7;
+
 /// Flags controlling automatic high-noise parameter adaptation for omitted options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Bm4dAdaptation {
@@ -35,8 +38,10 @@ pub struct Bm4dAdaptation {
     pub escalate_wiener_cube_size: bool,
     /// Escalate hard-threshold multiplier from 2.7 to 2.8 in the high-noise regime.
     pub escalate_threshold: bool,
-    /// Take scales of two voxels and above from the estimate of the 2x binned volume.
-    pub multiscale: bool,
+    /// Number of successive 2x binned levels whose estimates supply the coarser scales.
+    pub binned_levels: u8,
+    /// Search at most 7 voxels wide on a level that takes coarse scales from a binned level.
+    pub narrow_search: bool,
     /// Scale Stage 1 match threshold with local noise variance.
     pub adapt_hard_match_threshold: bool,
     /// Scale Stage 2 match threshold with local noise variance.
@@ -50,9 +55,18 @@ impl Bm4dAdaptation {
             escalate_max_matches: true,
             escalate_wiener_cube_size: true,
             escalate_threshold: true,
-            multiscale: true,
+            binned_levels: 2,
+            narrow_search: true,
             adapt_hard_match_threshold: true,
             adapt_wiener_match_threshold: true,
+        }
+    }
+
+    /// Policy for the 2x binned volume: one binned level fewer.
+    pub(super) fn for_binned_level(self) -> Self {
+        Self {
+            binned_levels: self.binned_levels.saturating_sub(1),
+            ..self
         }
     }
 }
@@ -166,6 +180,12 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
             && depth.min(rows).min(cols) >= 5
         {
             adapted.wiener.cube_size = 5;
+        }
+        if policy.narrow_search && reference::multiscale_applies(self, policy, (depth, rows, cols))
+        {
+            for stage in [&mut adapted.hard, &mut adapted.wiener] {
+                stage.search_window = stage.search_window.min(FINE_SEARCH_WINDOW);
+            }
         }
         adapted
     }

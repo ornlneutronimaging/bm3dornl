@@ -45,11 +45,79 @@ const MIN_SLAB_CUBES: usize = 64;
 const FIELD_RANGE: (f64, f64) = (0.5, 2.0);
 
 type SpatialGrid = ([usize; 3], Vec<f64>);
+// Noise SD field, local in-plane spectrum and column map of one volume.
+type FieldEstimates = (
+    Option<SpatialGrid>,
+    Option<InplaneSpectrum>,
+    Option<ColumnMap>,
+);
 // In-plane spectrum cell: 16 cubes (64 voxels) along y and x, over all planes.
 const SPECTRUM_CELL_CUBES: usize = 16;
 const MIN_SPECTRUM_CUBES: usize = 512;
 const SPECTRUM_CLIP: f64 = 8.0;
 const SPECTRUM_RANGE: (f64, f64) = (0.25, 4.0);
+
+// Column map: 4x4 in-plane block means, differenced along z, compared with 16-origin cells.
+const COLUMN_CELL: usize = 16;
+const MIN_COLUMN_EDGE: usize = 32;
+const MIN_COLUMN_SAMPLES: u32 = 64;
+const COLUMN_RANGE: (f64, f64) = (1.0, 4.0);
+
+/// Noise SD of single voxels and of 4x4 in-plane block means over that of their neighborhood.
+///
+/// Both hold 1 except where a column along z stands out, such as the rotation axis of a CT
+/// volume, where the excess grows with the in-plane scale.
+struct ColumnMap {
+    dims: [usize; 2],
+    // Summed-area table of the squared voxel ratio, (rows + 1) x (cols + 1).
+    voxel_sq: Vec<f64>,
+    // Ratio of the 4x4 block with origin (y, x), (rows - 3) x (cols - 3).
+    block: Vec<f32>,
+}
+
+impl ColumnMap {
+    fn new(dims: [usize; 2], voxel: Option<Vec<f32>>, block: Option<Vec<f32>>) -> Self {
+        let [rows, cols] = dims;
+        let mut voxel_sq = vec![0.0_f64; (rows + 1) * (cols + 1)];
+        for y in 0..rows {
+            let mut row_sum = 0.0_f64;
+            for x in 0..cols {
+                let ratio = voxel.as_ref().map_or(1.0, |v| f64::from(v[y * cols + x]));
+                row_sum += ratio * ratio;
+                voxel_sq[(y + 1) * (cols + 1) + x + 1] = voxel_sq[y * (cols + 1) + x + 1] + row_sum;
+            }
+        }
+        Self {
+            dims,
+            voxel_sq,
+            block: block.unwrap_or_else(|| vec![1.0; (rows - 3) * (cols - 3)]),
+        }
+    }
+
+    // RMS voxel ratio over the in-plane footprint of a cube.
+    #[inline]
+    fn voxel_ratio(&self, y: usize, x: usize, size: usize) -> f64 {
+        let [rows, cols] = self.dims;
+        let (y1, x1) = ((y + size).min(rows), (x + size).min(cols));
+        let at = |yy: usize, xx: usize| self.voxel_sq[yy * (cols + 1) + xx];
+        let sum = at(y1, x1) - at(y, x1) - at(y1, x) + at(y, x);
+        (sum / ((y1 - y) * (x1 - x)) as f64).sqrt()
+    }
+
+    // Largest block ratio among the 4x4 blocks inside the footprint of a cube.
+    #[inline]
+    fn block_ratio(&self, y: usize, x: usize, size: usize) -> f64 {
+        let [rows, cols] = [self.dims[0] - 3, self.dims[1] - 3];
+        let span = size.saturating_sub(4);
+        let mut ratio = 1.0_f32;
+        for oy in y.min(rows - 1)..=(y + span).min(rows - 1) {
+            for ox in x.min(cols - 1)..=(x + span).min(cols - 1) {
+                ratio = ratio.max(self.block[oy * cols + ox]);
+            }
+        }
+        f64::from(ratio)
+    }
+}
 
 /// Local over volume noise variance of the 16 in-plane 4x4 DCT modes, per cell.
 struct InplaneSpectrum {
@@ -63,6 +131,7 @@ pub(super) struct SpatialNoiseField<F: Bm3dFloat> {
     dims: [usize; 3],
     values: Arc<[F]>,
     spectrum: Option<Arc<InplaneSpectrum>>,
+    column: Option<Arc<ColumnMap>>,
     z_offset: usize,
 }
 
@@ -73,16 +142,22 @@ impl<F: Bm3dFloat> SpatialNoiseField<F> {
             dims: [1, 1, 1],
             values: Arc::from([]),
             spectrum: None,
+            column: None,
             z_offset: 0,
         }
     }
 
-    fn from_grids(field: Option<SpatialGrid>, spectrum: Option<InplaneSpectrum>) -> Self {
+    fn from_grids(
+        field: Option<SpatialGrid>,
+        spectrum: Option<InplaneSpectrum>,
+        column: Option<ColumnMap>,
+    ) -> Self {
         let (dims, values) = field.unwrap_or(([1, 1, 1], Vec::new()));
         Self {
             dims,
             values: values.into_iter().map(F::from_f64_c).collect(),
             spectrum: spectrum.map(Arc::new),
+            column: column.map(Arc::new),
             z_offset: 0,
         }
     }
@@ -90,6 +165,16 @@ impl<F: Bm3dFloat> SpatialNoiseField<F> {
     #[inline]
     pub fn has_spectrum(&self) -> bool {
         self.spectrum.is_some()
+    }
+
+    /// Noise SD of the in-plane mean of a cube over that of its voxels, at least 1.
+    ///
+    /// It exceeds 1 where the noise of a column along z is coherent across the cube footprint.
+    #[inline]
+    pub fn column_excess(&self, [_, y, x]: [usize; 3], size: usize) -> f64 {
+        self.column.as_deref().map_or(1.0, |column| {
+            (column.block_ratio(y, x, size) / column.voxel_ratio(y, x, size)).max(1.0)
+        })
     }
 
     /// Root-PSD of a cube with origin `[z, y, x]`: `base` times the local in-plane ratio.
@@ -148,7 +233,7 @@ impl<F: Bm3dFloat> SpatialNoiseField<F> {
 
     #[inline]
     pub fn is_enabled(&self) -> bool {
-        !self.values.is_empty()
+        !self.values.is_empty() || self.column.is_some()
     }
 
     /// Relative noise SD at the center of the cube with origin `[z, y, x]` and edge `size`.
@@ -158,16 +243,20 @@ impl<F: Bm3dFloat> SpatialNoiseField<F> {
             return F::one();
         }
         let half = 0.5 * size as f64;
-        self.sample_center([
+        let field = self.sample_center([
             (self.z_offset + z) as f64 + half,
             y as f64 + half,
             x as f64 + half,
-        ])
+        ]);
+        match self.column.as_deref() {
+            Some(column) => field * F::from_f64_c(column.voxel_ratio(y, x, size)),
+            None => field,
+        }
     }
 
     #[inline]
     fn sample_center(&self, center: [f64; 3]) -> F {
-        if !self.is_enabled() {
+        if self.values.is_empty() {
             return F::one();
         }
         let cell = [
@@ -386,9 +475,9 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
         }
 
         let spatial = if median_active_4 >= MIN_PLANE_BLOCKS {
-            let (field, spectrum) =
+            let (field, spectrum, column) =
                 estimate_noise_field((depth, rows, cols), &var4, read_normalized)?;
-            SpatialNoiseField::from_grids(field, spectrum)
+            SpatialNoiseField::from_grids(field, spectrum, column)
         } else {
             SpatialNoiseField::unit()
         };
@@ -791,13 +880,14 @@ fn estimate_noise_field<F: Bm3dFloat>(
     (depth, rows, cols): (usize, usize, usize),
     psd_variance: &[f64],
     read: &mut dyn FnMut(Range<usize>) -> Result<Array3<F>, String>,
-) -> Result<(Option<SpatialGrid>, Option<InplaneSpectrum>), String> {
+) -> Result<FieldEstimates, String> {
     let (gz, gy, gx) = (depth / 4, rows / 4, cols / 4);
     let (cy, cx) = (gy / FIELD_CELL_CUBES, gx / FIELD_CELL_CUBES);
     if gz == 0 || cy < MIN_FIELD_CELLS || cx < MIN_FIELD_CELLS {
-        return Ok((None, None));
+        return Ok((None, None, None));
     }
     let mut spectrum = SpectrumSums::new(gy, gx);
+    let mut columns = ColumnCounts::new(rows, cols);
     let bins = (gz / FIELD_BIN_SLABS).max(1);
     let basis = dct::<f64>(4);
     let mut values = vec![1.0_f64; bins * cy * cx];
@@ -819,6 +909,7 @@ fn estimate_noise_field<F: Bm3dFloat>(
             let slab = read(4 * slab_index..4 * slab_index + 4)?;
             let (energies, inplane) = slab_high_frequency_energies(slab.view(), &basis, gy, gx)?;
             spectrum.add_slab(slab_index % 2, &energies, &inplane, gx)?;
+            columns.add_slab(slab.view());
             let mut active: Vec<f64> = energies.iter().copied().filter(|&e| e >= 0.0).collect();
             if active.len() < MIN_SLAB_CUBES {
                 continue;
@@ -856,8 +947,9 @@ fn estimate_noise_field<F: Bm3dFloat>(
     }
 
     let spectrum = spectrum.finish(psd_variance);
+    let column = columns.finish()?;
     if valid_count < MIN_FIELD_CELLS * MIN_FIELD_CELLS {
-        return Ok((None, spectrum));
+        return Ok((None, spectrum, column));
     }
     let n = valid_count as f64;
     let observed = || {
@@ -870,7 +962,7 @@ fn estimate_noise_field<F: Bm3dFloat>(
     let spread = observed().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
     let sampling = split_sq / n / 4.0;
     if !spread.is_finite() || spread <= 4.0 * sampling {
-        return Ok((None, spectrum));
+        return Ok((None, spectrum, column));
     }
     // Empirical Bayes shrinkage toward the uniform field (Efron and Morris 1973, JASA 68).
     let alpha = 1.0 - sampling / spread;
@@ -882,7 +974,228 @@ fn estimate_noise_field<F: Bm3dFloat>(
     for value in &mut values {
         *value = (1.0 + alpha * (*value - 1.0)).clamp(FIELD_RANGE.0, FIELD_RANGE.1);
     }
-    Ok((Some(([bins, cy, cx], values)), spectrum))
+    Ok((Some(([bins, cy, cx], values)), spectrum, column))
+}
+
+/// How often a z-difference at an in-plane position exceeds the median of its cell.
+struct CountGrid {
+    dims: [usize; 2],
+    above: Vec<u32>,
+    samples: Vec<u32>,
+}
+
+impl CountGrid {
+    fn new(dims: [usize; 2]) -> Self {
+        Self {
+            dims,
+            above: vec![0; dims[0] * dims[1]],
+            samples: vec![0; dims[0] * dims[1]],
+        }
+    }
+
+    // `differences`: absolute differences of the adjacent plane pairs at every position.
+    fn add(&mut self, differences: &[Vec<f64>; 3]) {
+        let [oy, ox] = self.dims;
+        let hits: Vec<Vec<(usize, u32)>> = (0..oy.div_ceil(COLUMN_CELL))
+            .into_par_iter()
+            .map(|cell_y| {
+                let ys = cell_y * COLUMN_CELL..((cell_y + 1) * COLUMN_CELL).min(oy);
+                let mut out = Vec::new();
+                let mut band = Vec::new();
+                for x0 in (0..ox).step_by(COLUMN_CELL) {
+                    let xs = x0..(x0 + COLUMN_CELL).min(ox);
+                    band.clear();
+                    for y in ys.clone() {
+                        for x in xs.clone() {
+                            band.extend(differences.iter().map(|d| d[y * ox + x]));
+                        }
+                    }
+                    let Ok(median) = median_f64(&mut band) else {
+                        continue;
+                    };
+                    if median <= 0.0 || median.is_nan() {
+                        continue;
+                    }
+                    for y in ys.clone() {
+                        for x in xs.clone() {
+                            let index = y * ox + x;
+                            let count = differences
+                                .iter()
+                                .map(|d| u32::from(d[index] > median))
+                                .sum();
+                            out.push((index, count));
+                        }
+                    }
+                }
+                out
+            })
+            .collect();
+        for (index, count) in hits.into_iter().flatten() {
+            self.above[index] += count;
+            self.samples[index] += 3;
+        }
+    }
+
+    /// SD ratio where the 3x3 mean exceedance rate passes the universal threshold, else 1.
+    ///
+    /// The ratio of a flagged position comes from its own rate, so a narrow column keeps its peak.
+    ///
+    /// # References
+    ///
+    /// Donoho and Johnstone 1994, Biometrika 81(3), §2 (universal threshold).
+    fn ratios(&self) -> Result<Option<Vec<f32>>, String> {
+        let [oy, ox] = self.dims;
+        let valid = |index: usize| self.samples[index] >= MIN_COLUMN_SAMPLES;
+        let rate = |index: usize| f64::from(self.above[index]) / f64::from(self.samples[index]);
+        let smooth: Vec<f64> = (0..oy * ox)
+            .map(|index| {
+                if !valid(index) {
+                    return f64::NAN;
+                }
+                let (y, x) = (index / ox, index % ox);
+                let (mut sum, mut count) = (0.0_f64, 0.0_f64);
+                for ny in y.saturating_sub(1)..(y + 2).min(oy) {
+                    for nx in x.saturating_sub(1)..(x + 2).min(ox) {
+                        if valid(ny * ox + nx) {
+                            sum += rate(ny * ox + nx);
+                            count += 1.0;
+                        }
+                    }
+                }
+                sum / count
+            })
+            .collect();
+        let mut rates: Vec<f64> = smooth.iter().copied().filter(|r| !r.is_nan()).collect();
+        if rates.len() < 256 {
+            return Ok(None);
+        }
+        let count = rates.len() as f64;
+        let center = median_f64(&mut rates)?;
+        let spread = 1.4826 * mad_f64(&mut rates)?;
+        let cutoff = center + (2.0 * count.ln()).sqrt() * spread;
+        let reference = inverse_erfc(center);
+        let mut any = false;
+        let ratios = smooth
+            .iter()
+            .enumerate()
+            .map(|(index, &smoothed)| {
+                if smoothed > cutoff {
+                    any = true;
+                    // P(|d| > t) = erfc(t / (sd sqrt 2)) for a Gaussian difference d.
+                    let sd = reference / inverse_erfc(rate(index).min(0.999));
+                    sd.clamp(COLUMN_RANGE.0, COLUMN_RANGE.1) as f32
+                } else {
+                    1.0
+                }
+            })
+            .collect();
+        Ok(any.then_some(ratios))
+    }
+}
+
+/// Exceedance counts of z-differences of single voxels and of 4x4 in-plane block means.
+struct ColumnCounts {
+    dims: [usize; 2],
+    voxel: CountGrid,
+    block: CountGrid,
+}
+
+impl ColumnCounts {
+    fn new(rows: usize, cols: usize) -> Self {
+        let dims = if rows.min(cols) >= MIN_COLUMN_EDGE {
+            [rows, cols]
+        } else {
+            [0, 0]
+        };
+        Self {
+            dims,
+            voxel: CountGrid::new(dims),
+            block: CountGrid::new([dims[0].saturating_sub(3), dims[1].saturating_sub(3)]),
+        }
+    }
+
+    fn add_slab<F: Bm3dFloat>(&mut self, slab: ArrayView3<F>) {
+        let [rows, cols] = self.dims;
+        if rows == 0 || slab.dim().0 < 4 {
+            return;
+        }
+        let (oy, ox) = (rows - 3, cols - 3);
+        // 4x4 box sums of each plane at every origin.
+        let sums: Vec<Vec<f64>> = (0..4_usize)
+            .into_par_iter()
+            .map(|z| {
+                let mut along_x = vec![0.0_f64; rows * ox];
+                for y in 0..rows {
+                    for x in 0..ox {
+                        along_x[y * ox + x] = (0..4)
+                            .map(|dx| slab[[z, y, x + dx]].to_f64().unwrap_or(f64::NAN))
+                            .sum();
+                    }
+                }
+                let mut boxes = vec![0.0_f64; oy * ox];
+                for y in 0..oy {
+                    for x in 0..ox {
+                        boxes[y * ox + x] = (0..4).map(|dy| along_x[(y + dy) * ox + x]).sum();
+                    }
+                }
+                boxes
+            })
+            .collect();
+        // Differences of adjacent planes: structure coherent along z cancels.
+        let pairs = [(0, 1), (1, 2), (2, 3)];
+        self.block.add(&pairs.map(|(a, b)| {
+            sums[a]
+                .iter()
+                .zip(&sums[b])
+                .map(|(p, q)| (p - q).abs())
+                .collect()
+        }));
+        self.voxel.add(&pairs.map(|(a, b)| {
+            let (first, second) = (
+                slab.index_axis(ndarray::Axis(0), a),
+                slab.index_axis(ndarray::Axis(0), b),
+            );
+            first
+                .iter()
+                .zip(second.iter())
+                .map(|(&p, &q)| (p - q).to_f64().unwrap_or(f64::NAN).abs())
+                .collect()
+        }));
+    }
+
+    fn finish(self) -> Result<Option<ColumnMap>, String> {
+        if self.dims[0] == 0 {
+            return Ok(None);
+        }
+        let (voxel, block) = (self.voxel.ratios()?, self.block.ratios()?);
+        Ok((voxel.is_some() || block.is_some()).then(|| ColumnMap::new(self.dims, voxel, block)))
+    }
+}
+
+/// Inverse complementary error function on (0, 1), by bisection of a rational approximation.
+///
+/// # References
+///
+/// Abramowitz and Stegun 1964, Handbook of Mathematical Functions, Eq. 7.1.26.
+fn inverse_erfc(p: f64) -> f64 {
+    let erfc = |x: f64| {
+        let t = 1.0 / (1.0 + 0.327_591_1 * x);
+        let poly = t
+            * (0.254_829_592
+                + t * (-0.284_496_736
+                    + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+        poly * (-x * x).exp()
+    };
+    let (mut lo, mut hi) = (0.0_f64, 6.0_f64);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if erfc(mid) > p {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
 }
 
 /// Per-cell sums of in-plane mode energies over the slab medians, split by slab parity.

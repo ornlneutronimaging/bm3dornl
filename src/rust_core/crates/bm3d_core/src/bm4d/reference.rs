@@ -1,4 +1,4 @@
-use ndarray::{Array3, Array4, ArrayView3, Zip, s};
+use ndarray::{Array2, Array3, Array4, ArrayView3, Zip, s};
 
 use crate::{
     Bm3dFloat,
@@ -133,7 +133,8 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
     let coarse = if multiscale_applies(config, adaptation, noisy.dim()) {
         let waiting = |_: usize, _: usize| report_progress(progress, 0, total);
         let binned = bin2(noisy.view()).mapv_into(|value| value * range + origin);
-        let coarse = denoise_with(binned.view(), config, adaptation, Some(&waiting), stage)?;
+        let coarser = adaptation.for_binned_level();
+        let coarse = denoise_with(binned.view(), config, coarser, Some(&waiting), stage)?;
         Some(coarse.mapv_into(|value| (value - origin) / range))
     } else {
         None
@@ -324,11 +325,16 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
         colored: noise.colored,
         adaptive_threshold,
     };
+    let pairs = noise
+        .colored
+        .then(|| PairCorrelation::new(&noise.autocorr, &spatial));
 
     let mut numerator = Array3::<F>::zeros(noisy.dim());
     let mut denominator = Array3::<F>::zeros(noisy.dim());
     let mut gamma = Vec::new();
     let mut local_psd = Vec::new();
+    let mut excess = Vec::new();
+    let mut column = Vec::new();
     let mut completed = 0;
     let [zs, ys, xs] = &grid;
     for &z in zs {
@@ -336,7 +342,7 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
             for &x in xs {
                 let origins = group_origins(matching_volume, [z, y, x], params, mode, &ctx);
                 let group_basis = haar(origins.len());
-                group_correlation_scales(&origins, &noise.autocorr, noise.colored, &mut gamma);
+                group_gains(&origins, pairs.as_ref(), &mut gamma);
                 let (sigma_g, rel_sigma) = group_sigma(
                     &origins,
                     &cube_sigmas,
@@ -349,10 +355,26 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
                 noise
                     .spatial
                     .local_psd(psd, size, origins[0], &mut local_psd);
-                let psd = &local_psd[..];
+                excess.clear();
+                excess.extend(
+                    origins
+                        .iter()
+                        .map(|&o| noise.spatial.column_excess(o, size)),
+                );
+                group_column_variances(&origins, &excess, &spatial, &mut column);
+                let group_noise = GroupNoise {
+                    gamma: &gamma,
+                    psd: &local_psd,
+                    column: &column,
+                    first_order: F::from_f64_c(1.0 / (1.0 + excess[0])),
+                };
                 let weight = match mode {
                     Bm3dMode::HardThreshold => hard_threshold_colored(
-                        &mut group, sigma_g, rel_sigma, threshold, &gamma, psd,
+                        &mut group,
+                        sigma_g,
+                        rel_sigma,
+                        threshold,
+                        &group_noise,
                     ),
                     Bm3dMode::Wiener => {
                         let mut pilot_group = extract_group(pilot, &origins, size);
@@ -363,8 +385,7 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
                             sigma_g,
                             rel_sigma,
                             noise.background,
-                            &gamma,
-                            psd,
+                            &group_noise,
                         )
                     }
                 };
@@ -412,7 +433,7 @@ pub(super) fn multiscale_applies<F: Bm3dFloat>(
 ) -> bool {
     let edge = depth.min(rows).min(cols);
     let cube = config.hard.cube_size.max(config.wiener.cube_size).max(5);
-    adaptation.multiscale
+    adaptation.binned_levels > 0
         && config.sigma == F::zero()
         && edge >= MIN_PYRAMID_EDGE
         && edge / 2 >= cube
@@ -529,54 +550,301 @@ pub(super) fn group_sigma<F: Bm3dFloat>(
     (sigma_g, rel)
 }
 
-/// Group-axis Haar correlation gains (Mäkinen et al. 2020, Eq. 15–17).
-pub(super) fn group_correlation_scales<F: Bm3dFloat>(
+/// Correlation of each cube mode between two cubes, by their displacement.
+///
+/// # References
+///
+/// Mäkinen, Azzari and Foi 2020, IEEE TIP 29, Eq. 15–17.
+pub(super) struct PairCorrelation<F: Bm3dFloat> {
+    extent: usize,
+    modes: usize,
+    // `extent^3 x modes`, indexed by the absolute displacement along z, y and x.
+    values: Vec<F>,
+}
+
+impl<F: Bm3dFloat> PairCorrelation<F> {
+    /// Table for cubes with the 1D basis `spatial` in noise with autocorrelation `autocorr`.
+    ///
+    /// Cubes that share voxels are correlated in white noise as well.
+    pub fn new(autocorr: &[[[F; 5]; 5]; 5], spatial: &Array2<F>) -> Self {
+        let n = spatial.nrows();
+        let extent = n + 4;
+        // Autocorrelation of each basis vector at lags 0..n.
+        let basis: Vec<f64> = (0..n * n)
+            .map(|index| {
+                let (mode, lag) = (index / n, index % n);
+                (0..n - lag)
+                    .map(|i| {
+                        (spatial[[mode, i]] * spatial[[mode, i + lag]])
+                            .to_f64()
+                            .unwrap_or(0.0)
+                    })
+                    .sum()
+            })
+            .collect();
+        // Sum over the lags of one axis: `source(lag)` is zero from lag `limit` on.
+        let fold = |mode: usize, shift: usize, limit: usize, source: &dyn Fn(usize) -> f64| {
+            (0..2 * n - 1)
+                .map(|tap| {
+                    let lag = (shift + tap).abs_diff(n - 1);
+                    if lag < limit {
+                        basis[mode * n + tap.abs_diff(n - 1)] * source(lag)
+                    } else {
+                        0.0
+                    }
+                })
+                .sum::<f64>()
+        };
+        let at = |lz: usize, ly: usize, lx: usize| autocorr[lz][ly][lx].to_f64().unwrap_or(0.0);
+        // Along x: [kx][dx][lz][ly].
+        let mut along_x = vec![0.0_f64; n * extent * 25];
+        for (index, slot) in along_x.iter_mut().enumerate() {
+            let (kx, dx, lz, ly) = (
+                index / (extent * 25),
+                index / 25 % extent,
+                index / 5 % 5,
+                index % 5,
+            );
+            *slot = fold(kx, dx, 5, &|lag| at(lz, ly, lag));
+        }
+        // Along y: [ky][kx][dy][dx][lz].
+        let plane = extent * extent * 5;
+        let mut along_y = vec![0.0_f64; n * n * plane];
+        for (index, slot) in along_y.iter_mut().enumerate() {
+            let (ky, kx) = (index / (n * plane), index / plane % n);
+            let (dy, dx, lz) = (index / (extent * 5) % extent, index / 5 % extent, index % 5);
+            *slot = fold(ky, dy, 5, &|lag| {
+                along_x[((kx * extent + dx) * 5 + lz) * 5 + lag]
+            });
+        }
+        let modes = n * n * n;
+        let mut values = vec![F::zero(); extent * extent * extent * modes];
+        let mut variance = vec![0.0_f64; modes];
+        for (index, slot) in values.iter_mut().enumerate() {
+            let (shift, mode) = (index / modes, index % modes);
+            let (dz, dy, dx) = (
+                shift / (extent * extent),
+                shift / extent % extent,
+                shift % extent,
+            );
+            let (kz, ky, kx) = (mode / (n * n), mode / n % n, mode % n);
+            let covariance = fold(kz, dz, 5, &|lag| {
+                along_y[(((ky * n + kx) * extent + dy) * extent + dx) * 5 + lag]
+            });
+            if shift == 0 {
+                variance[mode] = covariance;
+            }
+            let correlation = if variance[mode] > 1e-6 {
+                covariance / variance[mode]
+            } else {
+                // White noise: the shared voxels alone.
+                [(kz, dz), (ky, dy), (kx, dx)]
+                    .iter()
+                    .map(|&(k, d)| if d < n { basis[k * n + d] } else { 0.0 })
+                    .product()
+            };
+            *slot = F::from_f64_c(correlation.clamp(-1.0, 1.0));
+        }
+        Self {
+            extent,
+            modes,
+            values,
+        }
+    }
+
+    // Correlations of all modes between cubes at `a` and `b`, or `None` where they vanish.
+    #[inline]
+    fn between(&self, a: Origin, b: Origin) -> Option<&[F]> {
+        let mut shift = 0;
+        for axis in 0..3 {
+            let distance = a[axis].abs_diff(b[axis]);
+            if distance >= self.extent {
+                return None;
+            }
+            shift = shift * self.extent + distance;
+        }
+        Some(&self.values[shift * self.modes..(shift + 1) * self.modes])
+    }
+}
+
+/// Noise SD of every group-axis Haar row over that of a single cube, per row or per row and mode.
+///
+/// Without `pairs` the cubes count as independent and each row gets 1. With it `out` holds
+/// `rows x modes` values, floored at 0.5.
+///
+/// # References
+///
+/// Mäkinen, Azzari and Foi 2020, IEEE TIP 29, Eq. 15–17.
+pub(super) fn group_gains<F: Bm3dFloat>(
     origins: &[Origin],
-    autocorr: &[[[F; 5]; 5]; 5],
-    colored: bool,
+    pairs: Option<&PairCorrelation<F>>,
     out: &mut Vec<F>,
 ) {
     let k = origins.len();
     out.clear();
-    if !colored || k <= 1 {
+    let Some(pairs) = pairs else {
         out.resize(k, F::one());
         return;
-    }
-    let mut r = vec![0.0_f64; k * k];
+    };
+    let modes = pairs.modes;
+    out.resize(k * modes, F::zero());
+    // Row `g` first collects the correlations between the two halves of its block.
     for a in 0..k {
-        r[a * k + a] = 1.0;
-        for b in (a + 1)..k {
-            let dz = origins[a][0].abs_diff(origins[b][0]);
-            let dy = origins[a][1].abs_diff(origins[b][1]);
-            let dx = origins[a][2].abs_diff(origins[b][2]);
-            if dz <= 4 && dy <= 4 && dx <= 4 {
-                let val = autocorr[dz][dy][dx].to_f64().unwrap_or(0.0);
-                r[a * k + b] = val;
-                r[b * k + a] = val;
+        for b in a + 1..k {
+            let Some(correlation) = pairs.between(origins[a], origins[b]) else {
+                continue;
+            };
+            let width = 2 << (a ^ b).ilog2();
+            let row = k / width + a / width;
+            for (sum, &value) in out[row * modes..(row + 1) * modes]
+                .iter_mut()
+                .zip(correlation)
+            {
+                *sum += value;
             }
         }
     }
-    out.reserve(k);
-    for g in 0..k {
-        let var = if g == 0 {
-            r.iter().sum::<f64>() / k as f64
-        } else {
-            let level = 1 << g.ilog2();
-            let width = k / level;
-            let start = (g - level) * width;
-            let half = width / 2;
-            let mut sum = 0.0_f64;
-            for da in 0..width {
-                let sa = if da < half { 1.0 } else { -1.0 };
-                let row = &r[(start + da) * k + start..(start + da) * k + start + width];
-                for (db, &rab) in row.iter().enumerate() {
-                    let sb = if db < half { 1.0 } else { -1.0 };
-                    sum += sa * sb * rab;
-                }
+    // Summed correlations inside each block, from single cubes up to the whole group.
+    let mut within = vec![F::one(); k * modes];
+    let two = F::from_f64_c(2.0);
+    let mut width = 2;
+    while width <= k {
+        let scale = F::one() / F::usize_as(width);
+        for block in 0..k / width {
+            let row = k / width + block;
+            let (kept, right) = within[block * modes..].split_at_mut((block + 1) * modes);
+            let left_start = block * modes;
+            for mode in 0..modes {
+                let halves = kept[left_start + mode] + right[mode];
+                let across = two * out[row * modes + mode];
+                out[row * modes + mode] = (halves - across) * scale;
+                kept[mode] = halves + across;
             }
-            sum / width as f64
+        }
+        width *= 2;
+    }
+    let scale = F::one() / F::usize_as(k);
+    for (mean, &total) in out[..modes].iter_mut().zip(&within[..modes]) {
+        *mean = total * scale;
+    }
+    let floor = F::from_f64_c(0.25);
+    for value in out.iter_mut() {
+        *value = value.max(floor).sqrt();
+    }
+}
+
+// Variance of Haar row `g` of a group of `k` cubes with covariance `r`, row-major.
+fn haar_row_variance(r: &[f64], k: usize, g: usize) -> f64 {
+    if g == 0 {
+        return r.iter().sum::<f64>() / k as f64;
+    }
+    let level = 1 << g.ilog2();
+    let width = k / level;
+    let start = (g - level) * width;
+    let half = width / 2;
+    let mut sum = 0.0_f64;
+    for da in 0..width {
+        let sa = if da < half { 1.0 } else { -1.0 };
+        let row = &r[(start + da) * k + start..(start + da) * k + start + width];
+        for (db, &rab) in row.iter().enumerate() {
+            let sb = if db < half { 1.0 } else { -1.0 };
+            sum += sa * sb * rab;
+        }
+    }
+    sum / width as f64
+}
+
+/// Variance added to the in-plane mean modes by noise that is white along z and shared by
+/// the cubes of a plane, per group-axis row and z mode, over the background variance.
+///
+/// `excess[a]` is the SD ratio of the in-plane mean of cube `a`. `out` holds
+/// `rows x size` values, or stays empty when no ratio exceeds 1.
+///
+/// # References
+///
+/// Mäkinen, Azzari and Foi 2020, IEEE TIP 29, Eq. 15–17.
+pub(super) fn group_column_variances<F: Bm3dFloat>(
+    origins: &[Origin],
+    excess: &[f64],
+    spatial: &Array2<F>,
+    out: &mut Vec<F>,
+) {
+    out.clear();
+    if excess.iter().all(|&ratio| ratio <= 1.0) {
+        return;
+    }
+    let (k, size) = (origins.len(), spatial.nrows());
+    let amplitude: Vec<f64> = excess
+        .iter()
+        .map(|&ratio| (ratio * ratio - 1.0).max(0.0).sqrt())
+        .collect();
+    out.resize(k * size, F::zero());
+    let mut covariance = vec![0.0_f64; k * k];
+    let mut overlap = vec![0.0_f64; size];
+    for kz in 0..size {
+        // Covariance of z mode `kz` between windows `shift` planes apart, for white noise.
+        for (shift, slot) in overlap.iter_mut().enumerate() {
+            *slot = (0..size - shift)
+                .map(|i| {
+                    (spatial[[kz, i]] * spatial[[kz, i + shift]])
+                        .to_f64()
+                        .unwrap_or(0.0)
+                })
+                .sum();
+        }
+        for a in 0..k {
+            for b in 0..k {
+                let shift = origins[a][0].abs_diff(origins[b][0]);
+                covariance[a * k + b] = if shift < size {
+                    amplitude[a] * amplitude[b] * overlap[shift]
+                } else {
+                    0.0
+                };
+            }
+        }
+        for g in 0..k {
+            let variance = haar_row_variance(&covariance, k, g).max(0.0);
+            out[g * size + kz] = F::from_f64_c(variance);
+        }
+    }
+}
+
+/// Noise SD of the coefficients of a group over the group sigma.
+pub(super) struct GroupNoise<'a, F: Bm3dFloat> {
+    /// Gain of each row, or of each row and mode as `rows x modes`.
+    pub gamma: &'a [F],
+    /// Root-PSD of the cube modes.
+    pub psd: &'a [F],
+    /// Variance of the column term per row and z mode as `rows x size`, or empty.
+    pub column: &'a [F],
+    /// Share of the column variance in the first-order in-plane modes.
+    pub first_order: F,
+}
+
+impl<F: Bm3dFloat> GroupNoise<'_, F> {
+    // SD of mode `k` of row `g` over the group sigma and the mode root-PSD, in a group of `rows`.
+    #[inline]
+    fn gain(&self, rows: usize, g: usize, k: usize) -> F {
+        let base = if self.gamma.len() == rows {
+            self.gamma[g]
+        } else {
+            self.gamma[g * self.psd.len() + k]
         };
-        out.push(F::from_f64_c(var.max(0.25).sqrt()));
+        if self.column.is_empty() {
+            return base;
+        }
+        // The column term acts on the in-plane mean and first-order modes.
+        let size = self.column.len() / rows;
+        let (kz, ky, kx) = (k / (size * size), k / size % size, k % size);
+        if ky > 1 || kx > 1 {
+            return base;
+        }
+        let share = if ky + kx == 0 {
+            F::one()
+        } else {
+            self.first_order
+        };
+        (base * base + share * self.column[g * size + kz]).sqrt()
     }
 }
 
@@ -586,7 +854,13 @@ pub(super) fn hard_threshold<F: Bm3dFloat>(group: &mut Array4<F>, cutoff: F) -> 
     let cube_len = group.len() / k.max(1);
     let gamma = vec![F::one(); k];
     let psd = vec![F::one(); cube_len];
-    hard_threshold_colored(group, cutoff, F::one(), F::one(), &gamma, &psd)
+    let noise = GroupNoise {
+        gamma: &gamma,
+        psd: &psd,
+        column: &[],
+        first_order: F::zero(),
+    };
+    hard_threshold_colored(group, cutoff, F::one(), F::one(), &noise)
 }
 
 // Eq. 5, 8 and 14 (Maggioni et al. 2013).
@@ -595,17 +869,17 @@ pub(super) fn hard_threshold_colored<F: Bm3dFloat>(
     sigma_group: F,
     rel_sigma: F,
     threshold: F,
-    gamma: &[F],
-    psd: &[F],
+    noise: &GroupNoise<'_, F>,
 ) -> F {
-    let cube_len = psd.len();
+    let cube_len = noise.psd.len();
+    let rows = group.dim().0;
     let values = group.as_slice_mut().expect("contiguous 4D group");
     let mut retained = 1_usize;
+    let base = threshold * sigma_group;
     for (g, cube) in values.chunks_exact_mut(cube_len).enumerate() {
-        let base = threshold * sigma_group * gamma[g];
         let skip = usize::from(g == 0);
-        for (coeff, &p) in cube.iter_mut().zip(psd).skip(skip) {
-            if coeff.abs() < base * p {
+        for (k, (coeff, &p)) in cube.iter_mut().zip(noise.psd).enumerate().skip(skip) {
+            if coeff.abs() < base * noise.gain(rows, g, k) * p {
                 *coeff = F::zero();
             } else if *coeff != F::zero() {
                 retained += 1;
@@ -638,7 +912,13 @@ pub(super) fn wiener_filter<F: Bm3dFloat>(group: &mut Array4<F>, pilot: &Array4<
     let cube_len = group.len() / k.max(1);
     let gamma = vec![F::one(); k];
     let psd = vec![F::one(); cube_len];
-    wiener_filter_colored(group, pilot, sigma, F::one(), None, &gamma, &psd)
+    let noise = GroupNoise {
+        gamma: &gamma,
+        psd: &psd,
+        column: &[],
+        first_order: F::zero(),
+    };
+    wiener_filter_colored(group, pilot, sigma, F::one(), None, &noise)
 }
 
 // Eq. 10–12 and 15–16 (Maggioni et al. 2013).
@@ -648,11 +928,10 @@ pub(super) fn wiener_filter_colored<F: Bm3dFloat>(
     sigma_group: F,
     rel_sigma: F,
     background: Option<F>,
-    gamma: &[F],
-    psd: &[F],
+    noise: &GroupNoise<'_, F>,
 ) -> F {
     let k = group.dim().0;
-    let cube_len = psd.len();
+    let cube_len = noise.psd.len();
     // Group-mean coefficient at the background level: the prior mean of the
     // linear MMSE estimate (Lee 1980, IEEE PAMI 2(2)).
     let obs_slice = group.as_slice_mut().expect("contiguous noisy group");
@@ -667,12 +946,12 @@ pub(super) fn wiener_filter_colored<F: Bm3dFloat>(
         .enumerate()
         .zip(pil_slice.chunks_exact(cube_len))
     {
-        let gg = gamma[g];
-        let row_sigma = sigma_group * gg;
-        let row_rel = rel_sigma * gg;
         for (k_idx, ((observed, &estimate), &p)) in
-            obs_cube.iter_mut().zip(pil_cube).zip(psd).enumerate()
+            obs_cube.iter_mut().zip(pil_cube).zip(noise.psd).enumerate()
         {
+            let gg = noise.gain(k, g, k_idx);
+            let row_sigma = sigma_group * gg;
+            let row_rel = rel_sigma * gg;
             let target = if g == 0 && k_idx == 0 {
                 mean_target
             } else {
@@ -686,16 +965,16 @@ pub(super) fn wiener_filter_colored<F: Bm3dFloat>(
                 *observed = shift;
                 continue;
             }
-            let noise = (sigma_gk / scale).powi(2);
+            let noise_power = (sigma_gk / scale).powi(2);
             let power = (amplitude / scale).powi(2);
             // Stage one keeps the noisy group mean, so its power is debiased as in the
             // positive-part James-Stein rule (Efron and Morris 1973, JASA 68).
             let signal = if target.is_some() {
-                (power - noise).max(F::zero())
+                (power - noise_power).max(F::zero())
             } else {
                 power
             };
-            let gain = signal / (signal + noise);
+            let gain = signal / (signal + noise_power);
             *observed = shift + gain * (*observed - shift);
             if unit_rel && gg == F::one() && p == F::one() {
                 weighted_gain_sq += gain * gain;
@@ -1191,12 +1470,20 @@ mod tests {
         assert!(!multiscale_applies(&wide, auto, volume.dim()));
         // A binned plane of 60 x 60 voxels has 225 blocks, too few for the noise model.
         assert!(!multiscale_applies(&config, auto, (32, 120, 120)));
+        // The second binned level is the last one.
+        let second = auto.for_binned_level();
+        assert!(multiscale_applies(&config, second, (64, 256, 256)));
+        assert!(!multiscale_applies(
+            &config,
+            second.for_binned_level(),
+            (64, 256, 256)
+        ));
         let fast =
             crate::bm4d::bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
         let oracle = bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
         assert!(fast.iter().zip(&oracle).all(|(a, b)| (a - b).abs() < 1e-10));
         let single = Bm4dAdaptation {
-            multiscale: false,
+            binned_levels: 0,
             ..auto
         };
         let plain = crate::bm4d::bm4d_denoise_with_adaptation(volume.view(), &config, single, None)
@@ -1240,6 +1527,159 @@ mod tests {
     }
 
     #[test]
+    fn column_map_finds_a_noisy_column_along_z() {
+        // Every plane adds its own offset to the 4 x 4 column at y 30, x 40.
+        let offsets = white_noise(128, 0.2);
+        let mut volume = white_noise(128, 0.2)
+            .slice(ndarray::s![.., 32..96, 32..96])
+            .to_owned();
+        for z in 0..128 {
+            for y in 30..34 {
+                for x in 40..44 {
+                    volume[[z, y, x]] += offsets[[z, 0, 0]];
+                }
+            }
+        }
+        let profile = estimate_profile(&volume);
+        // Voxel variance doubles in the column; its 4 x 4 block mean has 17 times the variance.
+        let on_column = profile.spatial.at_cube([8, 30, 40], 4);
+        assert!((1.15..1.6).contains(&on_column), "{on_column}");
+        assert_eq!(profile.spatial.at_cube([8, 10, 10], 4), 1.0);
+        assert_eq!(profile.spatial.at_cube([8, 30, 50], 4), 1.0);
+        let excess = profile.spatial.column_excess([8, 30, 40], 4);
+        assert!(excess > 2.0, "{excess}");
+        assert_eq!(profile.spatial.column_excess([8, 10, 10], 4), 1.0);
+
+        let plain = white_noise(128, 0.2)
+            .slice(ndarray::s![.., 32..96, 32..96])
+            .to_owned();
+        assert!(!estimate_profile(&plain).spatial.is_enabled());
+    }
+
+    #[test]
+    fn pair_correlation_counts_shared_voxels_and_noise_correlation() {
+        let spatial = dct::<f64>(4);
+        let mut white = [[[0.0; 5]; 5]; 5];
+        white[0][0][0] = 1.0;
+        let pairs = PairCorrelation::new(&white, &spatial);
+        let at = |a: Origin, b: Origin, mode: usize| pairs.between(a, b).map(|row| row[mode]);
+        let origin = [8, 8, 8];
+        for mode in 0..64 {
+            assert!((at(origin, origin, mode).unwrap() - 1.0).abs() < 1e-12);
+        }
+        // The mean mode of cubes one voxel apart shares three of four planes.
+        assert!((at(origin, [8, 8, 9], 0).unwrap() - 0.75).abs() < 1e-12);
+        assert!((at(origin, [9, 9, 9], 0).unwrap() - 0.75_f64.powi(3)).abs() < 1e-12);
+        // The highest mode along x alternates, so a shift of one voxel anticorrelates it.
+        assert!(at(origin, [8, 8, 9], 3).unwrap() < -0.5);
+        assert_eq!(at(origin, [8, 8, 12], 0), Some(0.0));
+        assert_eq!(at(origin, [8, 8, 16], 0), None);
+
+        // Noise correlated along x: brute-force covariance of two shifted mean modes.
+        let mut red = white;
+        (red[0][0][1], red[0][0][2]) = (0.5, 0.2);
+        let pairs = PairCorrelation::new(&red, &spatial);
+        let lag = |d: usize| [1.0, 0.5, 0.2].get(d).copied().unwrap_or(0.0);
+        let covariance = |shift: usize| -> f64 {
+            (0..4)
+                .flat_map(|u| (0..4).map(move |v| (u, v)))
+                .map(|(u, v): (usize, usize)| lag((v + shift).abs_diff(u)) / 4.0)
+                .sum()
+        };
+        let expected = covariance(2) / covariance(0);
+        let actual = pairs.between(origin, [8, 8, 10]).unwrap()[0];
+        assert!((actual - expected).abs() < 1e-12, "{actual} {expected}");
+
+        let mut gains = Vec::new();
+        let white_pairs = PairCorrelation::new(&white, &spatial);
+        group_gains(&[origin, [8, 8, 9]], Some(&white_pairs), &mut gains);
+        assert!((gains[0] - 1.75_f64.sqrt()).abs() < 1e-12);
+        assert!((gains[64] - 0.5).abs() < 1e-12);
+        group_gains(&[origin, [8, 8, 16]], Some(&white_pairs), &mut gains);
+        assert!(gains.iter().all(|gain| (gain - 1.0).abs() < 1e-12));
+        group_gains::<f64>(&[origin, [8, 8, 9]], None, &mut gains);
+        assert_eq!(gains, [1.0, 1.0]);
+
+        // Every Haar row of eight cubes against the quadratic form of its basis vector.
+        let origins: [Origin; 8] = [
+            [8, 8, 8],
+            [8, 9, 8],
+            [9, 8, 10],
+            [8, 8, 11],
+            [10, 7, 8],
+            [6, 8, 8],
+            [8, 12, 9],
+            [7, 7, 7],
+        ];
+        group_gains(&origins, Some(&pairs), &mut gains);
+        let basis = haar::<f64>(8);
+        for row in 0..8 {
+            for mode in [0, 1, 5, 21, 63] {
+                let mut variance = 0.0;
+                for a in 0..8 {
+                    for b in 0..8 {
+                        let correlation = pairs.between(origins[a], origins[b]).unwrap()[mode];
+                        variance += basis[[row, a]] * basis[[row, b]] * correlation;
+                    }
+                }
+                let expected = variance.max(0.25).sqrt();
+                let actual = gains[row * 64 + mode];
+                assert!(
+                    (actual - expected).abs() < 1e-12,
+                    "{row} {mode} {actual} {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn column_variance_adds_up_over_cubes_of_one_plane() {
+        let spatial = dct::<f64>(4);
+        let mut column = Vec::new();
+        let variances = |origins: &[Origin], excess: &[f64], column: &mut Vec<f64>| {
+            group_column_variances(origins, excess, &spatial, column);
+            column.clone()
+        };
+        // Amplitude squared is 2^2 - 1 = 3 per cube.
+        let same_plane = variances(&[[8, 30, 40], [8, 31, 42]], &[2.0, 2.0], &mut column);
+        for kz in 0..4 {
+            assert!((same_plane[kz] - 6.0).abs() < 1e-12);
+            assert!(same_plane[4 + kz].abs() < 1e-12);
+        }
+        let apart = variances(&[[8, 30, 40], [12, 30, 40]], &[2.0, 2.0], &mut column);
+        assert!(apart.iter().all(|value| (value - 3.0).abs() < 1e-12));
+        // One plane apart the z mean shares three of four planes.
+        let shifted = variances(&[[8, 30, 40], [9, 30, 40]], &[2.0, 2.0], &mut column);
+        assert!((shifted[0] - 3.0 * 1.75).abs() < 1e-12);
+        assert!((shifted[4] - 3.0 * 0.25).abs() < 1e-12);
+        let one_sided = variances(&[[8, 30, 40], [8, 10, 10]], &[2.0, 1.0], &mut column);
+        assert!((one_sided[0] - 1.5).abs() < 1e-12 && (one_sided[4] - 1.5).abs() < 1e-12);
+        assert!(variances(&[[8, 30, 40], [8, 31, 42]], &[1.0, 1.0], &mut column).is_empty());
+
+        // The shared in-plane mean of two cubes passes a plain threshold and not the column one.
+        let filtered = |column: &[f64]| {
+            let mut group = Array4::<f64>::zeros((2, 4, 4, 4));
+            group[[0, 1, 0, 0]] = 3.5;
+            group[[0, 1, 0, 1]] = 3.5;
+            group[[0, 1, 2, 2]] = 3.5;
+            let noise = GroupNoise {
+                gamma: &[1.0; 2],
+                psd: &[1.0; 64],
+                column,
+                first_order: 1.0 / 3.0,
+            };
+            hard_threshold_colored(&mut group, 1.0, 1.0, 2.7, &noise);
+            [
+                group[[0, 1, 0, 0]],
+                group[[0, 1, 0, 1]],
+                group[[0, 1, 2, 2]],
+            ]
+        };
+        assert_eq!(filtered(&[]), [3.5; 3]);
+        assert_eq!(filtered(&same_plane), [0.0, 0.0, 3.5]);
+    }
+
+    #[test]
     fn padding_far_from_a_noisy_object_stays_zero() {
         let mut volume = Array3::zeros((16, 64, 64));
         let noise = white_noise(32, 0.25);
@@ -1262,9 +1702,13 @@ mod tests {
             let mut group =
                 Array4::from_shape_vec((2, 1, 1, 2), vec![mean, ripple, 0.0, 0.0]).unwrap();
             let pilot = group.clone();
-            wiener_filter_colored(
-                &mut group, &pilot, 0.5, 1.0, background, &[1.0; 2], &[1.0; 2],
-            );
+            let noise = GroupNoise {
+                gamma: &[1.0; 2],
+                psd: &[1.0; 2],
+                column: &[],
+                first_order: 0.0,
+            };
+            wiener_filter_colored(&mut group, &pilot, 0.5, 1.0, background, &noise);
             group[[0, 0, 0, 0]]
         };
         // Within one sigma of the background the debiased signal power is zero.
@@ -1275,6 +1719,31 @@ mod tests {
         assert!((filter(4.0, 0.1, None) - plain).abs() < 1e-12);
         // A constant group is padding and keeps the plain gain.
         assert!((filter(4.0, 0.0, Some(0.5)) - plain).abs() < 1e-12);
+    }
+
+    #[test]
+    fn search_narrows_only_where_a_binned_level_supplies_coarse_scales() {
+        let auto = Bm4dAdaptation::normal_defaults();
+        let config = Bm4dConfig::<f64>::default();
+        let windows = |config: &Bm4dConfig<f64>, shape, policy| {
+            let adapted = config.adapted_for_noise(0.1, shape, false, policy);
+            (adapted.hard.search_window, adapted.wiener.search_window)
+        };
+        assert_eq!(windows(&config, (32, 128, 128), auto), (7, 7));
+        assert_eq!(windows(&config, (32, 120, 120), auto), (11, 11));
+        let kept = Bm4dAdaptation {
+            narrow_search: false,
+            ..auto
+        };
+        assert_eq!(windows(&config, (32, 128, 128), kept), (11, 11));
+        let mut narrow = config;
+        narrow.hard.search_window = 5;
+        assert_eq!(windows(&narrow, (32, 128, 128), auto), (5, 7));
+        let known = Bm4dConfig {
+            sigma: 0.1,
+            ..config
+        };
+        assert_eq!(windows(&known, (32, 128, 128), auto), (11, 11));
     }
 
     #[test]

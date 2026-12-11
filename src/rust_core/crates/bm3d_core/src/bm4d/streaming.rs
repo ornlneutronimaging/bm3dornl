@@ -163,6 +163,7 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
 
     let adapted = config.adapted_for_noise(noise.sigma_global, shape, noise.colored, adaptation);
     noise.set_wiener_size(shape, adapted.wiener.cube_size, &mut read_normalized)?;
+    let hard = Geometry::new(shape, &adapted.hard)?;
     let wiener = Geometry::new(shape, &adapted.wiener)?;
     let total = hard.count + wiener.count;
     let adapt_hard = adaptation.adapt_hard_match_threshold;
@@ -182,8 +183,8 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
         }
         binned.mapv_inplace(|value| value * span + origin);
         let waiting = |_: usize, _: usize| report_progress(progress, 0, total);
-        let coarse =
-            bm4d_denoise_with_adaptation(binned.view(), config, adaptation, Some(&waiting))?;
+        let coarser = adaptation.for_binned_level();
+        let coarse = bm4d_denoise_with_adaptation(binned.view(), config, coarser, Some(&waiting))?;
         Some(Recomposer::new(coarse.mapv_into(normalize), depth))
     } else {
         None

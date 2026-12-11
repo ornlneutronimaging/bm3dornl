@@ -1171,7 +1171,7 @@ macro_rules! bm4d_bindings {
     ($denoise:ident, $estimate:ident, $float:ty) => {
         /// Denoise a reconstructed volume using BM4D.
         #[pyfunction]
-        #[pyo3(signature = (volume, sigma=None, profile="normal", cube_size=None, step_size=3, search_window=11, max_matches=None, threshold=None, signal_range=None, slab_depth=None, progress_callback=None, *, slab_io=None))]
+        #[pyo3(signature = (volume, sigma=None, profile="normal", cube_size=None, step_size=3, search_window=None, max_matches=None, threshold=None, signal_range=None, slab_depth=None, progress_callback=None, *, slab_io=None))]
         fn $denoise<'py>(
             py: Python<'py>,
             volume: Bound<'py, PyAny>,
@@ -1179,7 +1179,7 @@ macro_rules! bm4d_bindings {
             profile: &str,
             cube_size: Option<usize>,
             step_size: usize,
-            search_window: usize,
+            search_window: Option<usize>,
             max_matches: Option<usize>,
             threshold: Option<$float>,
             signal_range: Option<$float>,
@@ -1197,7 +1197,8 @@ macro_rules! bm4d_bindings {
                 escalate_max_matches: is_normal && max_matches.is_none(),
                 escalate_wiener_cube_size: is_normal && cube_size.is_none(),
                 escalate_threshold: is_normal && threshold.is_none(),
-                multiscale: is_normal,
+                binned_levels: if is_normal { 2 } else { 0 },
+                narrow_search: is_normal && search_window.is_none(),
                 adapt_hard_match_threshold: is_normal,
                 adapt_wiener_match_threshold: is_normal,
             };
@@ -1208,7 +1209,7 @@ macro_rules! bm4d_bindings {
             for stage in [&mut config.hard, &mut config.wiener] {
                 stage.cube_size = cube_size.unwrap_or(stage.cube_size);
                 stage.step_size = step_size;
-                stage.search_window = search_window;
+                stage.search_window = search_window.unwrap_or(stage.search_window);
                 stage.max_matches = max_matches.unwrap_or(stage.max_matches);
             }
             if let Some((reader, writer)) = slab_io {
