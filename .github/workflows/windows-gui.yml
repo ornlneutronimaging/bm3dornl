@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [main, next, qa]
     paths:
+      - src/rust_core/crates/bm3d_core/**
       - src/rust_core/crates/bm3d_gui_egui/**
       - src/rust_core/crates/bm3d_io/**
       - src/rust_core/Cargo.toml
