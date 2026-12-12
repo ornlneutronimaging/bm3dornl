@@ -11,11 +11,11 @@ pub(super) fn show(
     ui.label("Denoise a reconstructed volume across all three axes.");
     ui.collapsing("When to use BM4D", |ui| {
         ui.label("Best for nearly cubic voxels and Gaussian noise. For independent slices use Generic. Check weak detail near noisy columns in Compare.");
-        ui.label("Automatic column detection requires at least 88 planes on D0 and enough active blocks. A positive sigma skips detection.");
+        ui.label("Detecting noisy columns requires at least 88 slices along the first axis and enough active blocks. A positive sigma skips detection.");
         ui.label("CPU filtering can be slow. Temporary storage holds the input and result.");
     });
     if depth.is_some_and(|n| n < 88) && options.sigma.unwrap_or_default() == 0.0 {
-        ui.label("Fewer than 88 planes on D0. BM4D will run without column detection.");
+        ui.label("This volume has fewer than 88 slices along its first axis, so BM4D runs without column-noise detection.");
     }
     ui.add_space(6.0);
     ui.checkbox(expert, "Expert mode");

@@ -85,8 +85,8 @@ BM4D for reconstructed volumes
 1. Open a 3D HDF5 dataset, TIFF stack or TIFF sequence. Select **BM4D**
    under **Method** and click **Process**. The normal profile estimates
    Gaussian noise automatically. Axis mapping only changes the view.
-   With fewer than 88 planes on D0, BM4D runs without automatic column
-   detection. Increasing slab depth cannot enable it.
+   With fewer than 88 slices along the first axis, BM4D runs without
+   column-noise detection. Increasing slab depth cannot enable it.
 2. The display counts plane reads, including repeat scans, then reference
    cubes across both stages and all scales. **Cancel** or Esc requests a
    stop at the next slab or progress update. A batch can take time.
