@@ -590,9 +590,14 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
 
 /// Estimate noise sigma in input units using 3D DCT subband MAD with constant-padding exclusion.
 ///
-/// Flat-region sigma measures post-quantization noise. Samples ≤16 evenly spaced slabs.
-/// Uses third differences for unsupported spectra, finest Haar HHH below eight cubes or
-/// four samples per axis. Returns zero below two samples per axis, NaN for nonfinite coefficients.
+/// Samples up to 16 evenly spaced slabs. Unsupported spectra use third differences.
+/// Below eight cubes or four samples per axis, the finest Haar HHH band supplies the estimate.
+/// The scale-only fallback drops the correlation model.
+///
+/// # Returns
+///
+/// In flat regions, sigma is the post-rounding standard deviation in input units.
+/// Returns zero below two samples per axis and NaN for nonfinite coefficients.
 pub fn estimate_noise_sigma_3d<F: Bm3dFloat>(volume: ArrayView3<F>) -> F {
     let (depth, rows, cols) = volume.dim();
     if depth < 2 || rows < 2 || cols < 2 {

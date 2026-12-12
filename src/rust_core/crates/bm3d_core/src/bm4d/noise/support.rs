@@ -134,7 +134,7 @@ impl NoiseSamples {
         let mut residuals = Vec::new();
         let mut isolated_steps = Vec::new();
         let mut interior = 0;
-        // Measuring on the checkerboard used to detect padding would overcount jumps.
+        // Measure jumps on the voxel parity opposite to the padding test to avoid overcounting.
         for parity in 0..2 {
             let exterior = self.exterior(dims, parity);
             for (i, entry) in self.flat.iter().enumerate() {

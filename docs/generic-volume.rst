@@ -60,6 +60,12 @@ A broad stripe can raise that median and escape detection. The model
 assumes the excess noise is fully correlated across affected cubes in
 one plane and independent between planes.
 
+Smooth structure with periods of about 14 to 20 voxels can raise the
+estimated noise standard deviation by up to about 20% in tests. On a smooth
+gradient with weak correlated noise, BM4D can fall back to a white-noise
+model. In those tests, filtering still reduced mean squared error relative
+to the noisy input.
+
 With estimated sigma, the normal profile can smooth weak detail in
 low-contrast regions near noisy columns. For correlated noise with SD
 at least 8% of the working span, averaging can extend into neighboring
