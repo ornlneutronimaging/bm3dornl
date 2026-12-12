@@ -1,3 +1,5 @@
+mod bm4d;
+use bm3d_core::bm4d::Bm4dOptions;
 use bm3d_core::{Bm3dConfig, MultiscaleConfig, RingRemovalMode};
 
 use super::method_info::show_method_info;
@@ -5,7 +7,9 @@ use eframe::egui;
 
 /// BM3D processing parameters with method-specific UI panels.
 pub struct Bm3dParameters {
-    // Mode selection
+    pub volumetric: bool,
+    pub volume_options: Bm4dOptions<f32>,
+    expert: bool,
     pub mode: RingRemovalMode,
 
     // Common parameters
@@ -85,6 +89,9 @@ impl Default for Bm3dParameters {
         let multiscale_default = MultiscaleConfig::<f32>::default();
 
         Self {
+            volumetric: false,
+            volume_options: Bm4dOptions::default(),
+            expert: false,
             mode: RingRemovalMode::default(),
             sigma_random: bm3d_default.sigma_random,
             auto_sigma: true,
@@ -103,6 +110,13 @@ impl Default for Bm3dParameters {
 }
 
 impl Bm3dParameters {
+    pub fn validation_error(&self, volume: Option<&crate::data::Volume3D>) -> Option<String> {
+        if !self.volumetric {
+            return None;
+        }
+        bm4d::validate(self.volume_options, volume?.original_shape()).err()
+    }
+
     /// Convert to bm3d_core config.
     pub fn to_config(&self) -> Bm3dConfig<f32> {
         let default = Bm3dConfig::<f32>::default();
@@ -148,15 +162,22 @@ impl Bm3dParameters {
     }
 
     /// Show parameter controls. Returns true if any parameter changed.
-    pub fn show(&mut self, ui: &mut egui::Ui, volume_span: Option<f64>) -> bool {
+    pub fn show(&mut self, ui: &mut egui::Ui, volume: Option<&crate::data::Volume3D>) -> bool {
+        let volume_span = volume.and_then(crate::data::Volume3D::intensity_span);
         let mut changed = false;
 
-        ui.heading("Processing Parameters");
-
-        // Mode selection (always visible)
         changed |= self.show_mode_selection(ui);
+        if self.volumetric {
+            let previous = self.volume_options;
+            bm4d::show(
+                ui,
+                &mut self.volume_options,
+                &mut self.expert,
+                volume.map(|v| v.original_shape()),
+            );
+            return changed || previous != self.volume_options;
+        }
 
-        // Collapsible description of the selected method with source + literature links
         show_method_info(ui, self.mode);
 
         ui.add_space(4.0);
@@ -181,64 +202,54 @@ impl Bm3dParameters {
 
     /// Show mode selection dropdown
     fn show_mode_selection(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut changed = false;
-
+        let previous = (self.volumetric, self.mode);
+        let methods = [
+            (
+                Some(RingRemovalMode::MultiscaleStreak),
+                "Multiscale Streak",
+                "Wide ring artifacts",
+            ),
+            (
+                Some(RingRemovalMode::Streak),
+                "Streak",
+                "Narrow streaks in sinograms",
+            ),
+            (
+                Some(RingRemovalMode::Generic),
+                "Generic",
+                "Denoise independent planes with BM3D",
+            ),
+            (
+                None,
+                "BM4D",
+                "Denoise a reconstructed volume across all three axes",
+            ),
+            (
+                Some(RingRemovalMode::FourierSvd),
+                "Fourier-SVD",
+                "Fast FFT-guided SVD destriping",
+            ),
+        ];
+        let mut selected = (!self.volumetric).then_some(self.mode);
+        let label = methods.iter().find(|m| m.0 == selected).unwrap().1;
         ui.horizontal(|ui| {
-            ui.label("Method:").on_hover_text(
-                "Streak: Default single-scale BM3D for ring artifacts\n\
-                 Multiscale Streak: Best quality for wide ring artifacts\n\
-                 Generic: Standard denoising for white noise\n\
-                 Fourier-SVD: Fast FFT-guided SVD for subtle artifacts",
-            );
-
+            let title = ui.label("Method");
             egui::ComboBox::from_id_salt("bm3d_mode")
-                .selected_text(match self.mode {
-                    RingRemovalMode::MultiscaleStreak => "Multiscale Streak",
-                    RingRemovalMode::Streak => "Streak",
-                    RingRemovalMode::Generic => "Generic",
-                    RingRemovalMode::FourierSvd => "Fourier-SVD",
-                })
+                .selected_text(label)
                 .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_value(
-                            &mut self.mode,
-                            RingRemovalMode::MultiscaleStreak,
-                            "Multiscale Streak",
-                        )
-                        .on_hover_text("Best quality for wide ring artifacts")
-                        .changed()
-                    {
-                        changed = true;
+                    for (method, name, hint) in methods {
+                        ui.selectable_value(&mut selected, method, name)
+                            .on_hover_text(hint);
                     }
-                    if ui
-                        .selectable_value(&mut self.mode, RingRemovalMode::Streak, "Streak")
-                        .on_hover_text("Single-scale BM3D for narrow streaks")
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                    if ui
-                        .selectable_value(&mut self.mode, RingRemovalMode::Generic, "Generic")
-                        .on_hover_text("Standard BM3D denoising")
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                    if ui
-                        .selectable_value(
-                            &mut self.mode,
-                            RingRemovalMode::FourierSvd,
-                            "Fourier-SVD",
-                        )
-                        .on_hover_text("Fast FFT-guided SVD destriping")
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                });
+                })
+                .response
+                .labelled_by(title.id);
         });
-
-        changed
+        self.volumetric = selected.is_none();
+        if let Some(mode) = selected {
+            self.mode = mode;
+        }
+        (self.volumetric, self.mode) != previous
     }
 
     /// Show Fourier-SVD specific parameters (NO advanced section)
@@ -563,6 +574,24 @@ impl Bm3dParameters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_defaults_are_independent_of_plane_parameters() {
+        let params = Bm3dParameters {
+            sigma_random: 0.123,
+            auto_sigma: false,
+            processing_axis: 2,
+            ..Default::default()
+        };
+        assert!(!params.expert);
+        assert_eq!(
+            params.volume_options.resolve(),
+            (
+                bm3d_core::bm4d::Bm4dConfig::default(),
+                bm3d_core::bm4d::Bm4dAdaptation::normal_defaults()
+            )
+        );
+    }
 
     #[test]
     fn sigma_conversion_uses_volume_span() {

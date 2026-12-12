@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- BM4D denoises reconstructed volumes across all three axes in Python and the
+  GUI, with automatic noise estimation, slab processing, progress and cancellation.
+
 ### Changed
 
 - GUI histograms show raw counts with optional peak normalization and log

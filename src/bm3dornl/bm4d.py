@@ -1,5 +1,6 @@
 """Volumetric denoising for additive Gaussian noise."""
 
+from concurrent.futures import CancelledError
 from mmap import mmap
 from operator import index
 from os.path import samefile
@@ -44,6 +45,7 @@ def bm4d_denoise(
     progress=False,
     *,
     out=None,
+    cancel=None,
 ):
     """Denoise a 3D volume by matching and filtering cubes with CPU BM4D.
 
@@ -54,10 +56,9 @@ def bm4d_denoise(
     Parameters
     ----------
     volume : array_like
-        Finite real intensities on a 3D grid. Each axis must fit the largest
-        cube used by the selected profile. NumPy memmaps are read by slab.
-        Keep the input unchanged until filtering completes. When using out,
-        the backing store of any input buffer must be identifiable.
+        Finite real 3D grid fitting both cubes. Keep input unchanged.
+        NumPy memmaps stream by slab. Other inputs may load fully.
+        Below 88 planes along axis 0, filtering runs without column detection.
     sigma : float or None
         Noise SD in data units. None or zero estimates the noise level,
         spatial variation and 3D spectrum, using a scalar Haar white-noise
@@ -77,40 +78,47 @@ def bm4d_denoise(
         Positive odd edge length of the search cube. None uses 11, and 7
         where the 2x binned volume is filtered first.
     max_matches : int or None
-        Positive cap on group size. None uses the profile caps (16 and 32 for
-        normal, raising stage one to 32 when sigma over the working intensity
-        span reaches 0.08; 32 for both modified stages).
+        Positive group cap. None selects 16 and 32 for normal, raising the
+        first cap to 32 at normalized sigma ≥ 0.08. Modified uses 32 twice.
     threshold : float or None
         Nonnegative hard-threshold multiplier. None uses the profile default
         (2.7 for normal, rising to 2.8 when sigma over the working intensity
         span reaches 0.08; 2.8 for modified).
     signal_range : float or None
-        Positive intensity span in data units, anchored at zero. With None,
-        the 1st and 99th percentiles set the normalization endpoints.
-        If the percentiles coincide or the volume has at most 100 voxels,
-        normalization subtracts the volume minimum and uses the full span.
-        Percentile selection scans the input up to four times for float32
-        or eight times for float64. A supplied span needs just one validation scan.
+        Positive zero-anchored span (one validation scan). None uses percentiles
+        1–99 (up to four float32 or eight float64 scans), falling back to
+        minimum–maximum for coincident endpoints or ≤100 voxels.
     slab_depth : int or None
         Positive number of planes per axis-0 slab. None uses 32 planes.
     precision : {"float32", "float64"}
         Floating-point precision of the calculation and returned array.
     progress : bool or callable
         True displays a tqdm progress bar (requires the progress extra).
-        A callable receives completed and total reference counts.
+        A callable receives completed and total reference cube counts
+        across scales after initial scans. Exceptions propagate.
     out : numpy.memmap or None
-        Writable C- or Fortran-contiguous mapping with the input shape and
-        selected dtype.
-        Use a separate file from the input and keep the backing file paths
-        unchanged during filtering. An error or interruption may leave
-        earlier slabs written.
-        Call out.flush() to save pending writes to disk.
+        Writable C- or Fortran-contiguous mapping matching input shape and
+        selected dtype. Input backing stores must be identifiable.
+        Use separate files and keep paths unchanged.
+        Interrupted runs can leave partial output. Call out.flush() to save.
+    cancel : callable or None
+        Zero-argument predicate checked at slab reads, writes and progress
+        updates. Return true to stop.
 
     Returns
     -------
     numpy.ndarray
         Denoised volume with the input shape and selected floating dtype.
         Returns out itself when supplied.
+
+    Raises
+    ------
+    ValueError
+        If the input, parameters or output mapping are invalid.
+    concurrent.futures.CancelledError
+        If cancel requests a stop.
+    ImportError
+        If progress is True and tqdm is unavailable.
     """
     if precision == "float32":
         denoise = bm3d_rust.bm4d_denoise_3d
@@ -119,12 +127,22 @@ def bm4d_denoise(
     else:
         raise ValueError("precision must be 'float32' or 'float64'")
 
+    if cancel is not None and not callable(cancel):
+        raise ValueError("cancel must be a callable or None")
+    if not (progress is True or progress is False or callable(progress)):
+        raise ValueError("progress must be a bool or callable")
+
+    def check_cancel():
+        if cancel is not None and cancel():
+            raise CancelledError("BM4D cancelled")
+
+    check_cancel()
     if np.ma.isMaskedArray(volume):
         raise ValueError("volume must not be a masked array")
     volume = np.asarray(volume)
     if volume.ndim != 3:
         raise ValueError("volume must be 3D")
-    if np.iscomplexobj(volume):
+    if volume.dtype.kind not in "biuf":
         raise ValueError("volume must contain real values")
 
     geometry = {
@@ -178,27 +196,37 @@ def bm4d_denoise(
                 raise ValueError("out must use a separate file from the input")
 
     def read_slab(start, stop):
+        check_cancel()
+        if bar is not None and bar.total is None:
+            bar.update(stop - start)
         return np.asarray(volume[start:stop], dtype=precision, order="C")
 
     def write_slab(start, stop, slab):
+        check_cancel()
         out[start:stop] = slab
 
     bar = None
     if progress is True:
-        from tqdm.auto import tqdm
+        try:
+            from tqdm.auto import tqdm
+        except ImportError as exc:
+            raise ImportError(
+                "Use bm3dornl[progress] or pass a progress callback"
+            ) from exc
+        bar = tqdm(desc="BM4D scanning", unit="plane")
 
-        bar = tqdm(desc="BM4D", unit="cube")
-
-        def callback(completed, total):
-            bar.total = total
+    def callback(completed, total):
+        check_cancel()
+        if bar is not None:
+            if bar.total is None:
+                bar.unit = "cube"
+                bar.set_description("BM4D", refresh=False)
+                bar.reset(total=total)
             bar.update(completed - bar.n)
+        elif callable(progress):
+            progress(completed, total)
+            check_cancel()
 
-    elif progress is False:
-        callback = None
-    elif callable(progress):
-        callback = progress
-    else:
-        raise ValueError("progress must be a bool or callable")
     try:
         denoise(
             volume.shape,
@@ -206,7 +234,9 @@ def bm4d_denoise(
             profile=profile,
             threshold=threshold,
             signal_range=signal_range,
-            progress_callback=callback,
+            progress_callback=callback
+            if progress is not False or cancel is not None
+            else None,
             slab_io=(read_slab, write_slab),
             **geometry,
         )

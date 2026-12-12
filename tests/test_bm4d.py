@@ -1,6 +1,7 @@
 """Tests for volumetric BM4D through the Python API."""
 
 import mmap
+from concurrent.futures import CancelledError
 
 import numpy as np
 import pytest
@@ -255,3 +256,81 @@ def test_explicit_cube_size_is_preserved_under_high_colored_noise():
     auto = bm4d_denoise(colored, **common)
     fixed_cube = bm4d_denoise(colored, cube_size=4, **common)
     assert not np.array_equal(auto, fixed_cube)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_cancel_during_scan_and_filtering(precision):
+    volume = np.arange(8**3).reshape((8, 8, 8))
+    checks = iter([False, False, True])
+    with pytest.raises(CancelledError):
+        bm4d_denoise(
+            volume, precision=precision, slab_depth=2, cancel=lambda: next(checks)
+        )
+
+    counts = []
+    with pytest.raises(CancelledError):
+        bm4d_denoise(
+            volume,
+            precision=precision,
+            sigma=1.0,
+            progress=lambda done, total: counts.append((done, total)),
+            cancel=lambda: bool(counts),
+        )
+    assert counts == [(0, 54)]
+
+
+def test_callback_exception_retains_type():
+    def fail(done, total):
+        raise RuntimeError("stop here")
+
+    with pytest.raises(RuntimeError, match="stop here"):
+        bm4d_denoise(np.ones((4, 4, 4)), progress=fail)
+    with pytest.raises(ValueError, match="cancel"):
+        bm4d_denoise(np.ones((4, 4, 4)), cancel=True)
+
+
+@pytest.mark.parametrize(
+    ("precision", "kernel"),
+    [
+        ("float32", bm3d_rust.bm4d_denoise_3d),
+        ("float64", bm3d_rust.bm4d_denoise_3d_f64),
+    ],
+)
+def test_public_defaults_match_rust(precision, kernel):
+    volume = np.random.default_rng(8).normal(size=(7, 8, 9)).astype(precision)
+    np.testing.assert_array_equal(
+        bm4d_denoise(volume, precision=precision), kernel(volume)
+    )
+
+
+def test_column_correction_reduces_noise_and_keeps_nearby_contrast():
+    rng = np.random.default_rng(71038)
+    white = rng.standard_normal((88, 128, 128), dtype=np.float32)
+    neighbors = sum(np.roll(white, i, axis) for axis in (1, 2) for i in (-1, 1))
+    noisy = (white - 0.18 * neighbors) / np.float32(np.sqrt(1 + 4 * 0.18**2))
+    column = np.s_[:, 60:68, 60:68]
+    noisy[column] += (0.65 * rng.standard_normal(88))[:, None, None]
+    feature = np.s_[32:56, 56:72, 76:92]
+    background = np.s_[32:56, 56:72, 36:52]
+    noisy[feature] += 0.6
+
+    updates = []
+    result = bm4d_denoise(
+        noisy,
+        step_size=4,
+        search_window=1,
+        max_matches=1,
+        progress=lambda done, total: updates.append((done, total)),
+    )
+
+    # Exclude the axial filter boundaries.
+    def column_sd(volume):
+        return volume[column].mean(axis=(1, 2))[8:80].std()
+
+    assert column_sd(result) < 0.5 * column_sd(noisy)
+    assert result[feature].mean() - result[background].mean() == pytest.approx(
+        0.6, abs=0.06
+    )
+    total = 2 * (22 * 32**2 + 11 * 16**2)
+    assert updates[-1] == (total, total)
+    assert [done for done, _ in updates] == sorted({done for done, _ in updates})
