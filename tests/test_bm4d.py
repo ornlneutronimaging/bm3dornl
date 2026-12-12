@@ -69,10 +69,16 @@ def test_bm4d_oblique_wave(precision, period, direction, correlated):
 
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])
-@pytest.mark.parametrize("rate", [0.02, 0.05])
-def test_bm4d_filters_sparse_counts(precision, rate):
-    counts = np.random.default_rng(112).poisson(rate, (24, 24, 24))
-    out = bm4d_denoise(counts.astype(precision), precision=precision)
+@pytest.mark.parametrize("rate, side", [(0.02, 24), (0.05, 24), (0.15, 16)])
+def test_bm4d_filters_sparse_counts(precision, rate, side):
+    counts = np.random.default_rng(112).poisson(rate, (side,) * 3).astype(precision)
+    estimate = (
+        bm3d_rust.estimate_noise_sigma_3d_rust
+        if precision == "float32"
+        else bm3d_rust.estimate_noise_sigma_3d_rust_f64
+    )
+    assert estimate(counts) == pytest.approx(counts.std(), rel=0.1)
+    out = bm4d_denoise(counts, precision=precision)
     assert np.mean((out - rate) ** 2) < np.mean((counts - rate) ** 2)
 
 

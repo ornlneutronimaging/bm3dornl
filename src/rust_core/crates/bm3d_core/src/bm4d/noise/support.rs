@@ -54,7 +54,11 @@ impl NoiseSamples {
         }
     }
 
-    pub(super) fn detrended_sigma(&self, indices: &[usize], roundoff: f64) -> Result<f64, String> {
+    pub(super) fn detrended_sigma(
+        &self,
+        indices: &[usize],
+        roundoff: f64,
+    ) -> Result<Option<f64>, String> {
         let mut band = Vec::with_capacity(4 * indices.len());
         let mut scale = |samples: &[[f64; 4]]| -> Result<f64, String> {
             band.clear();
@@ -67,21 +71,28 @@ impl NoiseSamples {
             *s = scale(samples)?;
         }
         let largest = axial.into_iter().fold(0.0_f64, f64::max);
+        let mut joint = [0.0; 3];
+        for (s, samples) in joint.iter_mut().zip(&self.paired) {
+            *s = scale(samples)?;
+        }
         if largest <= roundoff {
-            return Ok(0.0);
+            // Sparse counts can give zero MAD on four-voxel lines but vary across planes.
+            return Ok(joint.iter().all(|&s| s <= roundoff).then_some(0.0));
         }
         // For separable covariance, SD(D_i D_j) = SD(D_i) SD(D_j) / sigma.
-        let mut estimates = [largest; 3];
-        for (i, samples) in self.paired.iter().enumerate() {
-            let joint = scale(samples)?;
+        let mut estimates = Vec::with_capacity(3);
+        for (i, pair) in joint.into_iter().enumerate() {
             let a = axial[i];
             let b = axial[(i + 1) % 3];
-            if joint > roundoff.max(0.1 * a.min(b)) {
-                estimates[i] = a.min(b) / joint * a.max(b);
+            if pair > roundoff && a.min(b) > roundoff {
+                estimates.push(a.min(b) / pair * a.max(b));
             }
         }
-        // The largest axial scale assumes weak correlation along at least one axis.
-        Ok(largest.max(median_f64(&mut estimates)?))
+        // Axial differences alone can attenuate noise correlated along all three axes.
+        if estimates.len() < 2 {
+            return Ok(None);
+        }
+        Ok(Some(largest.max(median_f64(&mut estimates)?)))
     }
 
     fn exterior(&self, dims: [usize; 3], parity: usize) -> Vec<bool> {

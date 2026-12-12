@@ -852,17 +852,19 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
         } else {
             selected
         };
-        let scale = support.detrended_sigma(active, roundoff)?;
-        band.clear();
-        for &i in active {
-            let cube = &coeffs_flat[i * len..];
-            band.push(cube[1].hypot(cube[4]).hypot(cube[16]));
+        if let Some(scale) = support.detrended_sigma(active, roundoff)? {
+            band.clear();
+            for &i in active {
+                let cube = &coeffs_flat[i * len..];
+                band.push(cube[1].hypot(cube[4]).hypot(cube[16]));
+            }
+            // Parseval gives a total noise RMS of sqrt(64) * sigma in a 4-cube.
+            if unsupported || scale == 0.0 || median_f64(&mut band)? > 8.0 * scale {
+                return Ok(DctSpectrum::ScaleOnly(scale));
+            }
         }
-        // Parseval gives a total noise RMS of sqrt(64) * sigma in a 4-cube.
-        if unsupported || scale == 0.0 || median_f64(&mut band)? > 8.0 * scale {
-            return Ok(DctSpectrum::ScaleOnly(scale));
-        }
-    } else if unsupported {
+    }
+    if unsupported {
         return Ok(DctSpectrum::TooFewCubes);
     }
     let dc_var = (s1 * s1 / s2).max(v100).max(v010).max(v001);

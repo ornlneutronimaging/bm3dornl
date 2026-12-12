@@ -1311,20 +1311,30 @@ mod tests {
                 assert!(lag > F::from_f64_c(0.3), "{lag:?}");
             }
         }
-        let mut v = white_noise(32, 0.01);
-        for axis in 0..3 {
-            let before = v.clone();
-            for (idx, a) in v.indexed_iter_mut() {
-                let mut i = [idx.0, idx.1, idx.2];
-                let center = i[axis];
-                i[axis] = (center + 31) % 32;
-                let left = before[i];
-                i[axis] = (center + 1) % 32;
-                *a = (left + 2.0 * *a + before[i]) / 6.0_f64.sqrt();
+        fn smooth(v: &mut Array3<f64>) {
+            for axis in 0..3 {
+                let before = v.clone();
+                for (idx, a) in v.indexed_iter_mut() {
+                    let mut i = [idx.0, idx.1, idx.2];
+                    let center = i[axis];
+                    i[axis] = (center + 31) % 32;
+                    let left = before[i];
+                    i[axis] = (center + 1) % 32;
+                    *a = (left + 2.0 * *a + before[i]) / 6.0_f64.sqrt();
+                }
             }
         }
+        let mut v = white_noise(32, 0.01);
+        smooth(&mut v);
         check::<f32>(&v);
         check::<f64>(&v);
+
+        let mut strong = v.clone();
+        for _ in 0..4 {
+            smooth(&mut strong);
+        }
+        check::<f32>(&strong);
+        check::<f64>(&strong);
 
         let sigma = v.std(0.0);
         for ((z, y, x), a) in v.indexed_iter_mut() {
