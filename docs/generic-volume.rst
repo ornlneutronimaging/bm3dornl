@@ -87,8 +87,11 @@ and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
 this requires an input width of at least 128 voxels for the first step
 and 256 voxels in the original volume to reach the 4× binned plane.
 
-**RAM and disk space.** Streaming still keeps coarse arrays in RAM. For a
-volume of size *V* bytes at the selected precision, budget about *V*/8 each
+**RAM and disk space.** The coarse arrays kept in RAM during streaming
+account for only part of peak memory use. In the example below, the default
+run peaked at about **121% of the input size**.
+
+For a volume of size *V* bytes at the selected precision, budget about *V*/8 each
 for the 2× binned input and its estimate. A second level adds about *V*/64
 each for its input and estimate. For a 32 GiB float32 volume this means
 8 GiB for the first pair and another 1 GiB for the second pair.
