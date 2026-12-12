@@ -86,11 +86,22 @@ correlated beyond the search window. Each binning step requires at least
 and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
 this requires an input width of at least 128 voxels for the first step
 and 256 voxels in the original volume to reach the 4× binned plane.
-The coarse estimates alone can occupy up to one seventh of the volume.
-Peak RAM also includes binned inputs, overlapping full-width slabs,
-intermediate estimates and per-thread workspaces. Small or shallow inputs
-can fit entirely inside a slab. Reducing slab depth cannot remove the
-minimum memory cost of the overlap or the binned volumes. A level that takes
+
+**RAM and disk space.** Streaming still keeps coarse arrays in RAM. For a
+volume of size *V* bytes at the selected precision, budget about *V*/8 each
+for the 2× binned input and its estimate. A second level adds about *V*/64
+each for its input and estimate. For a 32 GiB float32 volume this means
+8 GiB for the first pair and another 1 GiB for the second pair.
+Allow extra RAM for full-width overlapping slabs, intermediate estimates,
+per-thread workspaces and mapped pages. A small slab depth reduces only
+part of that cost. A shallow input can fit entirely inside the overlap.
+
+Each Python output file needs four bytes per voxel for float32 or eight
+for float64, in addition to the source. Without a mapped destination the
+full output is allocated in RAM. The GUI also uses temporary files for
+input and processing results. See :doc:`gui` for disk requirements.
+
+A level that takes
 its coarse scales from a binned level searches 7 voxels wide unless
 ``search_window`` is given. The output defaults to float32. Automatic intensity
 normalization uses the 1st and 99th percentiles. If they coincide or the

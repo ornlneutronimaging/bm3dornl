@@ -2,17 +2,19 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod data;
+mod export;
 mod processing;
 mod ui;
 
 use data::{LoadingJob, Volume3D, build_hdf5_tree, find_3d_datasets};
 use eframe::egui;
+use export::{SaveDataType, SaveFormat, SaveRequest};
 use processing::{ProcessingManager, ProcessingState};
 use std::path::PathBuf;
 use ui::{
     AxisMappingWidget, Bm3dParameters, ColormapSelector, CompareView, CompareViewHistogram,
-    ErrorNotice, Hdf5TreeBrowser, SaveDataType, SaveDialog, SaveFormat, SaveRequest,
-    SingleViewHistogram, SliceViewer, WindowLevel, colors, compute_difference, save_volume,
+    ErrorNotice, Hdf5TreeBrowser, SaveDialog, SingleViewHistogram, SliceViewer, WindowLevel,
+    colors,
 };
 
 /// Load application icon from embedded PNG (256x256)
@@ -420,10 +422,53 @@ impl App {
         }
     }
 
+    fn poll_processing(&mut self) {
+        let was_running = self.processing_manager.is_processing();
+        self.processing_manager.poll_progress();
+        if was_running && let ProcessingState::Error(message) = self.processing_manager.state() {
+            let step = if message.starts_with("Temporary volume storage") {
+                "Check free space and permissions in the temporary folder."
+            } else if self.bm3d_params.volumetric && message.contains("finite") {
+                "Check the input for NaN, infinity or extreme values."
+            } else if self.bm3d_params.volumetric {
+                "Check the volume dimensions and Expert mode settings, then retry."
+            } else {
+                "Check the processing axis and parameters."
+            };
+            self.error = Some(ErrorNotice::new("Processing failed.", step).with_details(message));
+        }
+
+        if matches!(self.processing_manager.state(), ProcessingState::Completed)
+            && let Some(result) = self.processing_manager.take_processed_result()
+        {
+            let mut processed = result;
+            if let Some(original) = &self.volume {
+                processed.set_axis_mapping(original.axis_mapping());
+            }
+            self.processed_volume = Some(processed);
+            self.save_dialog.data_type = SaveDataType::Processed;
+            self.slice_viewer.invalidate_texture();
+            self.compare_view.invalidate_textures();
+            self.single_histogram.reset();
+            self.compare_histogram.reset();
+            self.view_mode = ViewMode::Processed;
+            self.update_window_level_for_slice();
+        }
+    }
+
+    fn can_start_job(&self) -> bool {
+        !self.save_dialog.is_open
+            && !self.processing_manager.is_processing()
+            && self.loading.is_none()
+            && self.hdf5_tree.is_none()
+    }
+
     fn start_processing(&mut self) {
-        if self.loading.is_some()
-            || self.processing_manager.is_processing()
-            || self.hdf5_tree.is_some()
+        if self
+            .bm3d_params
+            .validation_error(self.volume.as_ref())
+            .is_some()
+            || !self.can_start_job()
         {
             return;
         }
@@ -451,49 +496,13 @@ impl App {
         }
     }
 
-    fn handle_save_request(&mut self, request: &ui::SaveRequest) {
-        use ui::save_dialog::SaveState;
-
-        let difference;
-        let data = match request.data_type {
-            SaveDataType::Original => self.volume.as_ref().map(Volume3D::raw_data),
-            SaveDataType::Processed => self.processed_volume.as_ref().map(Volume3D::raw_data),
-            SaveDataType::Difference => {
-                if let (Some(orig), Some(proc)) = (&self.volume, &self.processed_volume) {
-                    match compute_difference(orig.raw_data(), proc.raw_data()) {
-                        Ok(data) => {
-                            difference = data;
-                            Some(difference.view())
-                        }
-                        Err(error) => {
-                            self.save_dialog.state = SaveState::Error(error);
-                            return;
-                        }
-                    }
-                } else {
-                    None
-                }
-            }
-        };
-
-        if let Some(data) = data {
-            match save_volume(data, request) {
-                Ok(()) => {
-                    self.save_dialog.state = SaveState::Completed {
-                        path: request.path.clone(),
-                    };
-                }
-                Err(e) => {
-                    self.save_dialog.state = SaveState::Error(e);
-                }
-            }
-        } else {
-            self.save_dialog.state =
-                ui::save_dialog::SaveState::Error("No data available to save".to_string());
-        }
-    }
-
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.save_dialog.is_open {
+            if ctx.input_mut(|i| i.consume_shortcut(&CANCEL_SHORTCUT)) {
+                self.save_dialog.cancel();
+            }
+            return;
+        }
         if self.loading.is_none()
             && !self.processing_manager.is_processing()
             && ctx.input_mut(|i| i.consume_shortcut(&OPEN_SHORTCUT))
@@ -503,7 +512,7 @@ impl App {
         if self.volume.is_none() {
             return;
         }
-        if ctx.input_mut(|i| i.consume_shortcut(&SAVE_SHORTCUT)) {
+        if self.can_start_job() && ctx.input_mut(|i| i.consume_shortcut(&SAVE_SHORTCUT)) {
             self.save_dialog.open();
         }
         if self.processing_manager.is_processing() {
@@ -575,9 +584,13 @@ impl App {
                 }
                 _ => {}
             }
+            let error = self.bm3d_params.validation_error(self.volume.as_ref());
+            if let Some(message) = &error {
+                ui.label(message);
+            }
             if ui
                 .add_enabled(
-                    self.loading.is_none() && self.hdf5_tree.is_none(),
+                    error.is_none() && self.can_start_job(),
                     egui::Button::new("Process"),
                 )
                 .on_hover_text(format!("Run the selected method ({process_hint})"))
@@ -662,7 +675,7 @@ impl App {
         // Save button
         ui.heading("Export");
         if ui
-            .button("💾 Save...")
+            .add_enabled(self.can_start_job(), egui::Button::new("💾 Save..."))
             .on_hover_text(format!(
                 "Save processed data to file ({})",
                 ui.ctx().format_shortcut(&SAVE_SHORTCUT)
@@ -679,9 +692,7 @@ impl App {
             let has_processed = self.processed_volume.is_some();
             let clicked = ui
                 .add_enabled(
-                    has_processed
-                        && !self.processing_manager.is_processing()
-                        && self.loading.is_none(),
+                    has_processed && self.can_start_job(),
                     egui::Button::new("⏎ Return data to main application"),
                 )
                 .on_hover_text(format!(
@@ -692,15 +703,15 @@ impl App {
                 .on_disabled_hover_text("process the data first")
                 .clicked();
             if clicked {
-                self.return_to_main_app(&return_path, ui.ctx());
+                self.return_to_main_app(&return_path);
             }
         }
     }
 
     /// Write the processed volume to the `--called-from-app` path and close
     /// the tool, so the launching application can import it.
-    fn return_to_main_app(&mut self, path: &std::path::Path, ctx: &egui::Context) {
-        let Some(processed) = &self.processed_volume else {
+    fn return_to_main_app(&mut self, path: &std::path::Path) {
+        let Some(original) = &self.volume else {
             return;
         };
         let request = SaveRequest {
@@ -709,18 +720,12 @@ impl App {
             format: SaveFormat::Hdf5,
             hdf5_dataset_path: "/data".to_string(),
         };
-        match save_volume(processed.raw_data(), &request) {
-            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Err(e) => {
-                self.error = Some(
-                    ErrorNotice::new(
-                        "Could not return the data to the main application.",
-                        "Check that the output folder exists and is writable, then try again.",
-                    )
-                    .with_details(e),
-                );
-            }
-        }
+        self.save_dialog.start(
+            request,
+            original.clone(),
+            self.processed_volume.clone(),
+            true,
+        );
     }
 }
 
@@ -779,39 +784,7 @@ impl eframe::App for App {
             }
         }
 
-        // Poll processing progress
-        let was_running = self.processing_manager.is_processing();
-        self.processing_manager.poll_progress();
-        if was_running && let ProcessingState::Error(message) = self.processing_manager.state() {
-            let step = if message.starts_with("Temporary volume storage") {
-                "Check free space and permissions in the temporary folder."
-            } else if self.bm3d_params.volumetric && message.contains("finite") {
-                "Check the input for NaN, infinity or extreme values."
-            } else if self.bm3d_params.volumetric {
-                "Check the volume dimensions and Expert mode settings, then retry."
-            } else {
-                "Check the processing axis and parameters."
-            };
-            self.error = Some(ErrorNotice::new("Processing failed.", step).with_details(message));
-        }
-
-        // Check if processing completed and store result
-        if matches!(self.processing_manager.state(), ProcessingState::Completed)
-            && let Some(result) = self.processing_manager.take_processed_result()
-        {
-            let mut processed = result;
-            if let Some(original) = &self.volume {
-                processed.set_axis_mapping(original.axis_mapping());
-            }
-            self.processed_volume = Some(processed);
-            self.save_dialog.data_type = SaveDataType::Processed;
-            self.slice_viewer.invalidate_texture();
-            self.compare_view.invalidate_textures();
-            self.single_histogram.reset();
-            self.compare_histogram.reset();
-            self.view_mode = ViewMode::Processed;
-            self.update_window_level_for_slice();
-        }
+        self.poll_processing();
 
         // Request repaint while processing
         if self.processing_manager.is_processing() {
@@ -820,8 +793,15 @@ impl eframe::App for App {
 
         // Save dialog
         let has_processed = self.processed_volume.is_some();
-        if let Some(request) = self.save_dialog.show(ctx, has_processed) {
-            self.handle_save_request(&request);
+        if let Some(request) = self.save_dialog.show(ctx, has_processed)
+            && let Some(original) = &self.volume
+        {
+            self.save_dialog.start(
+                request,
+                original.clone(),
+                self.processed_volume.clone(),
+                false,
+            );
         }
 
         // Top panel
@@ -832,7 +812,9 @@ impl eframe::App for App {
 
                 // Dropdown menu for file opening options
                 ui.add_enabled_ui(
-                    self.loading.is_none() && !self.processing_manager.is_processing(),
+                    self.loading.is_none()
+                        && !self.processing_manager.is_processing()
+                        && !self.save_dialog.is_open,
                     |ui| {
                         ui.menu_button("📂 Open ▾", |ui| {
                             if ui

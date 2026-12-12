@@ -11,17 +11,27 @@ fn storage_error(error: std::io::Error) -> String {
     format!("Temporary volume storage: {error}")
 }
 
+pub(super) fn outcome(result: Result<Option<Volume3D>, String>) -> ProcessingProgress {
+    match result {
+        Ok(Some(result)) => ProcessingProgress::Finished { result },
+        Ok(None) => ProcessingProgress::Cancelled,
+        Err(message) => ProcessingProgress::Error(message),
+    }
+}
+
 pub(super) fn filter(
     input: &Volume3D,
     options: Bm4dOptions<f32>,
     cancel: &AtomicBool,
     tx: &Sender<ProcessingProgress>,
-) -> Result<Volume3D, String> {
+) -> Result<Option<Volume3D>, String> {
     let (config, adaptation) = options.resolve();
     let source = input.raw_data();
     let mut output = VolumeWriter::new().map_err(storage_error)?;
+    let stopped = std::cell::Cell::new(false);
     let check = || {
         if cancel.load(Ordering::Relaxed) {
+            stopped.set(true);
             Err("Cancelled".to_string())
         } else {
             Ok(())
@@ -36,7 +46,7 @@ pub(super) fn filter(
     };
     let mut scanned = 0;
     let mut written = 0;
-    bm4d_denoise_streaming_with_adaptation(
+    let status = bm4d_denoise_streaming_with_adaptation(
         source.dim(),
         &config,
         adaptation,
@@ -65,10 +75,13 @@ pub(super) fn filter(
             written = range.end;
             Ok(())
         },
-    )?;
-    check()?;
+    );
+    if stopped.get() {
+        return Ok(None);
+    }
+    status?;
     let mapped = output.finish(source.dim()).map_err(storage_error)?;
-    Ok(Volume3D::new(mapped))
+    Ok(Some(Volume3D::new(mapped)))
 }
 
 #[cfg(test)]
@@ -95,7 +108,9 @@ mod tests {
             slab_depth: Some(2),
             ..Default::default()
         };
-        let result = filter(&input, options, &AtomicBool::new(false), &tx).unwrap();
+        let result = filter(&input, options, &AtomicBool::new(false), &tx)
+            .unwrap()
+            .unwrap();
         assert!(
             result
                 .raw_data()
@@ -106,6 +121,38 @@ mod tests {
         assert!(
             matches!(rx.try_iter().last(), Some(ProcessingProgress::Volume { done, total }) if done==total && total>0)
         );
-        assert!(filter(&input, options, &AtomicBool::new(true), &tx).is_err());
+    }
+
+    #[test]
+    fn cancel_at_a_read_stops_the_worker() {
+        let input = Volume3D::new(Array3::zeros((5, 5, 5)));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let result = filter(&input, Bm4dOptions::default(), &AtomicBool::new(true), &tx);
+        assert!(matches!(outcome(result), ProcessingProgress::Cancelled));
+    }
+
+    #[test]
+    fn late_cancel_preserves_the_result() {
+        let input = Volume3D::new(Array3::zeros((5, 5, 5)));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let cancel = AtomicBool::new(false);
+        let result = filter(&input, Bm4dOptions::default(), &cancel, &tx);
+        cancel.store(true, Ordering::Relaxed);
+        assert!(matches!(
+            outcome(result),
+            ProcessingProgress::Finished { .. }
+        ));
+    }
+
+    #[test]
+    fn late_cancel_preserves_the_error() {
+        let input = Volume3D::new(Array3::zeros((3, 5, 5)));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let cancel = AtomicBool::new(false);
+        let result = filter(&input, Bm4dOptions::default(), &cancel, &tx);
+        cancel.store(true, Ordering::Relaxed);
+        assert!(
+            matches!(outcome(result), ProcessingProgress::Error(msg) if msg.contains("cube_size"))
+        );
     }
 }

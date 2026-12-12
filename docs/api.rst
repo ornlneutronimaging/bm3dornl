@@ -21,7 +21,10 @@ faster option for unrelated planes. See :doc:`parameters` for defaults.
 For volumes too large for two in-memory arrays, map the source read-only
 and reserve a **new, separate** file for the output. The example uses raw
 float32 output in C order. Repeated scans, overlapping slabs and binning
-add CPU time, disk traffic and memory overhead.
+add CPU time, disk traffic and memory overhead. Reserve four bytes per
+voxel for float32 output or eight for float64. With automatic noise
+estimation, coarse inputs and estimates can stay in RAM even with small
+slabs. See :doc:`generic-volume` for a memory budget.
 
 .. code-block:: python
 

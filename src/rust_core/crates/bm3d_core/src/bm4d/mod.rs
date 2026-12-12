@@ -107,6 +107,17 @@ impl<F: Bm3dFloat> Bm4dStageParams<F> {
         }
     }
 
+    /// Check that the stage cube fits along every volume axis.
+    pub fn validate_shape(&self, shape: [usize; 3]) -> Result<(), String> {
+        let size = self.cube_size;
+        if shape.into_iter().any(|extent| extent < size) {
+            return Err(format!(
+                "volume dimensions must be at least cube_size ({size})"
+            ));
+        }
+        Ok(())
+    }
+
     /// Validate parameters shared by both stages.
     pub fn validate(&self) -> Result<(), String> {
         if self.cube_size == 0 {

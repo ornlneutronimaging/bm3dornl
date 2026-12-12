@@ -5,7 +5,7 @@ pub(super) fn show(
     ui: &mut egui::Ui,
     options: &mut Bm4dOptions<f32>,
     expert: &mut bool,
-    depth: Option<usize>,
+    shape: Option<[usize; 3]>,
 ) {
     ui.add_space(6.0);
     ui.label("Denoise a reconstructed volume across all three axes.");
@@ -14,7 +14,7 @@ pub(super) fn show(
         ui.label("Detecting noisy columns requires at least 88 slices along the first axis and enough active blocks. A positive sigma skips detection.");
         ui.label("CPU filtering can be slow. Temporary storage holds the input and result.");
     });
-    if depth.is_some_and(|n| n < 88) && options.sigma.unwrap_or_default() == 0.0 {
+    if shape.is_some_and(|s| s[0] < 88) && options.sigma.unwrap_or_default() == 0.0 {
         ui.label("This volume has fewer than 88 slices along its first axis, so BM4D runs without column-noise detection.");
     }
     ui.add_space(6.0);
@@ -66,32 +66,36 @@ pub(super) fn show(
         0.0..=f32::MAX,
         0.1,
     );
-    field(
+    let cubes = cube_choices(shape.unwrap_or([usize::MAX; 3]));
+    choice(
         ui,
-        "Cube edge",
-        "Power of two for both stages, in voxels",
+        &format!(
+            "Cube edge ({})",
+            cubes
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         &mut options.cube_size,
         base.hard.cube_size,
-        1..=8,
-        1.0,
+        &cubes,
     );
-    field(
+    let steps = step_choices(*options);
+    choice(
         ui,
-        "Step",
-        "Reference spacing in voxels, at most the smaller cube edge",
+        &format!("Step (1–{})", steps.last().unwrap_or(&1)),
         &mut options.step_size,
         base.hard.step_size,
-        1..=8,
-        1.0,
+        &steps,
     );
-    field(
+    let searches = search_choices();
+    choice(
         ui,
-        "Search width",
-        "Odd edge in voxels for both stages",
+        &format!("Search width (odd, 1–{})", searches.last().unwrap_or(&1)),
         &mut options.search_window,
         base.hard.search_window,
-        1..=51,
-        1.0,
+        &searches,
     );
     field(
         ui,
@@ -137,4 +141,136 @@ fn field<T: egui::emath::Numeric>(
                 .on_hover_text(hint);
         }
     });
+}
+
+pub(super) fn validate(options: Bm4dOptions<f32>, shape: [usize; 3]) -> Result<(), String> {
+    let (config, _) = options.resolve();
+    if let Err(error) = config.validate() {
+        let steps = step_choices(options);
+        let Some(max) = steps.last() else {
+            return Err(error);
+        };
+        if steps.contains(&config.hard.step_size) {
+            return Err(error);
+        }
+        return Err(format!(
+            "In Expert mode, set Step from 1 to {max} for this cube edge."
+        ));
+    }
+    for stage in [config.hard, config.wiener] {
+        if stage.validate_shape(shape).is_err() {
+            return Err(format!(
+                "Each axis needs at least {} voxels. Choose a smaller cube edge in Expert mode.",
+                stage.cube_size
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn cube_choices(shape: [usize; 3]) -> Vec<usize> {
+    (1..=8)
+        .filter(|&size| {
+            let (config, _) = Bm4dOptions::<f32> {
+                cube_size: Some(size),
+                step_size: Some(1),
+                ..Default::default()
+            }
+            .resolve();
+            config.validate().is_ok() && config.hard.validate_shape(shape).is_ok()
+        })
+        .collect()
+}
+
+fn step_choices(options: Bm4dOptions<f32>) -> Vec<usize> {
+    (1..=8)
+        .filter(|&step| {
+            Bm4dOptions::<f32> {
+                profile: options.profile,
+                cube_size: options.cube_size,
+                step_size: Some(step),
+                ..Default::default()
+            }
+            .resolve()
+            .0
+            .validate()
+            .is_ok()
+        })
+        .collect()
+}
+
+fn search_choices() -> Vec<usize> {
+    (1..=51)
+        .filter(|&width| {
+            Bm4dOptions::<f32> {
+                search_window: Some(width),
+                ..Default::default()
+            }
+            .resolve()
+            .0
+            .validate()
+            .is_ok()
+        })
+        .collect()
+}
+
+fn choice(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: &mut Option<usize>,
+    default: usize,
+    choices: &[usize],
+) {
+    ui.horizontal_wrapped(|ui| {
+        let mut manual = value.is_some();
+        let label = ui.checkbox(&mut manual, name);
+        if label.changed() {
+            *value = manual.then(|| {
+                if choices.contains(&default) {
+                    default
+                } else {
+                    choices.last().copied().unwrap_or(default)
+                }
+            });
+        }
+        if let Some(number) = value {
+            egui::ComboBox::from_id_salt(name)
+                .width(60.0)
+                .selected_text(number.to_string())
+                .show_ui(ui, |ui| {
+                    for &item in choices {
+                        ui.selectable_value(number, item, item.to_string());
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menus_follow_stage_constraints() {
+        assert_eq!(cube_choices([8; 3]), [1, 2, 4, 8]);
+        assert_eq!(cube_choices([8, 5, 9]), [1, 2, 4]);
+        assert_eq!(search_choices(), (1..=51).step_by(2).collect::<Vec<_>>());
+        for profile in [Bm4dProfile::Normal, Bm4dProfile::Modified] {
+            let mut options = Bm4dOptions {
+                profile,
+                ..Default::default()
+            };
+            assert!(validate(options, [8; 3]).is_ok());
+            assert_eq!(step_choices(options), [1, 2, 3, 4]);
+            options.cube_size = Some(2);
+            assert_eq!(step_choices(options), [1, 2]);
+            assert!(validate(options, [8; 3]).unwrap_err().contains("Step"));
+            options.step_size = Some(2);
+            assert!(validate(options, [8; 3]).is_ok());
+            options.search_window = Some(10);
+            assert!(validate(options, [8; 3]).is_err());
+        }
+    }
 }

@@ -125,12 +125,7 @@ impl ProcessingManager {
         let cancel = self.cancel_flag.clone();
         self.state = ProcessingState::Volume { done: 0, total: 0 };
         self.worker_handle = Some(thread::spawn(move || {
-            let result = bm4d::filter(&input, options, &cancel, &tx);
-            let outcome = match result {
-                _ if cancel.load(Ordering::Relaxed) => ProcessingProgress::Cancelled,
-                Ok(result) => ProcessingProgress::Finished { result },
-                Err(message) => ProcessingProgress::Error(message),
-            };
+            let outcome = bm4d::outcome(bm4d::filter(&input, options, &cancel, &tx));
             let _ = tx.send(outcome);
         }));
     }
@@ -528,5 +523,42 @@ mod tests {
         }
         assert!(matches!(manager.state(), ProcessingState::Completed));
         assert!(manager.take_processed_result().is_some());
+    }
+
+    #[test]
+    fn bm4d_retries_keep_the_last_good_volume_until_success() {
+        let mut app = crate::App::default();
+        app.bm3d_params.volumetric = true;
+        let mut run = |value: f32, cancel: bool, expected: f32| {
+            let input = Volume3D::new(Array3::from_elem((5, 5, 5), value));
+            app.volume = Some(input.clone());
+            let (tx, rx) = channel();
+            app.processing_manager.progress_rx = Some(rx);
+            app.processing_manager.state = ProcessingState::Volume { done: 0, total: 0 };
+            let status = bm4d::filter(
+                &input,
+                Bm4dOptions::default(),
+                &AtomicBool::new(cancel),
+                &tx,
+            );
+            tx.send(bm4d::outcome(status)).unwrap();
+            app.poll_processing();
+            assert!(
+                app.processed_volume
+                    .as_ref()
+                    .unwrap()
+                    .raw_data()
+                    .iter()
+                    .all(|&v| v == expected)
+            );
+            app.processing_manager.state().clone()
+        };
+        assert_eq!(run(1.0, false, 1.0), ProcessingState::Completed);
+        assert!(matches!(
+            run(f32::NAN, false, 1.0),
+            ProcessingState::Error(_)
+        ));
+        assert_eq!(run(2.0, true, 1.0), ProcessingState::Cancelled);
+        assert_eq!(run(3.0, false, 3.0), ProcessingState::Completed);
     }
 }

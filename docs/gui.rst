@@ -97,13 +97,21 @@ BM4D for reconstructed volumes
    BM4D can be substantially slower. It uses all three axes.
 4. To change a setting, turn on **Expert mode** and check its box.
    Sigma is in input units. **Reset BM4D defaults** clears overrides.
-   Hiding the controls retains overrides. See :doc:`parameters`.
+   The cube and search menus offer powers of two and odd widths respectively.
+   If the cube edge is smaller than the default step of 3, check **Step**
+   and choose a spacing that fits before processing. Hiding the controls
+   retains overrides. See :doc:`parameters`.
 
-Allow temporary disk space for float32 input and output (four bytes per
-voxel each), plus any retained result or difference export. Save to a new
-file to keep the result after closing the app. Slab buffers, overlapping
-planes and binned levels still need RAM. A smaller slab depth can help
-with deep volumes. See :doc:`generic-volume`.
+Allow eight bytes per voxel in the temporary folder for float32 input and
+output together. A retained BM4D result adds four more bytes per voxel
+during a retry. Slab buffers, overlapping planes and binned levels still
+need RAM. See :doc:`generic-volume` for a memory budget.
+
+**Save** writes in the background and counts planes. **Difference** subtracts
+one plane at a time. Allow space in the destination folder for a full new
+float32 file plus format overhead. The original destination remains in place
+until the new file is ready. **Cancel export** or Esc stops between planes.
+After a failure, open **Details** and retry with a writable destination.
 
 Keyboard Shortcuts
 ------------------

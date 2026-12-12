@@ -110,6 +110,13 @@ impl Default for Bm3dParameters {
 }
 
 impl Bm3dParameters {
+    pub fn validation_error(&self, volume: Option<&crate::data::Volume3D>) -> Option<String> {
+        if !self.volumetric {
+            return None;
+        }
+        bm4d::validate(self.volume_options, volume?.original_shape()).err()
+    }
+
     /// Convert to bm3d_core config.
     pub fn to_config(&self) -> Bm3dConfig<f32> {
         let default = Bm3dConfig::<f32>::default();
@@ -166,7 +173,7 @@ impl Bm3dParameters {
                 ui,
                 &mut self.volume_options,
                 &mut self.expert,
-                volume.map(|v| v.original_shape()[0]),
+                volume.map(|v| v.original_shape()),
             );
             return changed || previous != self.volume_options;
         }
