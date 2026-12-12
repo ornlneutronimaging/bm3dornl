@@ -37,6 +37,38 @@ def test_bm4d_preserves_psnr(precision, fixture):
 
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize(
+    "period, direction, correlated",
+    [
+        (20, (1, -1, 0), False),
+        (40, (1, 1, 1), False),
+        (40, (1, 2, 3), False),
+        (80, (1, 2, 6), False),
+        (40, (1, 2, 3), True),
+    ],
+)
+def test_bm4d_oblique_wave(precision, period, direction, correlated):
+    from scipy.ndimage import gaussian_filter
+
+    shape = (12, 64, 64)
+    phase = np.einsum("i,i...->...", direction, np.indices(shape))
+    truth = 0.5 + 0.5 * np.sin(2 * np.pi * phase / (period * np.linalg.norm(direction)))
+    noise = np.random.default_rng(919).normal(size=shape)
+    if correlated:
+        noise = gaussian_filter(noise, 0.8, mode="wrap")
+    noise *= 0.01 / noise.std()
+    noisy = (truth + noise).astype(precision)
+    estimate = (
+        bm3d_rust.estimate_noise_sigma_3d_rust
+        if precision == "float32"
+        else bm3d_rust.estimate_noise_sigma_3d_rust_f64
+    )
+    assert estimate(noisy) == pytest.approx(noise.std(), rel=0.1)
+    out = bm4d_denoise(noisy, precision=precision)
+    assert np.mean((out - truth) ** 2) <= np.mean((noisy - truth) ** 2)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
 @pytest.mark.parametrize("rate", [0.02, 0.05])
 def test_bm4d_filters_sparse_counts(precision, rate):
     counts = np.random.default_rng(112).poisson(rate, (24, 24, 24))

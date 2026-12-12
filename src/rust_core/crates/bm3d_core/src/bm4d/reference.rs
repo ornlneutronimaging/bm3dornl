@@ -1325,6 +1325,13 @@ mod tests {
         }
         check::<f32>(&v);
         check::<f64>(&v);
+
+        let sigma = v.std(0.0);
+        for ((z, y, x), a) in v.indexed_iter_mut() {
+            let phase = (x + y + z) as f64 / (40.0 * 3.0_f64.sqrt());
+            *a += 0.5 * (std::f64::consts::TAU * phase).sin();
+        }
+        check_estimates(&v, [sigma; 2], 0.1 * sigma);
     }
 
     #[test]

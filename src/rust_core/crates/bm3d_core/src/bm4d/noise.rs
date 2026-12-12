@@ -590,9 +590,9 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
 
 /// Estimate noise sigma in input units using 3D DCT subband MAD with constant-padding exclusion.
 ///
-/// Samples ≤16 evenly spaced slabs. Uses steps or third differences for unsupported
-/// spectra, finest Haar HHH below eight cubes or four samples per axis.
-/// Returns zero below two samples per axis, NaN for nonfinite coefficients.
+/// Flat-region sigma measures post-quantization noise. Samples ≤16 evenly spaced slabs.
+/// Uses third differences for unsupported spectra, finest Haar HHH below eight cubes or
+/// four samples per axis. Returns zero below two samples per axis, NaN for nonfinite coefficients.
 pub fn estimate_noise_sigma_3d<F: Bm3dFloat>(volume: ArrayView3<F>) -> F {
     let (depth, rows, cols) = volume.dim();
     if depth < 2 || rows < 2 || cols < 2 {
@@ -841,14 +841,20 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
                 .map(|&i| (coeffs_flat[i * len] / 8.0 - background).abs()),
         );
         let roundoff = 4.0 * F::epsilon().to_f64().unwrap() * median_f64(&mut band)?.max(max_ac);
-        let scale = support.detrended_sigma(selected)?;
-        if scale <= roundoff {
-            return Ok(DctSpectrum::ScaleOnly(0.0));
+        // Oblique structure and correlated noise both excite mixed modes. Quiet cubes miss steep slopes.
+        let active = if active_indices.len() >= MIN_DCT_CUBES {
+            &active_indices[..]
+        } else {
+            selected
+        };
+        let scale = support.detrended_sigma(active, roundoff)?;
+        band.clear();
+        for &i in active {
+            let cube = &coeffs_flat[i * len..];
+            band.push(cube[1].hypot(cube[4]).hypot(cube[16]));
         }
-        // Correlation along all three axes can suppress differences while retaining mixed modes.
-        let low = max_ac * s1.sqrt();
-        let mixed = max_ac * s2.sqrt();
-        if unsupported || low > 4.0 * scale.max(mixed) {
+        // Parseval gives a total noise RMS of sqrt(64) * sigma in a 4-cube.
+        if unsupported || scale == 0.0 || median_f64(&mut band)? > 8.0 * scale {
             return Ok(DctSpectrum::ScaleOnly(scale));
         }
     } else if unsupported {

@@ -4,6 +4,7 @@ use super::{GAUSSIAN_MAD_SCALE, MIN_DCT_CUBES, mad_f64, median_f64};
 pub(super) struct NoiseSamples {
     flat: Vec<Option<FlatCube>>,
     differences: [Vec<[f64; 4]>; 3],
+    paired: [Vec<[f64; 4]>; 3],
 }
 
 struct FlatCube {
@@ -40,27 +41,47 @@ impl NoiseSamples {
     pub(super) fn push(&mut self, cube: &[f64]) {
         self.flat.push(FlatCube::from_cube(cube));
 
-        // Czesla et al. (2018), Eq. 11, N = 2. Each line removes a quadratic trend.
-        for (axis, stride) in self.differences.iter_mut().zip([1, 4, 16]) {
-            axis.push(std::array::from_fn(|i| {
-                // Four parallel lines through the body diagonal.
-                let start = (16 + 4 + 1 - stride) * i;
-                let a = |j| cube[start + stride * j];
-                (a(3) - a(0)) - 3.0 * (a(2) - a(1))
+        // Czesla, Molle & Schmitt, A&A 609, A39 (2018), Eqs. 10–11, N = 2.
+        let third = |[a, b, c, d]: [f64; 4]| ((d - a) - 3.0 * (c - b)) / 20.0_f64.sqrt();
+        for (axis, (along, across, depth)) in
+            [(1, 4, 16), (4, 16, 1), (16, 1, 4)].into_iter().enumerate()
+        {
+            let line = |start: usize| third(std::array::from_fn(|k| cube[start + k * along]));
+            self.differences[axis].push(std::array::from_fn(|i| line((across + depth) * i)));
+            self.paired[axis].push(std::array::from_fn(|i| {
+                third(std::array::from_fn(|j| line(depth * i + across * j)))
             }));
         }
     }
 
-    pub(super) fn detrended_sigma(&self, indices: &[usize]) -> Result<f64, String> {
+    pub(super) fn detrended_sigma(&self, indices: &[usize], roundoff: f64) -> Result<f64, String> {
         let mut band = Vec::with_capacity(4 * indices.len());
-        let mut sigma = 0.0_f64;
-        for axis in &self.differences {
+        let mut scale = |samples: &[[f64; 4]]| -> Result<f64, String> {
             band.clear();
-            band.extend(indices.iter().flat_map(|&i| axis[i]));
-            // The largest scale estimates noise SD if at least one axis has weak correlation.
-            sigma = sigma.max(mad_f64(&mut band)? / (20.0_f64.sqrt() * GAUSSIAN_MAD_SCALE));
+            band.extend(indices.iter().flat_map(|&i| samples[i]));
+            // Czesla et al. (2018), Eq. 28, with an estimated median.
+            Ok(mad_f64(&mut band)? / GAUSSIAN_MAD_SCALE)
+        };
+        let mut axial = [0.0; 3];
+        for (s, samples) in axial.iter_mut().zip(&self.differences) {
+            *s = scale(samples)?;
         }
-        Ok(sigma)
+        let largest = axial.into_iter().fold(0.0_f64, f64::max);
+        if largest <= roundoff {
+            return Ok(0.0);
+        }
+        // For separable covariance, SD(D_i D_j) = SD(D_i) SD(D_j) / sigma.
+        let mut estimates = [largest; 3];
+        for (i, samples) in self.paired.iter().enumerate() {
+            let joint = scale(samples)?;
+            let a = axial[i];
+            let b = axial[(i + 1) % 3];
+            if joint > roundoff.max(0.1 * a.min(b)) {
+                estimates[i] = a.min(b) / joint * a.max(b);
+            }
+        }
+        // The largest axial scale assumes weak correlation along at least one axis.
+        Ok(largest.max(median_f64(&mut estimates)?))
     }
 
     fn exterior(&self, dims: [usize; 3], parity: usize) -> Vec<bool> {
