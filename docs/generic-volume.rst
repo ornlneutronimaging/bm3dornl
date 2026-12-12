@@ -65,11 +65,14 @@ low-contrast regions near noisy columns. For correlated noise with SD
 at least 8% of the working span, averaging can extend into neighboring
 cells where block means also vary unusually strongly between planes.
 
-With estimated sigma, at least 32 planes and planes of roughly 128 × 128
-voxels or more, the normal profile filters the 2× binned volume first.
-It supplies scales of two voxels and above to reduce noise correlated
-beyond the search window. A second binning requires at least 256 disjoint
-4 × 4 blocks per plane of the 4× binned volume. The coarse estimates stay
+With estimated sigma, the normal profile can filter a 2× binned volume
+first. This supplies scales of two voxels and above to reduce noise
+correlated beyond the search window. Each binning step requires at least
+32 voxels per input axis. The resulting volume must fit both stage cubes
+and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
+this requires an input width of at least 128 voxels for the first step
+and 256 voxels in the original volume to reach the 4× binned plane.
+The coarse estimates stay
 in memory and occupy up to one seventh of the volume. A level that takes
 its coarse scales from a binned level searches 7 voxels wide unless
 ``search_window`` is given. The output defaults to float32. Automatic intensity

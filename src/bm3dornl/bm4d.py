@@ -47,9 +47,9 @@ def bm4d_denoise(
 ):
     """Denoise a 3D volume by matching and filtering cubes with CPU BM4D.
 
-    With estimated noise, the normal profile first filters and stores a 2×
-    binned volume when there are at least 32 planes and roughly 128 × 128
-    voxels per plane.
+    With estimated sigma, the normal profile first filters and stores a 2×
+    binned volume if each input axis spans ≥32 voxels, both stage cubes fit
+    after binning and each binned plane holds ≥256 disjoint 4×4 blocks.
 
     Parameters
     ----------
