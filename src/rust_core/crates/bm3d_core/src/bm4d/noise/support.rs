@@ -9,28 +9,27 @@ pub(super) struct NoiseSamples {
 
 struct FlatCube {
     level: f64,
-    steps: [Vec<(f64, bool)>; 2],
+    steps: Vec<(f64, bool)>,
 }
 
 impl FlatCube {
     fn from_cube(cube: &[f64]) -> Option<Self> {
-        // Only sparse departures from a single quantization level qualify.
         let mut values = [0.; 64];
         values.copy_from_slice(cube);
         let level = *values.select_nth_unstable_by(32, f64::total_cmp).1;
-        let mut steps = [Vec::new(), Vec::new()];
+        // A strict majority identifies a unique baseline even in a noisy cube.
+        if cube.iter().filter(|&&v| v == level).count() <= 32 {
+            return None;
+        }
+        let mut steps = Vec::new();
         for (i, &v) in cube.iter().enumerate() {
             if v != level {
-                if steps[0].len() + steps[1].len() == 8 {
-                    return None;
-                }
-                let parity = (i + i / 4 + i / 16) % 2;
                 let isolated = [1, 4, 16].into_iter().all(|stride| {
                     matches!((i / stride) % 4, 1 | 2)
                         && cube[i - stride] == level
                         && cube[i + stride] == level
                 });
-                steps[parity].push((v - level, isolated));
+                steps.push((v - level, isolated));
             }
         }
         Some(Self { level, steps })
@@ -95,7 +94,7 @@ impl NoiseSamples {
         Ok(Some(largest.max(median_f64(&mut estimates)?)))
     }
 
-    fn exterior(&self, dims: [usize; 3], parity: usize) -> Vec<bool> {
+    fn exterior(&self, dims: [usize; 3]) -> Vec<bool> {
         let strides = [dims[1] * dims[2], dims[2], 1];
         let boundary = |i: usize| {
             strides.iter().zip(dims).any(|(s, n)| {
@@ -114,7 +113,7 @@ impl NoiseSamples {
         let constant = |i: usize| {
             self.flat[i]
                 .as_ref()
-                .filter(|c| c.steps[parity].is_empty())
+                .filter(|c| c.steps.is_empty())
                 .map(|c| c.level)
         };
         let mut exterior = vec![false; self.flat.len()];
@@ -134,45 +133,63 @@ impl NoiseSamples {
             }
         }
 
-        exterior
+        // Test connectivity with the measured cube treated as constant. Correlated jumps
+        // within it cannot supply their own evidence of a noisy region.
+        self.flat
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let Some(c) = entry else { return false };
+                let connected = boundary(i)
+                    || neighbors(i).any(|j| exterior[j] && constant(j) == Some(c.level));
+                connected
+                    && !neighbors(i).any(|j| {
+                        self.flat[j]
+                            .as_ref()
+                            .is_some_and(|other| other.level == c.level && !other.steps.is_empty())
+                    })
+            })
+            .collect()
     }
 
     pub(super) fn flat_sigma(&self, dims: [usize; 3]) -> Result<Option<f64>, String> {
-        if self.flat.iter().filter(|v| v.is_some()).count() < MIN_DCT_CUBES {
+        if self.flat.iter().flatten().count() < MIN_DCT_CUBES {
             return Ok(None);
         }
         let mut count = 0;
         let mut residuals = Vec::new();
         let mut isolated_steps = Vec::new();
         let mut interior = 0;
-        // Measure jumps on the voxel parity opposite to the padding test to avoid overcounting.
-        for parity in 0..2 {
-            let exterior = self.exterior(dims, parity);
-            for (i, entry) in self.flat.iter().enumerate() {
-                if exterior[i] {
-                    continue;
-                }
-                interior += 1;
-                if let Some(c) = entry {
-                    count += 1;
-                    for &(d, isolated) in &c.steps[1 - parity] {
-                        residuals.push((c.level, d));
-                        if isolated {
-                            isolated_steps.push(d.abs());
-                        }
+        let mut sparse = 0;
+        for (entry, outside) in self.flat.iter().zip(self.exterior(dims)) {
+            if outside {
+                continue;
+            }
+            interior += 1;
+            if let Some(c) = entry {
+                // The cap screens for flat regions. Applying it to the jump rate censors noisy cubes.
+                sparse += usize::from(c.steps.len() <= 8);
+                count += 1;
+                for &(d, isolated) in &c.steps {
+                    residuals.push((c.level, d));
+                    if isolated {
+                        isolated_steps.push(d.abs());
                     }
                 }
             }
         }
-        if count < 2 * MIN_DCT_CUBES || 2 * count < interior {
+        if sparse < MIN_DCT_CUBES || 2 * sparse < interior {
             return Ok(None);
         }
         // A step edge and sparse counts can both give one-sided residuals.
         residuals.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         let mut steps = Vec::new();
         for group in residuals.chunk_by(|a, b| a.0 == b.0) {
-            if group.iter().any(|&(_, d)| d < 0.0) && group.iter().any(|&(_, d)| d > 0.0) {
-                steps.extend(group.iter().map(|&(_, d)| d.abs()));
+            // An edge can dominate one sign at a given level. Use the smaller typical jump.
+            let (mut up, mut down): (Vec<_>, Vec<_>) =
+                group.iter().map(|&(_, d)| d).partition(|&d| d > 0.0);
+            if !up.is_empty() && !down.is_empty() {
+                steps.push(median_f64(&mut up)?.min(-median_f64(&mut down)?));
             }
         }
         if steps.is_empty() {
@@ -188,6 +205,6 @@ impl NoiseSamples {
             .iter()
             .filter(|&&(_, d)| d.abs() <= 1.5 * step)
             .count();
-        Ok(Some(step * (jumps as f64 / (32 * count) as f64).sqrt()))
+        Ok(Some(step * (jumps as f64 / (64 * count) as f64).sqrt()))
     }
 }
