@@ -66,11 +66,39 @@ The main function is ``bm3d_ring_artifact_removal``:
         mode="streak",
     )
 
+Denoise a reconstructed volume with BM4D
+----------------------------------------
+
+For nearly cubic voxels with additive Gaussian noise, BM4D can use similar
+structures in neighboring planes. Choose slice-wise Generic BM3D if planes
+are unrelated, spacing is strongly anisotropic or you need a faster preview.
+Use streak removal on sinograms before reconstruction.
+
+.. code-block:: python
+
+    import numpy as np
+    from bm3dornl import bm4d_denoise
+
+    z, y, x = np.ogrid[-8:8, -8:8, -8:8]
+    clean = (z**2 + y**2 + x**2 <= 25).astype(np.float32)
+    noisy = clean + np.random.default_rng(42).normal(0, 0.05, clean.shape)
+    result = bm4d_denoise(noisy)
+    removed = noisy - result
+
+This uses the normal profile, automatic noise estimation and float32 output.
+This 16-plane example runs without column detection, which requires at
+least 88 planes along axis 0. For known white noise in this example, pass
+``sigma=0.05`` in the same units as the input. Compare the removed signal in
+two perpendicular views. Weak
+features near noisy columns can be smoothed away. Test a representative
+crop before a long CPU run. A crop can change the noise estimate and the
+number of scales. See :doc:`api` for disk-backed output and cancellation.
+
 Generic vs Streak Mode
 ----------------------
 
 BM3D means block-matching and three-dimensional filtering.
-BM3DORNL provides two modes:
+The two single-scale BM3D modes differ in the noise they target.
 
 - **generic:** Standard BM3D for white random noise
 - **streak:** Processing for vertical streak artifacts

@@ -1,68 +1,19 @@
-use crate::ui::colors;
+use crate::data::Volume3D;
+use crate::export::{ExportJob, ExportStatus, SaveDataType, SaveFormat, SaveRequest};
+use crate::ui::{ErrorNotice, colors};
 use eframe::egui;
-use ndarray::Array3;
 use std::path::PathBuf;
 
-const TIFF_GRAY32_FLOAT_BYTES_PER_PIXEL: u64 = std::mem::size_of::<f32>() as u64;
-const CLASSIC_TIFF_SAFETY_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
-const CLASSIC_TIFF_MAX_SAFE_BYTES: u64 = u32::MAX as u64 - CLASSIC_TIFF_SAFETY_MARGIN_BYTES;
-
-/// What data to save
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SaveDataType {
-    #[default]
-    Original,
-    Processed,
-    Difference,
-}
-
-impl SaveDataType {
-    pub fn name(&self) -> &'static str {
-        match self {
-            SaveDataType::Original => "Original",
-            SaveDataType::Processed => "Processed",
-            SaveDataType::Difference => "Difference",
-        }
-    }
-}
-
-/// Output format
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SaveFormat {
-    #[default]
-    Tiff,
-    Hdf5,
-}
-
-impl SaveFormat {
-    pub fn name(&self) -> &'static str {
-        match self {
-            SaveFormat::Tiff => "TIFF Stack",
-            SaveFormat::Hdf5 => "HDF5",
-        }
-    }
-
-    pub fn extension(&self) -> &'static str {
-        match self {
-            SaveFormat::Tiff => "tiff",
-            SaveFormat::Hdf5 => "h5",
-        }
-    }
-}
-
 /// Save progress state
-#[derive(Debug, Clone, Default)]
-pub enum SaveState {
+#[derive(Default)]
+enum SaveState {
     #[default]
     Idle,
-    Saving {
-        progress: f32,
-        message: String,
-    },
     Completed {
         path: PathBuf,
     },
-    Error(String),
+    Saving(ExportJob),
+    Error(ErrorNotice),
 }
 
 /// Save dialog state and UI
@@ -71,7 +22,8 @@ pub struct SaveDialog {
     pub data_type: SaveDataType,
     pub format: SaveFormat,
     pub hdf5_dataset_path: String,
-    pub state: SaveState,
+    state: SaveState,
+    return_to_app: bool,
 }
 
 impl Default for SaveDialog {
@@ -88,16 +40,86 @@ impl SaveDialog {
             format: SaveFormat::default(),
             hdf5_dataset_path: "/data".to_string(),
             state: SaveState::Idle,
+            return_to_app: false,
+        }
+    }
+
+    pub fn saving(&self) -> bool {
+        matches!(self.state, SaveState::Saving(_))
+    }
+
+    pub fn start(
+        &mut self,
+        request: SaveRequest,
+        original: Volume3D,
+        processed: Option<Volume3D>,
+        return_to_app: bool,
+    ) {
+        self.return_to_app = return_to_app;
+        self.is_open = true;
+        self.state = SaveState::Saving(ExportJob::start(request, original, processed));
+    }
+
+    pub fn cancel(&mut self) {
+        if let SaveState::Saving(job) = &self.state {
+            job.cancel();
+        } else {
+            self.close();
         }
     }
 
     pub fn open(&mut self) {
+        if self.saving() {
+            return;
+        }
         self.is_open = true;
         self.state = SaveState::Idle;
     }
 
     pub fn close(&mut self) {
         self.is_open = false;
+    }
+
+    pub fn poll_export(&mut self, ctx: &egui::Context) {
+        if let SaveState::Saving(job) = &self.state {
+            if let Some(result) = job.poll() {
+                self.state = match result {
+                    Ok(ExportStatus::Saved(path)) => {
+                        if self.return_to_app {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        SaveState::Completed { path }
+                    }
+                    Ok(ExportStatus::Cancelled) => SaveState::Idle,
+                    Ok(ExportStatus::Conflict { requested, saved }) => SaveState::Error(
+                        ErrorNotice::new(
+                            "The destination changed during export. Your export was saved separately.",
+                            format!(
+                                "Your export is named {} in the same folder.",
+                                saved.file_name().unwrap_or_default().to_string_lossy()
+                            ),
+                        )
+                        .with_details(format!(
+                            "Requested path: {}\nSaved export: {}",
+                            requested.display(),
+                            saved.display()
+                        )),
+                    ),
+                    Err(message) => SaveState::Error(
+                        ErrorNotice::new(
+                            "Could not save the volume.",
+                            "Check the destination, free space and write permissions, then retry.",
+                        )
+                        .with_details(message),
+                    ),
+                };
+            } else {
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
     }
 
     /// Show save dialog. Returns Some(SaveRequest) if user confirms save.
@@ -116,10 +138,20 @@ impl SaveDialog {
             .show(ctx, |ui| {
                 ui.set_min_width(300.0);
 
-                match &self.state {
-                    SaveState::Saving { progress, message } => {
-                        ui.label(message);
-                        ui.add(egui::ProgressBar::new(*progress).show_percentage());
+                match &mut self.state {
+                    SaveState::Saving(job) => {
+                        let done = job.done();
+                        let total = job.total;
+                        let text = if done == total {
+                            format!("Wrote {total} planes. Finishing file…")
+                        } else {
+                            format!("Saved {done} of {total} planes")
+                        };
+                        ui.label(text);
+                        ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32));
+                        if ui.button("Cancel export").clicked() {
+                            job.cancel();
+                        }
                     }
                     SaveState::Completed { path } => {
                         ui.colored_label(
@@ -131,13 +163,8 @@ impl SaveDialog {
                             should_close = true;
                         }
                     }
-                    SaveState::Error(msg) => {
-                        ui.colored_label(colors::error(ui), format!("✗ Error: {}", msg));
-                        ui.label("Check that the folder exists and is writable, then save again.");
-                        ui.add_space(10.0);
-                        if ui.button("Close").clicked() {
-                            should_close = true;
-                        }
+                    SaveState::Error(notice) => {
+                        should_close = notice.show(ui) || ui.button("Close").clicked();
                     }
                     SaveState::Idle => {
                         // Data type selection
@@ -157,7 +184,7 @@ impl SaveDialog {
                                             &mut self.data_type,
                                             SaveDataType::Processed,
                                             "Processed",
-                                        ).on_hover_text("Save the BM3D-processed data");
+                                        ).on_hover_text("Save the last completed result");
                                         ui.selectable_value(
                                             &mut self.data_type,
                                             SaveDataType::Difference,
@@ -223,12 +250,17 @@ impl SaveDialog {
                                     .set_file_name(format!("volume.{}", filter_ext))
                                     .save_file()
                                 {
-                                    save_request = Some(SaveRequest {
+                                    match SaveRequest::new(
                                         path,
-                                        data_type: self.data_type,
-                                        format: self.format,
-                                        hdf5_dataset_path: self.hdf5_dataset_path.clone(),
-                                    });
+                                        self.data_type,
+                                        self.format,
+                                        self.hdf5_dataset_path.clone(),
+                                    ) {
+                                        Ok(request) => save_request = Some(request),
+                                        Err(message) => self.state = SaveState::Error(ErrorNotice::new(
+                                            message, "Choose a regular file or a new path.",
+                                        )),
+                                    }
                                 }
                             }
                         });
@@ -244,222 +276,41 @@ impl SaveDialog {
     }
 }
 
-/// Request to save data
-#[derive(Debug, Clone)]
-pub struct SaveRequest {
-    pub path: PathBuf,
-    pub data_type: SaveDataType,
-    pub format: SaveFormat,
-    pub hdf5_dataset_path: String,
-}
-
-/// Save volume data to file
-pub fn save_volume(data: &Array3<f32>, request: &SaveRequest) -> Result<(), String> {
-    match request.format {
-        SaveFormat::Tiff => save_as_tiff(data, &request.path),
-        SaveFormat::Hdf5 => save_as_hdf5(data, &request.path, &request.hdf5_dataset_path),
-    }
-}
-
-fn save_as_tiff(data: &Array3<f32>, path: &PathBuf) -> Result<(), String> {
-    if should_use_bigtiff(data.dim()) {
-        save_as_bigtiff(data, path)
-    } else {
-        save_as_classic_tiff(data, path)
-    }
-}
-
-fn estimated_tiff_payload_bytes((num_slices, height, width): (usize, usize, usize)) -> Option<u64> {
-    let num_slices = u64::try_from(num_slices).ok()?;
-    let height = u64::try_from(height).ok()?;
-    let width = u64::try_from(width).ok()?;
-
-    num_slices
-        .checked_mul(height)?
-        .checked_mul(width)?
-        .checked_mul(TIFF_GRAY32_FLOAT_BYTES_PER_PIXEL)
-}
-
-fn should_use_bigtiff(dim: (usize, usize, usize)) -> bool {
-    match estimated_tiff_payload_bytes(dim) {
-        Some(bytes) => bytes > CLASSIC_TIFF_MAX_SAFE_BYTES,
-        None => true,
-    }
-}
-
-fn save_as_classic_tiff(data: &Array3<f32>, path: &PathBuf) -> Result<(), String> {
-    use std::fs::File;
-    use std::io::BufWriter;
-    use tiff::encoder::TiffEncoder;
-
-    let file = File::create(path).map_err(|e| format!("Failed to create file: {}", e))?;
-    let writer = BufWriter::new(file);
-
-    let mut encoder =
-        TiffEncoder::new(writer).map_err(|e| format!("Failed to create TIFF encoder: {}", e))?;
-
-    write_tiff_pages(data, &mut encoder)
-}
-
-fn save_as_bigtiff(data: &Array3<f32>, path: &PathBuf) -> Result<(), String> {
-    use std::fs::File;
-    use std::io::BufWriter;
-    use tiff::encoder::TiffEncoder;
-
-    let file = File::create(path).map_err(|e| format!("Failed to create file: {}", e))?;
-    let writer = BufWriter::new(file);
-
-    let mut encoder = TiffEncoder::new_big(writer)
-        .map_err(|e| format!("Failed to create BigTIFF encoder: {}", e))?;
-
-    write_tiff_pages(data, &mut encoder)
-}
-
-fn write_tiff_pages<W, K>(
-    data: &Array3<f32>,
-    encoder: &mut tiff::encoder::TiffEncoder<W, K>,
-) -> Result<(), String>
-where
-    W: std::io::Write + std::io::Seek,
-    K: tiff::encoder::TiffKind,
-{
-    use std::borrow::Cow;
-    use tiff::encoder::colortype::Gray32Float;
-
-    let (num_slices, height, width) = data.dim();
-    let width = u32::try_from(width).map_err(|_| "TIFF width exceeds u32 limit".to_string())?;
-    let height = u32::try_from(height).map_err(|_| "TIFF height exceeds u32 limit".to_string())?;
-
-    for slice_idx in 0..num_slices {
-        let slice = data.slice(ndarray::s![slice_idx, .., ..]);
-        let slice_data: Cow<'_, [f32]> = match slice.as_slice_memory_order() {
-            Some(values) => Cow::Borrowed(values),
-            None => Cow::Owned(slice.iter().copied().collect()),
-        };
-
-        encoder
-            .write_image::<Gray32Float>(width, height, &slice_data)
-            .map_err(|e| format!("Failed to write TIFF page {}: {}", slice_idx, e))?;
-    }
-
-    Ok(())
-}
-
-fn save_as_hdf5(data: &Array3<f32>, path: &PathBuf, dataset_path: &str) -> Result<(), String> {
-    use hdf5_metno::File as H5File;
-
-    let file = H5File::create(path).map_err(|e| format!("Failed to create HDF5 file: {}", e))?;
-
-    // Create parent groups if needed
-    let parts: Vec<&str> = dataset_path.trim_start_matches('/').split('/').collect();
-    if parts.len() > 1 {
-        let mut current_path = String::new();
-        for part in &parts[..parts.len() - 1] {
-            current_path.push('/');
-            current_path.push_str(part);
-            if file.group(&current_path).is_err() {
-                file.create_group(&current_path)
-                    .map_err(|e| format!("Failed to create group {}: {}", current_path, e))?;
-            }
-        }
-    }
-
-    // Create dataset
-    let builder = file.new_dataset_builder();
-    builder
-        .with_data(data)
-        .create(dataset_path)
-        .map_err(|e| format!("Failed to create dataset: {}", e))?;
-
-    Ok(())
-}
-
-/// Compute difference array (Original - Processed)
-pub fn compute_difference(original: &Array3<f32>, processed: &Array3<f32>) -> Array3<f32> {
-    original - processed
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::load_tiff_stack;
-    use ndarray::Array3;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TempFileCleanup(std::path::PathBuf);
-
-    impl Drop for TempFileCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
+    use eframe::App as _;
+    use egui::{ViewportCommand, ViewportEvent, ViewportId};
 
     #[test]
-    fn estimated_tiff_payload_bytes_uses_checked_arithmetic() {
-        assert_eq!(estimated_tiff_payload_bytes((2, 3, 4)), Some(96));
-        assert_eq!(
-            estimated_tiff_payload_bytes((usize::MAX, usize::MAX, usize::MAX)),
-            None
+    fn hidden_export_vetoes_close_and_only_returns_after_success() {
+        let ctx = egui::Context::default();
+        let mut app = crate::App::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut input = egui::RawInput::default();
+        let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
+        viewport.minimized = Some(true);
+        viewport.events.push(ViewportEvent::Close);
+        let (job, tx) = ExportJob::channel(4);
+        app.save_dialog.state = SaveState::Saving(job);
+        app.save_dialog.return_to_app = true;
+        let output = ctx.run_logic(&input, |ctx| app.logic(ctx, &mut frame));
+        assert!(
+            output.viewport_commands[&ViewportId::ROOT].contains(&ViewportCommand::CancelClose)
         );
-    }
-
-    #[test]
-    fn should_use_bigtiff_switches_at_classic_tiff_safety_limit() {
-        let safe_pixels =
-            (CLASSIC_TIFF_MAX_SAFE_BYTES / TIFF_GRAY32_FLOAT_BYTES_PER_PIXEL) as usize;
-        let too_many_pixels = safe_pixels + 1;
-
-        assert!(!should_use_bigtiff((1, 1, safe_pixels)));
-        assert!(should_use_bigtiff((1, 1, too_many_pixels)));
-        assert!(should_use_bigtiff((usize::MAX, usize::MAX, usize::MAX)));
-    }
-
-    #[test]
-    fn tiny_bigtiff_round_trips_through_stack_loader() {
-        let data = Array3::from_shape_vec(
-            (2, 2, 3),
-            vec![
-                1.0, 2.0, 3.0, 4.5, 5.5, 6.5, 7.0, 8.0, 9.0, 10.5, 11.5, 12.5,
-            ],
-        )
-        .unwrap();
-        let mut path = std::env::temp_dir();
-        let unique_id = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        path.push(format!(
-            "bm3dornl-bigtiff-test-{}-{}.tiff",
-            std::process::id(),
-            unique_id
-        ));
-        let _cleanup = TempFileCleanup(path.clone());
-
-        save_as_bigtiff(&data, &path).unwrap();
-        let loaded = load_tiff_stack(&path).unwrap();
-
-        assert_eq!(loaded.raw_data().shape(), data.shape());
-        assert_eq!(loaded.raw_data(), &data);
-    }
-
-    #[test]
-    fn hdf5_in_nested_group_round_trips_through_loader() {
-        let data = Array3::from_shape_fn((2, 3, 4), |(z, y, x)| (z * 12 + y * 4 + x) as f32 + 0.5);
-        let mut path = std::env::temp_dir();
-        let unique_id = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        path.push(format!(
-            "bm3dornl-hdf5-test-{}-{}.h5",
-            std::process::id(),
-            unique_id
-        ));
-        let _cleanup = TempFileCleanup(path.clone());
-
-        save_as_hdf5(&data, &path, "/exchange/data").unwrap();
-        let loaded = crate::data::load_hdf5_dataset(&path, "/exchange/data").unwrap();
-
-        assert_eq!(loaded.raw_data(), &data);
+        tx.send(Ok(ExportStatus::Cancelled)).unwrap();
+        let output = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx, &mut frame));
+        assert!(
+            output
+                .viewport_commands
+                .values()
+                .all(|cmds| !cmds.contains(&ViewportCommand::Close))
+        );
+        let (job, tx) = ExportJob::channel(4);
+        app.save_dialog.state = SaveState::Saving(job);
+        tx.send(Ok(ExportStatus::Saved("completed.h5".into())))
+            .unwrap();
+        let output = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx, &mut frame));
+        assert!(output.viewport_commands[&ViewportId::ROOT].contains(&ViewportCommand::Close));
     }
 }

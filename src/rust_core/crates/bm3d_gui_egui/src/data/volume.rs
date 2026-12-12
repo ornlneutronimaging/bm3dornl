@@ -1,4 +1,32 @@
-use ndarray::{Array2, Array3, Axis};
+use bm3d_io::MappedVolume;
+use ndarray::{Array2, Array3, ArrayView3, Axis};
+use std::sync::Arc;
+
+pub enum Storage {
+    Memory(Array3<f32>),
+    Mapped(MappedVolume),
+}
+
+impl Storage {
+    fn view(&self) -> ArrayView3<'_, f32> {
+        match self {
+            Self::Memory(data) => data.view(),
+            Self::Mapped(data) => data.view(),
+        }
+    }
+}
+
+impl From<Array3<f32>> for Storage {
+    fn from(data: Array3<f32>) -> Self {
+        Self::Memory(data)
+    }
+}
+
+impl From<MappedVolume> for Storage {
+    fn from(data: MappedVolume) -> Self {
+        Self::Mapped(data)
+    }
+}
 
 /// Axis mapping configuration for 3D volume display.
 /// Maps volume dimensions to display axes.
@@ -41,9 +69,10 @@ impl AxisMapping {
 }
 
 /// 3D volume data with axis mapping support.
+#[derive(Clone)]
 pub struct Volume3D {
     /// Raw data stored as f32, shape is [D0, D1, D2]
-    data: Array3<f32>,
+    data: Arc<Storage>,
     intensity_span: Option<f64>,
     /// Current axis mapping
     axis_mapping: AxisMapping,
@@ -53,8 +82,10 @@ pub struct Volume3D {
 
 impl Volume3D {
     /// Create a new Volume3D from raw data.
-    pub fn new(data: Array3<f32>) -> Self {
-        let shape = data.shape();
+    pub fn new(data: impl Into<Storage>) -> Self {
+        let data = Arc::new(data.into());
+        let view = data.view();
+        let shape = view.shape();
         let original_shape = [shape[0], shape[1], shape[2]];
         Self {
             data,
@@ -65,10 +96,10 @@ impl Volume3D {
     }
 
     /// Measure the intensity span of a loaded volume.
-    pub fn from_input(data: Array3<f32>) -> Self {
+    pub fn from_input(data: impl Into<Storage>) -> Self {
         let mut volume = Self::new(data);
         let (min, max) = volume
-            .data
+            .raw_data()
             .iter()
             .copied()
             .filter(|v| v.is_finite())
@@ -95,8 +126,8 @@ impl Volume3D {
     }
 
     /// Get reference to raw data array.
-    pub fn raw_data(&self) -> &Array3<f32> {
-        &self.data
+    pub fn raw_data(&self) -> ArrayView3<'_, f32> {
+        self.data.view()
     }
 
     /// Set new axis mapping.
@@ -131,7 +162,9 @@ impl Volume3D {
         let y_axis = self.axis_mapping.y_axis;
 
         // Take slice along slice_axis
-        let slice_2d = self.data.index_axis(Axis(slice_axis), slice_index);
+        let slice_2d = self
+            .raw_data()
+            .index_axis_move(Axis(slice_axis), slice_index);
 
         // Determine the remaining axes after removing slice_axis
         // Map original axes to the 2D slice axes
