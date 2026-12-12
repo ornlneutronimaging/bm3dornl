@@ -1207,7 +1207,7 @@ mod tests {
         }
     }
 
-    fn estimates<F: Bm3dFloat>(input: &Array3<f64>) -> [f64; 2] {
+    fn estimates<F: Bm3dFloat>(input: &Array3<f64>) -> ([f64; 2], NoiseProfile<F>) {
         let v = input.mapv(F::from_f64_c);
         let min = v.iter().copied().fold(F::infinity(), F::min);
         let max = v.iter().copied().fold(F::neg_infinity(), F::max);
@@ -1216,15 +1216,15 @@ mod tests {
             Ok(v.slice(s![zs, .., ..]).mapv(|a| (a - origin) / span))
         })
         .unwrap();
-        [
+        let sigmas = [
             estimate_noise_sigma_3d(v.view()),
             profile.sigma_global * span,
-        ]
-        .map(|s| s.to_f64().unwrap())
+        ];
+        (sigmas.map(|s| s.to_f64().unwrap()), profile)
     }
 
     fn check_estimates(input: &Array3<f64>, expected: [f64; 2], tolerance: f64) {
-        for actual in [estimates::<f32>(input), estimates::<f64>(input)] {
+        for actual in [estimates::<f32>(input).0, estimates::<f64>(input).0] {
             for (s, target) in actual.into_iter().zip(expected) {
                 assert!(
                     (s - target).abs() <= tolerance,
@@ -1280,6 +1280,62 @@ mod tests {
         check_estimates(&v, [0.0; 2], 0.0);
         v += &raw.mapv(f64::round);
         check_estimates(&v, [0.11; 2], 0.03);
+    }
+
+    #[test]
+    fn noise_on_offset_gradient() {
+        let mut v = white_noise(24, 0.01);
+        for ((z, y, x), a) in v.indexed_iter_mut() {
+            *a += 100_000.0 + 0.25 * (z + y + x) as f64;
+        }
+        for [public, internal] in [estimates::<f32>(&v).0, estimates::<f64>(&v).0] {
+            assert!((public - 0.01).abs() < 0.001);
+            assert!((public - internal).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn noise_on_all_three_axes_keeps_correlations() {
+        fn check<F: Bm3dFloat>(v: &Array3<f64>) {
+            let (sigmas, profile) = estimates::<F>(v);
+            let measured = v.std(0.0);
+            for sigma in sigmas {
+                assert!(
+                    (sigma / measured - 1.0).abs() < 0.10,
+                    "{sigma} vs {measured}"
+                );
+            }
+            assert!(profile.colored);
+            let rho = profile.autocorr;
+            for lag in [rho[1][0][0], rho[0][1][0], rho[0][0][1]] {
+                assert!(lag > F::from_f64_c(0.3), "{lag:?}");
+            }
+        }
+        let mut v = white_noise(32, 0.01);
+        for axis in 0..3 {
+            let before = v.clone();
+            for (idx, a) in v.indexed_iter_mut() {
+                let mut i = [idx.0, idx.1, idx.2];
+                let center = i[axis];
+                i[axis] = (center + 31) % 32;
+                let left = before[i];
+                i[axis] = (center + 1) % 32;
+                *a = (left + 2.0 * *a + before[i]) / 6.0_f64.sqrt();
+            }
+        }
+        check::<f32>(&v);
+        check::<f64>(&v);
+    }
+
+    #[test]
+    fn noise_on_sparse_counts() {
+        let mut rng = StdRng::seed_from_u64(64);
+        for rate in [0.02, 0.05] {
+            let counts = rand_distr::Poisson::new(rate).unwrap();
+            let v = Array3::from_shape_simple_fn((24, 24, 24), || counts.sample(&mut rng));
+            let measured = v.std(0.0);
+            check_estimates(&v, [measured; 2], 0.1 * measured);
+        }
     }
 
     #[test]

@@ -36,6 +36,14 @@ def test_bm4d_preserves_psnr(precision, fixture):
         assert np.mean((out - truth) ** 2) <= np.mean((noisy - truth) ** 2)
 
 
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize("rate", [0.02, 0.05])
+def test_bm4d_filters_sparse_counts(precision, rate):
+    counts = np.random.default_rng(112).poisson(rate, (24, 24, 24))
+    out = bm4d_denoise(counts.astype(precision), precision=precision)
+    assert np.mean((out - rate) ** 2) < np.mean((counts - rate) ** 2)
+
+
 def test_bm4d_precision_parity_and_slabs():
     noisy = np.random.default_rng(42).normal(2.0, 0.2, (9, 8, 7))[:, ::-1, :]
     options = dict(sigma=0.2, search_window=3, max_matches=4, profile="modified")

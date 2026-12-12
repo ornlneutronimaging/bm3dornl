@@ -1,15 +1,14 @@
-use super::{Bm3dFloat, GAUSSIAN_MAD_SCALE, MIN_DCT_CUBES, mad_f64, median_f64};
+use super::{GAUSSIAN_MAD_SCALE, MIN_DCT_CUBES, mad_f64, median_f64};
 
 #[derive(Default)]
 pub(super) struct NoiseSamples {
     flat: Vec<Option<FlatCube>>,
     differences: [Vec<[f64; 4]>; 3],
-    peaks: Vec<f64>,
 }
 
 struct FlatCube {
     level: f64,
-    steps: [Vec<f64>; 2],
+    steps: [Vec<(f64, bool)>; 2],
 }
 
 impl FlatCube {
@@ -25,7 +24,12 @@ impl FlatCube {
                     return None;
                 }
                 let parity = (i + i / 4 + i / 16) % 2;
-                steps[parity].push(v - level);
+                let isolated = [1, 4, 16].into_iter().all(|stride| {
+                    matches!((i / stride) % 4, 1 | 2)
+                        && cube[i - stride] == level
+                        && cube[i + stride] == level
+                });
+                steps[parity].push((v - level, isolated));
             }
         }
         Some(Self { level, steps })
@@ -35,8 +39,7 @@ impl FlatCube {
 impl NoiseSamples {
     pub(super) fn push(&mut self, cube: &[f64]) {
         self.flat.push(FlatCube::from_cube(cube));
-        self.peaks
-            .push(cube.iter().fold(0.0_f64, |m, v| m.max(v.abs())));
+
         // Czesla et al. (2018), Eq. 11, N = 2. Each line removes a quadratic trend.
         for (axis, stride) in self.differences.iter_mut().zip([1, 4, 16]) {
             axis.push(std::array::from_fn(|i| {
@@ -48,19 +51,16 @@ impl NoiseSamples {
         }
     }
 
-    pub(super) fn detrended_sigma<F: Bm3dFloat>(&self, indices: &[usize]) -> Result<f64, String> {
+    pub(super) fn detrended_sigma(&self, indices: &[usize]) -> Result<f64, String> {
         let mut band = Vec::with_capacity(4 * indices.len());
         let mut sigma = 0.0_f64;
         for axis in &self.differences {
             band.clear();
             band.extend(indices.iter().flat_map(|&i| axis[i]));
-            // In-plane correlation can attenuate differences along both detector axes.
+            // The largest scale estimates noise SD if at least one axis has weak correlation.
             sigma = sigma.max(mad_f64(&mut band)? / (20.0_f64.sqrt() * GAUSSIAN_MAD_SCALE));
         }
-        band.clear();
-        band.extend(indices.iter().map(|&i| self.peaks[i]));
-        let roundoff = 2.0 * F::epsilon().to_f64().unwrap() * median_f64(&mut band)?;
-        Ok(if sigma <= roundoff { 0.0 } else { sigma })
+        Ok(sigma)
     }
 
     fn exterior(&self, dims: [usize; 3], parity: usize) -> Vec<bool> {
@@ -111,6 +111,7 @@ impl NoiseSamples {
         }
         let mut count = 0;
         let mut residuals = Vec::new();
+        let mut isolated_steps = Vec::new();
         let mut interior = 0;
         // Measuring on the checkerboard used to detect padding would overcount jumps.
         for parity in 0..2 {
@@ -122,14 +123,19 @@ impl NoiseSamples {
                 interior += 1;
                 if let Some(c) = entry {
                     count += 1;
-                    residuals.extend(c.steps[1 - parity].iter().map(|&d| (c.level, d)));
+                    for &(d, isolated) in &c.steps[1 - parity] {
+                        residuals.push((c.level, d));
+                        if isolated {
+                            isolated_steps.push(d.abs());
+                        }
+                    }
                 }
             }
         }
         if count < 2 * MIN_DCT_CUBES || 2 * count < interior {
             return Ok(None);
         }
-        // A step edge gives one-sided residuals at each of its two levels.
+        // A step edge and sparse counts can both give one-sided residuals.
         residuals.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         let mut steps = Vec::new();
         for group in residuals.chunk_by(|a, b| a.0 == b.0) {
@@ -138,10 +144,14 @@ impl NoiseSamples {
             }
         }
         if steps.is_empty() {
-            return Ok(Some(0.0));
+            // Isolated departures surrounded on all six faces support a one-sided noise level.
+            if isolated_steps.len() < 2 {
+                return Ok(Some(0.0));
+            }
+            steps = isolated_steps;
         }
         let step = median_f64(&mut steps)?;
-        // A sparse one-level error has zero MAD but variance p times the squared step.
+        // For rare one-level jumps, p times the squared step approximates the variance.
         let jumps = residuals
             .iter()
             .filter(|&&(_, d)| d.abs() <= 1.5 * step)

@@ -833,10 +833,22 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     // Mixed-mode power must resolve the denominator above the MAD sampling floor.
     let unsupported = s2 <= s1 * (MAD_VARIANCE_FLOOR / count as f64).min(0.1);
     if size == 4 {
-        let scale = support.detrended_sigma::<F>(selected)?;
-        // Smooth gradients concentrate power in the first three axial modes.
+        // Centered DC spread keeps the roundoff threshold invariant to an intensity offset.
+        band.clear();
+        band.extend(
+            selected
+                .iter()
+                .map(|&i| (coeffs_flat[i * len] / 8.0 - background).abs()),
+        );
+        let roundoff = 4.0 * F::epsilon().to_f64().unwrap() * median_f64(&mut band)?.max(max_ac);
+        let scale = support.detrended_sigma(selected)?;
+        if scale <= roundoff {
+            return Ok(DctSpectrum::ScaleOnly(0.0));
+        }
+        // Correlation along all three axes can suppress differences while retaining mixed modes.
         let low = max_ac * s1.sqrt();
-        if unsupported || scale == 0.0 || low > 4.0 * scale {
+        let mixed = max_ac * s2.sqrt();
+        if unsupported || low > 4.0 * scale.max(mixed) {
             return Ok(DctSpectrum::ScaleOnly(scale));
         }
     } else if unsupported {
