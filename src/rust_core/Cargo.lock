@@ -519,6 +519,7 @@ name = "bm3d_gui_egui"
 version = "0.13.0"
 dependencies = [
  "bm3d_core",
+ "bm3d_io",
  "eframe",
  "egui_plot",
  "env_logger",
@@ -530,6 +531,16 @@ dependencies = [
  "tiff",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "bm3d_io"
+version = "0.13.0"
+dependencies = [
+ "bytemuck",
+ "memmap2",
+ "ndarray",
+ "tempfile",
 ]
 
 [[package]]

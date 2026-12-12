@@ -1,3 +1,6 @@
+mod bm4d;
+use crate::data::Volume3D;
+use bm3d_core::bm4d::Bm4dOptions;
 use bm3d_core::orchestration::bm3d_ring_artifact_removal_with_plans;
 use bm3d_core::{
     Bm3dPlans, MultiscaleConfig, RingRemovalMode, bm3d_ring_artifact_removal, estimate_noise_sigma,
@@ -26,17 +29,24 @@ fn resolve_reuse_volume_sigma() -> bool {
 }
 
 /// Progress update from processing thread.
-#[derive(Debug, Clone)]
 pub enum ProcessingProgress {
+    Volume {
+        done: usize,
+        total: usize,
+    },
     /// Processing started
-    Started { total_slices: usize },
+    Started {
+        total_slices: usize,
+    },
     /// Slice completed
     SliceComplete {
         slice_index: usize,
         total_slices: usize,
     },
     /// Processing finished successfully
-    Finished { result: Array3<f32> },
+    Finished {
+        result: Volume3D,
+    },
     /// Processing was cancelled
     Cancelled,
     /// Error occurred
@@ -52,12 +62,16 @@ pub enum ProcessingState {
         current_slice: usize,
         total_slices: usize,
     },
+    Volume {
+        done: usize,
+        total: usize,
+    },
     Completed,
     Cancelled,
     Error(String),
 }
 
-/// Manager for background BM3D processing.
+/// Manager for background processing.
 pub struct ProcessingManager {
     /// Current processing state
     state: ProcessingState,
@@ -68,7 +82,7 @@ pub struct ProcessingManager {
     /// Handle to worker thread
     worker_handle: Option<JoinHandle<()>>,
     /// Processed result
-    processed_result: Option<Array3<f32>>,
+    processed_result: Option<Volume3D>,
 }
 
 impl Default for ProcessingManager {
@@ -93,11 +107,40 @@ impl ProcessingManager {
     }
 
     pub fn is_processing(&self) -> bool {
-        matches!(self.state, ProcessingState::Processing { .. })
+        matches!(
+            self.state,
+            ProcessingState::Processing { .. } | ProcessingState::Volume { .. }
+        )
     }
 
-    pub fn take_processed_result(&mut self) -> Option<Array3<f32>> {
+    pub fn take_processed_result(&mut self) -> Option<Volume3D> {
         self.processed_result.take()
+    }
+
+    pub fn start_bm4d(&mut self, input: Volume3D, options: Bm4dOptions<f32>) {
+        self.reset();
+        let (tx, rx) = channel();
+        self.progress_rx = Some(rx);
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel = self.cancel_flag.clone();
+        self.state = ProcessingState::Volume { done: 0, total: 0 };
+        self.worker_handle = Some(thread::spawn(move || {
+            let result = bm4d::filter(&input, options, &cancel, &tx);
+            let outcome = match result {
+                _ if cancel.load(Ordering::Relaxed) => ProcessingProgress::Cancelled,
+                Ok(result) => ProcessingProgress::Finished { result },
+                Err(message) => ProcessingProgress::Error(message),
+            };
+            let _ = tx.send(outcome);
+        }));
+    }
+
+    pub fn cancelling(&self) -> bool {
+        self.is_processing() && self.cancel_flag.load(Ordering::Relaxed)
+    }
+
+    pub fn request_cancel(&self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
     }
 
     /// Start processing the input volume.
@@ -108,7 +151,7 @@ impl ProcessingManager {
     /// each [angles, X] sinogram.
     pub fn start_processing(
         &mut self,
-        input: Array3<f32>,
+        input: Volume3D,
         mode: RingRemovalMode,
         config: MultiscaleConfig<f32>,
         use_multiscale: bool,
@@ -165,7 +208,12 @@ impl ProcessingManager {
             }
         }
 
-        if join_result.is_some() && matches!(self.state, ProcessingState::Processing { .. }) {
+        if join_result.is_some()
+            && matches!(
+                self.state,
+                ProcessingState::Processing { .. } | ProcessingState::Volume { .. }
+            )
+        {
             self.state = match join_result {
                 Some(Err(_)) => ProcessingState::Error(
                     "processing thread panicked before reporting a result".to_string(),
@@ -179,6 +227,10 @@ impl ProcessingManager {
     /// message is terminal (worker finished, cancelled, or errored).
     fn apply_progress(&mut self, progress: ProcessingProgress) -> bool {
         match progress {
+            ProcessingProgress::Volume { done, total } => {
+                self.state = ProcessingState::Volume { done, total };
+                false
+            }
             ProcessingProgress::Started { total_slices } => {
                 self.state = ProcessingState::Processing {
                     current_slice: 0,
@@ -214,25 +266,22 @@ impl ProcessingManager {
 
     /// Poll for progress updates. Call this each frame.
     pub fn poll_progress(&mut self) {
-        // Collect all pending messages first
-        let mut messages = Vec::new();
-        if let Some(rx) = &self.progress_rx {
-            while let Ok(progress) = rx.try_recv() {
-                messages.push(progress);
+        let Some(rx) = self.progress_rx.take() else {
+            return;
+        };
+        loop {
+            let message = match rx.try_recv() {
+                Ok(message) => message,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.progress_rx = Some(rx);
+                    return;
+                }
+                Err(_) => ProcessingProgress::Error("Processing thread stopped".into()),
+            };
+            if self.apply_progress(message) {
+                self.worker_handle = None;
+                return;
             }
-        }
-
-        let mut should_cleanup = false;
-
-        // Process collected messages
-        for progress in messages {
-            should_cleanup |= self.apply_progress(progress);
-        }
-
-        // Clean up after processing all messages
-        if should_cleanup {
-            self.progress_rx = None;
-            self.worker_handle = None;
         }
     }
 
@@ -247,7 +296,7 @@ impl ProcessingManager {
 /// Worker function that runs in background thread.
 /// Processes the volume by iterating over `slice_axis` and applying BM3D to each 2D slice.
 fn process_volume_worker(
-    input: Array3<f32>,
+    input: Volume3D,
     mode: RingRemovalMode,
     config: MultiscaleConfig<f32>,
     use_multiscale: bool,
@@ -256,6 +305,7 @@ fn process_volume_worker(
     cancel_flag: Arc<AtomicBool>,
 ) {
     let mut config = config;
+    let input = input.raw_data();
     let shape = input.shape();
     let num_slices = shape[slice_axis];
     let shared_plans = if mode != RingRemovalMode::FourierSvd {
@@ -390,7 +440,9 @@ fn process_volume_worker(
     }
 
     // Send completion
-    let _ = tx.send(ProcessingProgress::Finished { result: output });
+    let _ = tx.send(ProcessingProgress::Finished {
+        result: Volume3D::new(output),
+    });
 }
 
 #[cfg(test)]
@@ -409,7 +461,13 @@ mod tests {
     fn cancel_leaves_an_actionable_state() {
         let volume = Array3::<f32>::from_elem((64, 64, 65), 0.5);
         let mut manager = ProcessingManager::new();
-        manager.start_processing(volume, RingRemovalMode::Streak, test_config(), false, 0);
+        manager.start_processing(
+            Volume3D::new(volume),
+            RingRemovalMode::Streak,
+            test_config(),
+            false,
+            0,
+        );
         manager.cancel();
         assert!(
             !manager.is_processing(),
@@ -428,7 +486,13 @@ mod tests {
     fn cancel_after_completion_keeps_the_result() {
         let volume = Array3::<f32>::from_elem((2, 32, 33), 0.5);
         let mut manager = ProcessingManager::new();
-        manager.start_processing(volume, RingRemovalMode::Streak, test_config(), false, 0);
+        manager.start_processing(
+            Volume3D::new(volume),
+            RingRemovalMode::Streak,
+            test_config(),
+            false,
+            0,
+        );
         // Wait for the worker to finish before cancelling, so the drain
         // decides the outcome.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -450,7 +514,13 @@ mod tests {
     fn poll_reaches_completed_and_delivers_result() {
         let volume = Array3::<f32>::from_elem((2, 32, 33), 0.5);
         let mut manager = ProcessingManager::new();
-        manager.start_processing(volume, RingRemovalMode::Streak, test_config(), false, 0);
+        manager.start_processing(
+            Volume3D::new(volume),
+            RingRemovalMode::Streak,
+            test_config(),
+            false,
+            0,
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while manager.is_processing() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));

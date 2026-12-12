@@ -1,6 +1,6 @@
 use crate::ui::colors;
 use eframe::egui;
-use ndarray::Array3;
+use ndarray::ArrayView3;
 use std::path::PathBuf;
 
 const TIFF_GRAY32_FLOAT_BYTES_PER_PIXEL: u64 = std::mem::size_of::<f32>() as u64;
@@ -55,10 +55,6 @@ impl SaveFormat {
 pub enum SaveState {
     #[default]
     Idle,
-    Saving {
-        progress: f32,
-        message: String,
-    },
     Completed {
         path: PathBuf,
     },
@@ -117,10 +113,6 @@ impl SaveDialog {
                 ui.set_min_width(300.0);
 
                 match &self.state {
-                    SaveState::Saving { progress, message } => {
-                        ui.label(message);
-                        ui.add(egui::ProgressBar::new(*progress).show_percentage());
-                    }
                     SaveState::Completed { path } => {
                         ui.colored_label(
                             colors::success(ui),
@@ -157,7 +149,7 @@ impl SaveDialog {
                                             &mut self.data_type,
                                             SaveDataType::Processed,
                                             "Processed",
-                                        ).on_hover_text("Save the BM3D-processed data");
+                                        ).on_hover_text("Save the last completed result");
                                         ui.selectable_value(
                                             &mut self.data_type,
                                             SaveDataType::Difference,
@@ -254,14 +246,14 @@ pub struct SaveRequest {
 }
 
 /// Save volume data to file
-pub fn save_volume(data: &Array3<f32>, request: &SaveRequest) -> Result<(), String> {
+pub fn save_volume(data: ArrayView3<'_, f32>, request: &SaveRequest) -> Result<(), String> {
     match request.format {
         SaveFormat::Tiff => save_as_tiff(data, &request.path),
         SaveFormat::Hdf5 => save_as_hdf5(data, &request.path, &request.hdf5_dataset_path),
     }
 }
 
-fn save_as_tiff(data: &Array3<f32>, path: &PathBuf) -> Result<(), String> {
+fn save_as_tiff(data: ArrayView3<'_, f32>, path: &PathBuf) -> Result<(), String> {
     if should_use_bigtiff(data.dim()) {
         save_as_bigtiff(data, path)
     } else {
@@ -287,7 +279,7 @@ fn should_use_bigtiff(dim: (usize, usize, usize)) -> bool {
     }
 }
 
-fn save_as_classic_tiff(data: &Array3<f32>, path: &PathBuf) -> Result<(), String> {
+fn save_as_classic_tiff(data: ArrayView3<'_, f32>, path: &PathBuf) -> Result<(), String> {
     use std::fs::File;
     use std::io::BufWriter;
     use tiff::encoder::TiffEncoder;
@@ -301,7 +293,7 @@ fn save_as_classic_tiff(data: &Array3<f32>, path: &PathBuf) -> Result<(), String
     write_tiff_pages(data, &mut encoder)
 }
 
-fn save_as_bigtiff(data: &Array3<f32>, path: &PathBuf) -> Result<(), String> {
+fn save_as_bigtiff(data: ArrayView3<'_, f32>, path: &PathBuf) -> Result<(), String> {
     use std::fs::File;
     use std::io::BufWriter;
     use tiff::encoder::TiffEncoder;
@@ -316,7 +308,7 @@ fn save_as_bigtiff(data: &Array3<f32>, path: &PathBuf) -> Result<(), String> {
 }
 
 fn write_tiff_pages<W, K>(
-    data: &Array3<f32>,
+    data: ArrayView3<'_, f32>,
     encoder: &mut tiff::encoder::TiffEncoder<W, K>,
 ) -> Result<(), String>
 where
@@ -345,7 +337,11 @@ where
     Ok(())
 }
 
-fn save_as_hdf5(data: &Array3<f32>, path: &PathBuf, dataset_path: &str) -> Result<(), String> {
+fn save_as_hdf5(
+    data: ArrayView3<'_, f32>,
+    path: &PathBuf,
+    dataset_path: &str,
+) -> Result<(), String> {
     use hdf5_metno::File as H5File;
 
     let file = H5File::create(path).map_err(|e| format!("Failed to create HDF5 file: {}", e))?;
@@ -374,9 +370,19 @@ fn save_as_hdf5(data: &Array3<f32>, path: &PathBuf, dataset_path: &str) -> Resul
     Ok(())
 }
 
-/// Compute difference array (Original - Processed)
-pub fn compute_difference(original: &Array3<f32>, processed: &Array3<f32>) -> Array3<f32> {
-    original - processed
+/// Compute the difference volume (original minus processed).
+pub fn compute_difference(
+    original: ArrayView3<'_, f32>,
+    processed: ArrayView3<'_, f32>,
+) -> Result<bm3d_io::MappedVolume, String> {
+    let mut writer = bm3d_io::VolumeWriter::new().map_err(|e| e.to_string())?;
+    for (a, b) in original.outer_iter().zip(processed.outer_iter()) {
+        let plane = &a - &b;
+        writer
+            .append(plane.as_slice().ok_or("Non-contiguous difference plane")?)
+            .map_err(|e| e.to_string())?;
+    }
+    writer.finish(original.dim()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -435,11 +441,11 @@ mod tests {
         ));
         let _cleanup = TempFileCleanup(path.clone());
 
-        save_as_bigtiff(&data, &path).unwrap();
+        save_as_bigtiff(data.view(), &path).unwrap();
         let loaded = load_tiff_stack(&path).unwrap();
 
         assert_eq!(loaded.raw_data().shape(), data.shape());
-        assert_eq!(loaded.raw_data(), &data);
+        assert_eq!(loaded.raw_data(), data.view());
     }
 
     #[test]
@@ -457,9 +463,9 @@ mod tests {
         ));
         let _cleanup = TempFileCleanup(path.clone());
 
-        save_as_hdf5(&data, &path, "/exchange/data").unwrap();
+        save_as_hdf5(data.view(), &path, "/exchange/data").unwrap();
         let loaded = crate::data::load_hdf5_dataset(&path, "/exchange/data").unwrap();
 
-        assert_eq!(loaded.raw_data(), &data);
+        assert_eq!(loaded.raw_data(), data.view());
     }
 }

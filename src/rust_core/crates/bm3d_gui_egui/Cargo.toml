@@ -2,7 +2,7 @@
 name = "bm3d_gui_egui"
 version.workspace = true
 edition.workspace = true
-description = "GUI for BM3D volume denoising and ring removal"
+description = "GUI for BM3D and BM4D volume denoising and ring removal"
 license = "MIT"
 repository = "https://github.com/ornlneutronimaging/bm3dornl"
 
@@ -16,9 +16,9 @@ path = "src/main.rs"
 name = "bm3dornl"
 identifier = "com.ornl.bm3dornl"
 icon = ["../../../../resources/bm3dornl.icns"]
-short_description = "BM3D volume denoising and ring removal for neutron imaging"
+short_description = "BM3D and BM4D volume denoising and ring removal for neutron imaging"
 long_description = """
-bm3dornl denoises reconstructed volumes slice by slice with BM3D. It removes
+bm3dornl denoises reconstructed volumes with BM4D or slice by slice with BM3D. It removes
 ring-producing streaks from neutron and X-ray computed tomography sinograms
 using BM3D, multiscale streak removal or Fourier-SVD.
 """
@@ -33,15 +33,13 @@ hdf5-metno-sys = { version = "0.12", features = ["static", "zlib"] }
 rfd = "0.18"
 tiff = "0.11"
 ndarray = { workspace = true }
+bm3d_io = { path = "../bm3d_io" }
 bm3d_core = { path = "../bm3d_core" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Logging is off unless RUST_LOG is set, for example RUST_LOG=egui_wgpu=debug.
 env_logger = { version = "0.11", default-features = false }
 
-# HDF5's CMake refuses `threadsafe` together with a static build on Windows
-# ("thread-safety option not supported with static library"). The hdf5-metno crate
-# already serializes every HDF5 call behind its own global lock, so the C library's
-# thread-safety is only enabled where HDF5 supports it.
+# Static Windows builds lack native thread safety. A global lock serializes calls.
 [target.'cfg(not(windows))'.dependencies]
 hdf5-metno-sys = { version = "0.12", features = ["threadsafe"] }
 

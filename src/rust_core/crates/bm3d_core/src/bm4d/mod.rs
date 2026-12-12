@@ -8,6 +8,7 @@ mod cache;
 mod columns;
 mod matching;
 mod noise;
+mod options;
 mod pyramid;
 mod reference;
 mod stage;
@@ -18,6 +19,7 @@ mod transforms;
 use crate::{Bm3dFloat, pipeline::check_step_size};
 
 pub use noise::estimate_noise_sigma_3d;
+pub use options::{Bm4dOptions, Bm4dProfile};
 pub use reference::{
     ProgressCallback, bm4d_denoise as bm4d_denoise_reference,
     bm4d_denoise_with_adaptation as bm4d_denoise_reference_with_adaptation, run_bm4d_stage,
@@ -32,6 +34,10 @@ const FINE_SEARCH_WINDOW: usize = 7;
 const MEDIUM_NOISE: f64 = 0.08;
 
 /// Flags controlling automatic high-noise parameter adaptation for omitted options.
+///
+/// When setting a parameter explicitly, clear its corresponding adaptation flag.
+/// For example, set `escalate_threshold` to false to keep a supplied threshold.
+/// `Bm4dOptions::resolve` clears the flags for explicit overrides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Bm4dAdaptation {
     /// Escalate Stage 1 group cap from 16 to 32 in the high-noise regime.

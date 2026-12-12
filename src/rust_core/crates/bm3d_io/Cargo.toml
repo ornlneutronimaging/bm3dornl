@@ -1,0 +1,12 @@
+[package]
+name = "bm3d_io"
+version.workspace = true
+edition.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+ndarray.workspace = true
+memmap2 = "0.9"
+tempfile = "3"
+bytemuck = "1"

@@ -2,17 +2,16 @@ Denoising a reconstructed volume
 ================================
 
 Choose BM4D or slice-wise Generic mode to reduce random noise in a reconstructed
-volume. BM3D
-matches patches within each 2D plane. Slices are filtered independently, so
+volume. BM3D matches patches within each 2D plane. Slices are filtered independently, so
 the choice of plane determines which neighbouring voxels contribute.
 
-Python normalizes a 3D input by the range of the whole volume, while the GUI
+For Generic BM3D, Python normalizes a 3D input by the range of the whole volume, while the GUI
 normalizes each processing slice by its own range. The GUI's **≤** hint
 multiplies sigma by the volume range, giving an upper bound on the sigma
 applied to any slice in data units.
 
-Python
-------
+Slice-wise BM3D in Python
+-------------------------
 
 Python processes a 3D array along its first axis. A volume stored as
 ``[z, y, x]`` already gives one XY plane per slice. For a different layout,
@@ -54,7 +53,17 @@ The CPU filter accepts sigma in the original data units and estimates it from
 the volume when omitted. The estimate follows changes of the noise level along
 axis 0 and across the volume, such as the higher noise inside a strongly
 attenuating sample in a CT reconstruction, and columns along axis 0 whose
-noise stands out, such as the rotation axis. Column detection compares
+noise stands out, such as the rotation axis.
+
+**Column detection requires at least 88 planes along axis 0.** Each complete
+group of four planes contributes three differences. The detector needs at
+least 64 differences, so 87 planes give only 63. Below 88, BM4D still runs
+but skips the column map and its targeted correction. This limit concerns
+the input depth, independent of slab depth. Meeting it does not guarantee
+detection. The estimator also needs enough active in-plane blocks and
+evidence of excess noise. A positive manual sigma bypasses detection.
+
+Column detection compares
 adjacent-plane differences with the local median in 16 × 16 neighborhoods.
 A broad stripe can raise that median and escape detection. The model
 assumes the excess noise is fully correlated across affected cubes in
@@ -77,8 +86,11 @@ correlated beyond the search window. Each binning step requires at least
 and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
 this requires an input width of at least 128 voxels for the first step
 and 256 voxels in the original volume to reach the 4× binned plane.
-The coarse estimates stay
-in memory and occupy up to one seventh of the volume. A level that takes
+The coarse estimates alone can occupy up to one seventh of the volume.
+Peak RAM also includes binned inputs, overlapping full-width slabs,
+intermediate estimates and per-thread workspaces. Small or shallow inputs
+can fit entirely inside a slab. Reducing slab depth cannot remove the
+minimum memory cost of the overlap or the binned volumes. A level that takes
 its coarse scales from a binned level searches 7 voxels wide unless
 ``search_window`` is given. The output defaults to float32. Automatic intensity
 normalization uses the 1st and 99th percentiles. If they coincide or the
@@ -104,8 +116,11 @@ percentile selection with one validation scan.
     noisy = clean + np.random.default_rng(42).normal(0, sigma, clean.shape)
     denoised = bm4d_denoise(noisy, sigma=sigma, search_window=5)
 
-GUI
----
+In the GUI, choose **BM4D** and click **Process**. See :doc:`gui` for
+disk space and cancellation, and :doc:`api` for mapped Python output.
+
+Slice-wise BM3D in the GUI
+--------------------------
 
 1. Open the HDF5 dataset or TIFF stack and select **Generic** under **Method**.
 2. Open **Advanced** and change **Process Axis** from its default of **1**

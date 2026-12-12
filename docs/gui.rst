@@ -64,7 +64,7 @@ Features
 **Processing**
 
 - Adjust parameters before starting processing
-- Support for both ``generic`` and ``streak`` modes
+- Denoise volumes with BM4D, process individual planes with Generic BM3D or remove streaks
 - View the processed result after the run finishes
 
 **ROI Selection**
@@ -78,6 +78,32 @@ Features
 - Export processed data to TIFF format
 - Export to HDF5 format
 - Batch export of full stacks
+
+BM4D for reconstructed volumes
+------------------------------
+
+1. Open a 3D HDF5 dataset, TIFF stack or TIFF sequence. Select **BM4D**
+   under **Method** and click **Process**. The normal profile estimates
+   Gaussian noise automatically. Axis mapping only changes the view.
+   With fewer than 88 planes on D0, BM4D runs without automatic column
+   detection. Increasing slab depth cannot enable it.
+2. The display counts plane reads, including repeat scans, then reference
+   cubes across both stages and all scales. **Cancel** or Esc requests a
+   stop at the next slab or progress update. A batch can take time.
+   A cancelled or failed run keeps the last completed result. Open
+   **Details** on an error to see the full diagnostic.
+3. Use **Compare** to check for loss of weak features near noisy columns.
+   Try **Generic** for independent planes or strongly unequal voxel spacing.
+   BM4D can be substantially slower. It uses all three axes.
+4. To change a setting, turn on **Expert mode** and check its box.
+   Sigma is in input units. **Reset BM4D defaults** clears overrides.
+   Hiding the controls retains overrides. See :doc:`parameters`.
+
+Allow temporary disk space for float32 input and output (four bytes per
+voxel each), plus any retained result or difference export. Save to a new
+file to keep the result after closing the app. Slab buffers, overlapping
+planes and binned levels still need RAM. A smaller slab depth can help
+with deep volumes. See :doc:`generic-volume`.
 
 Keyboard Shortcuts
 ------------------
@@ -116,7 +142,7 @@ Workflow
 
 3. **Select parameters:** Set the denoising parameters before processing.
 
-   - Mode: ``streak`` for ring artifacts, ``generic`` for random noise
+   - Method: Streak for ring artifacts, Generic for separate planes or BM4D for a volume
    - Sigma: Leave "Auto" on for the streak modes. ``generic`` mode needs a
      manual value, because "Auto" measures streak amplitude. In ``streak``
      and ``generic`` mode a manual value also denoises the image, and too

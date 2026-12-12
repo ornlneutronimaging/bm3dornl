@@ -128,12 +128,11 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
         Ok(slab)
     };
     if min == max {
-        report_progress(progress, total, total)?;
         for planes in slabs(depth, slab_depth) {
             let slab = read(planes.clone())?;
             write(planes, slab)?;
         }
-        return Ok(());
+        return report_progress(progress, total, total);
     }
     let mut noise = if config.sigma > F::zero() {
         NoiseProfile::white(
@@ -153,12 +152,11 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
     };
     check_nonnegative(noise.sigma_global, "normalized sigma")?;
     if noise.sigma_global == F::zero() {
-        report_progress(progress, total, total)?;
         for planes in slabs(depth, slab_depth) {
             let slab = read(planes.clone())?;
             write(planes, slab)?;
         }
-        return Ok(());
+        return report_progress(progress, total, total);
     }
 
     let adapted = config.adapted_for_noise(noise.sigma_global, shape, noise.colored, adaptation);
@@ -172,6 +170,7 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
     let wiener_pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, &adapted.wiener);
 
     // The estimate of the 2x binned volume is held in memory: one eighth of the voxels.
+    let coarse_count = std::cell::Cell::new(0);
     let mut columns = None;
     let mut recomposer = if multiscale_applies(config, adaptation, shape) {
         let even = depth / 2 * 2;
@@ -185,9 +184,13 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
                 .assign(&bin2(slab.view()));
         }
         binned.mapv_inplace(|value| value * span + origin);
-        let waiting = |_: usize, _: usize| report_progress(progress, 0, total);
+        let report_coarse = |done, count| {
+            coarse_count.set(count);
+            report_progress(progress, done, total + count)
+        };
         let coarser = adaptation.for_binned_level();
-        let coarse = bm4d_denoise_with_adaptation(binned.view(), config, coarser, Some(&waiting))?;
+        let coarse =
+            bm4d_denoise_with_adaptation(binned.view(), config, coarser, Some(&report_coarse))?;
         let coarse = coarse.mapv_into(normalize);
         columns = super::columns::ColumnMeans::estimate(
             binned.view(),
@@ -201,7 +204,11 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
         None
     };
 
-    let mut completed = 0;
+    let mut completed = coarse_count.get();
+    let total = total + completed;
+    if completed == 0 {
+        report_progress(progress, 0, total)?;
+    }
     let mut pilot = RollingPilot::new(rows, cols, depth, slab_depth, wiener.halo);
     for output in slabs(depth, slab_depth) {
         let support = wiener.support(&output);

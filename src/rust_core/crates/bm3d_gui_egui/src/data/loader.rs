@@ -1,3 +1,4 @@
+use bm3d_io::VolumeWriter;
 use hdf5_metno::File as H5File;
 use ndarray::Array3;
 use std::fs::{self, File};
@@ -81,6 +82,12 @@ pub enum DataLoadError {
     UnsupportedDataType(String),
 }
 
+impl From<std::io::Error> for DataLoadError {
+    fn from(err: std::io::Error) -> Self {
+        Self::IoError(format!("Temporary volume storage: {err}"))
+    }
+}
+
 impl std::fmt::Display for DataLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -94,6 +101,7 @@ impl std::fmt::Display for DataLoadError {
 }
 
 /// Load a 3D dataset from an HDF5 file.
+#[cfg(test)]
 pub fn load_hdf5_dataset(path: &Path, dataset_path: &str) -> Result<Volume3D, DataLoadError> {
     let file = H5File::open(path).map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
 
@@ -137,14 +145,10 @@ pub fn load_hdf5_dataset(path: &Path, dataset_path: &str) -> Result<Volume3D, Da
     ))
 }
 
-/// Load a 3D HDF5 dataset in chunk-aligned blocks of slices, counting the
-/// slices done into `done` (and the total into `total` once the shape is
-/// known) so the UI can show a progress bar. Falls back to the whole-array
-/// reader when the block-wise f32 read is not possible for the dataset's
-/// type.
+/// Load a 3D HDF5 dataset in blocks and count completed planes.
 ///
-/// Block starts are aligned to multiples of the dataset's chunk depth (the
-/// final block may be shorter when the slice count is not a multiple).
+/// Blocks align to chunk depth when the decoded block fits in 64 MiB.
+/// Each read holds at least one plane.
 fn load_hdf5_dataset_with_progress(
     path: &Path,
     dataset_path: &str,
@@ -174,26 +178,28 @@ fn load_hdf5_dataset_with_progress(
         .max(1);
     let block = chunk_depth * 32usize.div_ceil(chunk_depth);
 
-    let mut data = Array3::<f32>::zeros((n, h, w));
+    let block = block.min((64 * 1024 * 1024 / 4 / h.max(1) / w.max(1)).max(1));
+    let mut data = VolumeWriter::new()?;
     let mut i0 = 0usize;
     while i0 < n {
         let i1 = (i0 + block).min(n);
-        let slab: Result<Array3<f32>, _> = dataset.read_slice(ndarray::s![i0..i1, .., ..]);
-        match slab {
-            Ok(slab) => data.slice_mut(ndarray::s![i0..i1, .., ..]).assign(&slab),
-            // Some dtypes cannot be read as f32 slices — fall back to the
-            // typed whole-array reader (the bar jumps to the end).
-            Err(_) if i0 == 0 => {
-                let volume = load_hdf5_dataset(path, dataset_path)?;
-                done.store(n, Ordering::Relaxed);
-                return Ok(volume);
-            }
-            Err(e) => return Err(DataLoadError::Hdf5Error(e.to_string())),
-        }
+        let region = ndarray::s![i0..i1, .., ..];
+        let slab: Array3<f32> = dataset
+            .read_slice(region)
+            .or_else(|_| {
+                dataset
+                    .read_slice::<f64, _, ndarray::Ix3>(region)
+                    .map(|a| a.mapv(|v| v as f32))
+            })
+            .map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
+        data.append(
+            slab.as_slice()
+                .ok_or_else(|| DataLoadError::InvalidDimensions("Non-contiguous slab".into()))?,
+        )?;
         done.fetch_add(i1 - i0, Ordering::Relaxed);
         i0 = i1;
     }
-    Ok(Volume3D::from_input(data))
+    Ok(Volume3D::from_input(data.finish((n, h, w))?))
 }
 
 /// Paths of every 3-D dataset in the file, in tree order — used to auto-load
@@ -222,7 +228,7 @@ enum LoadSource {
 
 /// A volume load running on a background thread, so the UI can show a
 /// progress bar. `progress()` is (slices done, total);
-/// total stays 0 while unknown (TIFF page counts, fallback readers).
+/// total stays 0 while unknown (TIFF page counts).
 pub struct LoadingJob {
     rx: Receiver<Result<Volume3D, DataLoadError>>,
     done: Arc<AtomicUsize>,
@@ -261,8 +267,10 @@ impl LoadingJob {
                 LoadSource::Hdf5 { path, dataset } => {
                     load_hdf5_dataset_with_progress(&path, &dataset, &thread_done, &thread_total)
                 }
-                LoadSource::TiffStack(path) => load_tiff_stack(&path),
-                LoadSource::TiffSequence(folder) => load_tiff_sequence(&folder),
+                LoadSource::TiffStack(path) => load_tiff_stack_with_progress(&path, &thread_done),
+                LoadSource::TiffSequence(folder) => {
+                    load_tiff_sequence(&folder, &thread_done, &thread_total)
+                }
             };
             let _ = tx.send(result);
         });
@@ -282,18 +290,31 @@ impl LoadingJob {
     }
 
     pub fn poll(&mut self) -> Option<Result<Volume3D, DataLoadError>> {
-        self.rx.try_recv().ok()
+        match self.rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(_) => Some(Err(DataLoadError::IoError("Loading thread stopped".into()))),
+        }
     }
 }
 
 /// Load a multi-page TIFF as a 3D volume.
 /// Shape will be [num_pages, height, width].
+#[cfg(test)]
 pub fn load_tiff_stack(path: &Path) -> Result<Volume3D, DataLoadError> {
+    load_tiff_stack_with_progress(path, &AtomicUsize::new(0))
+}
+
+fn load_tiff_stack_with_progress(
+    path: &Path,
+    done: &AtomicUsize,
+) -> Result<Volume3D, DataLoadError> {
     let file = File::open(path).map_err(|e| DataLoadError::IoError(e.to_string()))?;
     let reader = BufReader::new(file);
     let mut decoder = Decoder::new(reader).map_err(|e| DataLoadError::TiffError(e.to_string()))?;
 
-    let mut pages: Vec<Vec<f32>> = Vec::new();
+    let mut pages = VolumeWriter::new()?;
+    let mut num_pages = 0;
     let mut width = 0usize;
     let mut height = 0usize;
 
@@ -316,7 +337,7 @@ pub fn load_tiff_stack(path: &Path) -> Result<Volume3D, DataLoadError> {
             )));
         }
 
-        if pages.is_empty() {
+        if num_pages == 0 {
             width = w as usize;
             height = h as usize;
         } else if w as usize != width || h as usize != height {
@@ -344,46 +365,34 @@ pub fn load_tiff_stack(path: &Path) -> Result<Volume3D, DataLoadError> {
             DecodingResult::F64(data) => data.into_iter().map(|v| v as f32).collect(),
         };
 
-        pages.push(page_f32);
+        pages.append(&page_f32)?;
+        num_pages += 1;
+        done.store(num_pages, Ordering::Relaxed);
 
         // Try to move to next page
         if decoder.more_images() {
-            if decoder.next_image().is_err() {
-                break;
-            }
+            decoder
+                .next_image()
+                .map_err(|e| DataLoadError::TiffError(e.to_string()))?;
         } else {
             break;
         }
     }
 
-    if pages.is_empty() {
-        return Err(DataLoadError::TiffError(
-            "No pages found in TIFF".to_string(),
-        ));
-    }
-
-    let num_pages = pages.len();
-
-    // Create 3D array [num_pages, height, width]
-    let mut data = Array3::<f32>::zeros((num_pages, height, width));
-    for (page_idx, page_data) in pages.into_iter().enumerate() {
-        for (pixel_idx, val) in page_data.into_iter().enumerate() {
-            let y = pixel_idx / width;
-            let x = pixel_idx % width;
-            if y < height && x < width {
-                data[[page_idx, y, x]] = val;
-            }
-        }
-    }
-
-    Ok(Volume3D::from_input(data))
+    Ok(Volume3D::from_input(
+        pages.finish((num_pages, height, width))?,
+    ))
 }
 
 /// Load a sequence of TIFF files from a folder as a 3D volume.
 /// Files are sorted using natural sort order (img_1, img_2, img_10).
 /// Only .tif and .tiff files are included; other files are silently ignored.
 /// Shape will be [num_files, height, width].
-pub fn load_tiff_sequence(folder: &Path) -> Result<Volume3D, DataLoadError> {
+fn load_tiff_sequence(
+    folder: &Path,
+    done: &AtomicUsize,
+    total: &AtomicUsize,
+) -> Result<Volume3D, DataLoadError> {
     // Read directory and collect TIFF files
     let entries = fs::read_dir(folder).map_err(|e| DataLoadError::IoError(e.to_string()))?;
 
@@ -415,7 +424,8 @@ pub fn load_tiff_sequence(folder: &Path) -> Result<Volume3D, DataLoadError> {
     });
 
     // Load each TIFF file
-    let mut images: Vec<Vec<f32>> = Vec::new();
+    let mut images = VolumeWriter::new()?;
+    total.store(tiff_paths.len(), Ordering::Relaxed);
     let mut width = 0usize;
     let mut height = 0usize;
 
@@ -489,24 +499,15 @@ pub fn load_tiff_sequence(folder: &Path) -> Result<Volume3D, DataLoadError> {
             DecodingResult::F64(data) => data.into_iter().map(|v| v as f32).collect(),
         };
 
-        images.push(image_f32);
+        images.append(&image_f32)?;
+        done.store(idx + 1, Ordering::Relaxed);
     }
 
-    let num_images = images.len();
-
-    // Create 3D array [num_images, height, width]
-    let mut data = Array3::<f32>::zeros((num_images, height, width));
-    for (img_idx, img_data) in images.into_iter().enumerate() {
-        for (pixel_idx, val) in img_data.into_iter().enumerate() {
-            let y = pixel_idx / width;
-            let x = pixel_idx % width;
-            if y < height && x < width {
-                data[[img_idx, y, x]] = val;
-            }
-        }
-    }
-
-    Ok(Volume3D::from_input(data))
+    Ok(Volume3D::from_input(images.finish((
+        tiff_paths.len(),
+        height,
+        width,
+    ))?))
 }
 
 /// Information about an HDF5 entry for tree display.
@@ -662,7 +663,7 @@ mod tests {
         assert_eq!(total.load(Ordering::Relaxed), n);
         assert_eq!(done.load(Ordering::Relaxed), n);
         assert_eq!(via_blocks.raw_data(), via_bulk.raw_data());
-        assert_eq!(via_blocks.raw_data(), &arr);
+        assert_eq!(via_blocks.raw_data(), arr.view());
 
         let _ = std::fs::remove_file(&path);
     }

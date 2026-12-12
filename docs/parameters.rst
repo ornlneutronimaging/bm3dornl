@@ -1,6 +1,63 @@
 Parameter Reference
 ===================
 
+BM4D volume settings
+--------------------
+
+Use :func:`~bm3dornl.bm4d.bm4d_denoise` or the GUI's **BM4D** method for a
+reconstruction with similar spacing along all axes. Generic BM3D filters
+planes independently. BM4D spends more CPU time searching a 3D neighborhood.
+Check low-contrast structures for excessive smoothing.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 20 55
+
+   * - Python argument
+     - Default
+     - Meaning
+   * - ``profile``
+     - ``"normal"``
+     - Adaptive two-stage filtering. ``"modified"`` uses wider match thresholds,
+       cube edges 4 and 5, group caps of 32 and multiplier 2.8.
+   * - ``sigma``
+     - ``None``
+     - Estimate noise, as for zero. A positive value specifies white noise
+       standard deviation in input units and skips automatic binning and
+       column detection. Below 88 planes on axis 0, even automatic estimates
+       omit column detection. BM4D still runs.
+   * - ``signal_range``
+     - ``None``
+     - Use percentiles 1 and 99, with full-range fallback. An explicit
+       positive span starts at zero.
+   * - ``cube_size``, ``step_size``
+     - ``None``, 3
+     - Normal starts with edge 4 in both stages. At normalized correlated
+       noise SD ≥ 0.14 the second edge grows to 5 if it fits. An explicit
+       power of two sets both. Step cannot exceed the smaller edge.
+   * - ``search_window``
+     - ``None``
+     - Odd edge 11, reduced to 7 on levels that receive a coarser estimate.
+   * - ``max_matches``, ``threshold``
+     - Both ``None``
+     - Normal starts at 16 and 32 matches and multiplier 2.7. At normalized
+       SD ≥ 0.08 the first cap rises to 32 and the multiplier to 2.8.
+       An explicit cap applies to both stages.
+   * - ``slab_depth``, ``precision``
+     - 32 planes, float32
+     - Smaller slabs reduce working memory but repeat overlapping work.
+       Python also offers float64 at twice the bytes per voxel.
+   * - ``progress``, ``cancel``, ``out``
+     - ``False``, ``None``, ``None``
+     - Optional progress bar or callback, stop predicate and separate output
+       memmap. See :doc:`api`.
+
+Explicit overrides pin their corresponding settings. See :doc:`generic-volume`
+for binning requirements, memory costs and limitations.
+
+BM3D parameters
+---------------
+
 This page describes every ``bm3d_ring_artifact_removal`` parameter. BM3D means
 block-matching and three-dimensional filtering.
 
