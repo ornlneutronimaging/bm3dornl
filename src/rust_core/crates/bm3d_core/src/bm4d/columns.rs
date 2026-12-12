@@ -7,7 +7,7 @@ use crate::Bm3dFloat;
 // Radii in four-voxel cells.
 const Z_RADIUS: usize = 8;
 const XY_RADIUS: usize = 3;
-const SUPPORT: usize = 10;
+const SUPPORT: usize = 14;
 const MIN_COLUMN_RATIO: f64 = 1.2;
 const MIN_FLAGGED_BLOCKS: usize = 4;
 const MAX_PATCH_SD: f64 = 0.0125;
