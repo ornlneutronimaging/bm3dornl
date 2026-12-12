@@ -111,10 +111,15 @@ need RAM. See :doc:`generic-volume` for a memory budget.
 one plane at a time. Allow space in the destination folder for a full new
 float32 file plus format overhead. The original destination remains in place
 until the new file is ready. **Cancel export** or Esc stops between planes.
-Once all planes are written, saving finishes. If a new file appears at your
-chosen path during export, both files are kept. Open **Details** for both
-paths. On Unix, new exports follow the usual file creation permissions and
-replacements retain the existing file mode.
+Once all planes are written, saving finishes. A pending export also blocks
+closing a minimized window. Use a regular file path for **Save** and
+``--called-from-app``. Both reject symbolic links before writing.
+
+If another file appears at the chosen path or replaces the file you selected,
+BM3DORNL keeps the export separately. Open **Details** for the paths.
+On Unix, new files follow the usual creation permissions. Replacements keep
+the selected file's mode and group. If the system denies a group change,
+the original file stays in place. Choose a new name to save a separate copy.
 
 Keyboard Shortcuts
 ------------------

@@ -80,19 +80,25 @@ pub struct ExportJob {
 
 impl ExportJob {
     pub fn start(request: SaveRequest, original: Volume3D, processed: Option<Volume3D>) -> Self {
-        let progress = Arc::new(Progress::default());
-        let worker = progress.clone();
-        let total = original.original_shape()[0];
-        let (tx, result) = mpsc::channel();
+        let (job, tx) = Self::channel(original.original_shape()[0]);
+        let worker = job.progress.clone();
         std::thread::spawn(move || {
             let status = export(request, &original, processed.as_ref(), &worker);
             let _ = tx.send(status);
         });
-        Self {
-            total,
-            progress,
-            result,
-        }
+        job
+    }
+
+    pub(crate) fn channel(total: usize) -> (Self, mpsc::Sender<Outcome>) {
+        let (tx, result) = mpsc::channel();
+        (
+            Self {
+                total,
+                progress: Arc::default(),
+                result,
+            },
+            tx,
+        )
     }
 
     pub fn cancel(&self) {
@@ -140,8 +146,8 @@ fn export(
     };
     let staging = request.stage()?;
     match request.format {
-        SaveFormat::Tiff => save_as_tiff(&planes, &staging, should_use_bigtiff(data.dim()))?,
-        SaveFormat::Hdf5 => save_as_hdf5(&planes, &staging, &request.hdf5_dataset_path)?,
+        SaveFormat::Tiff => save_as_tiff(&planes, staging.path(), should_use_bigtiff(data.dim()))?,
+        SaveFormat::Hdf5 => save_as_hdf5(&planes, staging.path(), &request.hdf5_dataset_path)?,
     }
     request.publish(staging, &planes)
 }

@@ -47,7 +47,8 @@ OPTIONS:
   --called-from-app <FILE>   Launched by another application: adds a
                              \"Return data to main application\" button that
                              writes the processed volume to FILE (HDF5,
-                             dataset /data) and closes the tool
+                             dataset /data) and closes the tool. Use a regular
+                             file path. Symbolic links are rejected.
   -h, --help                 Show this help
 ";
 
@@ -714,12 +715,24 @@ impl App {
         let Some(original) = &self.volume else {
             return;
         };
-        let request = SaveRequest::new(
+        let request = match SaveRequest::new(
             path.to_path_buf(),
             SaveDataType::Processed,
             SaveFormat::Hdf5,
             "/data".into(),
-        );
+        ) {
+            Ok(request) => request,
+            Err(message) => {
+                self.error = Some(
+                    ErrorNotice::new(
+                        message,
+                        "Ask the launcher to supply a regular file path for --called-from-app.",
+                    )
+                    .with_details(path.display()),
+                );
+                return;
+            }
+        };
         self.save_dialog.start(
             request,
             original.clone(),
@@ -730,6 +743,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.save_dialog.poll_export(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
         self.handle_shortcuts(ctx);

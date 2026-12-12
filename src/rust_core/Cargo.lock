@@ -528,6 +528,7 @@ dependencies = [
  "image",
  "ndarray",
  "rfd",
+ "same-file",
  "tempfile",
  "tiff",
  "windows-sys 0.61.2",

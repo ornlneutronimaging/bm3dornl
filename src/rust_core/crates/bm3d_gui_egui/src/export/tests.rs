@@ -98,7 +98,7 @@ fn hdf5_in_nested_group_round_trips_through_loader() {
 }
 
 fn difference(path: PathBuf, format: SaveFormat) -> SaveRequest {
-    SaveRequest::new(path, SaveDataType::Difference, format, "/data".into())
+    SaveRequest::new(path, SaveDataType::Difference, format, "/data".into()).unwrap()
 }
 
 #[test]
@@ -213,7 +213,8 @@ fn cancel_after_the_final_plane_publishes_the_complete_export() {
         SaveDataType::Original,
         SaveFormat::Tiff,
         String::new(),
-    );
+    )
+    .unwrap();
     let data = Array3::from_elem((3, 4, 5), 0.75);
     let progress = Progress::default();
     let planes = Planes {
@@ -222,7 +223,7 @@ fn cancel_after_the_final_plane_publishes_the_complete_export() {
         progress: &progress,
     };
     let staging = request.stage().unwrap();
-    save_as_tiff(&planes, &staging, false).unwrap();
+    save_as_tiff(&planes, staging.path(), false).unwrap();
     progress.cancel.store(true, Ordering::Relaxed);
     assert_eq!(
         request.publish(staging, &planes).unwrap(),
@@ -240,7 +241,8 @@ fn file_created_during_export_and_finished_volume_both_survive() {
         SaveDataType::Original,
         SaveFormat::Tiff,
         String::new(),
-    );
+    )
+    .unwrap();
     let data = Array3::from_elem((3, 4, 5), 0.25);
     let planes = Planes {
         data: data.view(),
@@ -248,7 +250,7 @@ fn file_created_during_export_and_finished_volume_both_survive() {
         progress: &Progress::default(),
     };
     let staging = request.stage().unwrap();
-    save_as_tiff(&planes, &staging, false).unwrap();
+    save_as_tiff(&planes, staging.path(), false).unwrap();
     std::fs::write(&path, b"other file").unwrap();
     let ExportStatus::Conflict { requested, saved } = request.publish(staging, &planes).unwrap()
     else {
@@ -258,5 +260,117 @@ fn file_created_during_export_and_finished_volume_both_survive() {
     assert_eq!(std::fs::read(path).unwrap(), b"other file");
     assert_eq!(saved.parent(), Some(dir.path()));
     assert_eq!(load_tiff_stack(&saved).unwrap().raw_data(), data.view());
+    assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_umask_applies_after_encoding() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    const CHILD: &str = "BM3D_TEST_MASK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // A process-wide umask would affect unrelated tests.
+        let result = Command::new("sh")
+            .args(["-c", "umask 0222; exec \"$0\" --exact \"$1\""])
+            .arg(std::env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let volume = Volume3D::new(Array3::zeros((3, 4, 5)));
+    for format in [SaveFormat::Tiff, SaveFormat::Hdf5] {
+        let path = dir.path().join(format.extension());
+        let result = export(
+            difference(path.clone(), format),
+            &volume,
+            Some(&volume),
+            &Progress::default(),
+        )
+        .unwrap();
+        assert_eq!(result, ExportStatus::Saved(path.clone()));
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o444);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn replacement_keeps_the_selected_group() {
+    use std::os::unix::fs::{MetadataExt, chown};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.tiff");
+    std::fs::write(&path, b"original").unwrap();
+    let primary = path.metadata().unwrap().gid();
+    let groups = std::process::Command::new("id").arg("-G").output().unwrap();
+    for gid in String::from_utf8_lossy(&groups.stdout)
+        .split_whitespace()
+        .filter_map(|id| id.parse::<u32>().ok())
+    {
+        if gid != primary && chown(&path, None, Some(gid)).is_ok() {
+            break;
+        }
+    }
+    let expected = path.metadata().unwrap().gid();
+    let volume = Volume3D::new(Array3::zeros((3, 4, 5)));
+    let result = export(
+        difference(path.clone(), SaveFormat::Tiff),
+        &volume,
+        Some(&volume),
+        &Progress::default(),
+    )
+    .unwrap();
+    assert_eq!(result, ExportStatus::Saved(path.clone()));
+    assert_eq!(path.metadata().unwrap().gid(), expected);
+}
+
+#[test]
+fn replacing_the_selected_file_during_encoding_keeps_both_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("claimed.tiff");
+    std::fs::write(&path, b"approved").unwrap();
+    let request = difference(path.clone(), SaveFormat::Tiff);
+    let data = Array3::from_elem((3, 4, 5), 0.45);
+    let planes = Planes {
+        data: data.view(),
+        subtract: None,
+        progress: &Progress::default(),
+    };
+    let staging = request.stage().unwrap();
+    save_as_tiff(&planes, staging.path(), false).unwrap();
+    std::fs::rename(&path, dir.path().join("moved")).unwrap();
+    std::fs::write(&path, b"independent").unwrap();
+    let ExportStatus::Conflict { requested, saved } = request.publish(staging, &planes).unwrap()
+    else {
+        panic!("Expected a destination conflict");
+    };
+    assert_eq!(requested, path);
+    assert_eq!(std::fs::read(path).unwrap(), b"independent");
+    assert_eq!(load_tiff_stack(&saved).unwrap().raw_data(), data.view());
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_rejects_links_before_encoding() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target.h5");
+    let link = dir.path().join("link.h5");
+    std::fs::write(&target, b"protected").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let volume = Volume3D::new(Array3::zeros((3, 4, 5)));
+    let mut app = crate::App {
+        volume: Some(volume.clone()),
+        processed_volume: Some(volume),
+        ..Default::default()
+    };
+    app.return_to_main_app(&link);
+    assert!(app.error.is_some());
+    assert!(!app.save_dialog.saving());
+    assert_eq!(std::fs::read_link(link).unwrap(), target);
+    assert_eq!(std::fs::read(target).unwrap(), b"protected");
     assert_eq!(dir.path().read_dir().unwrap().count(), 2);
 }

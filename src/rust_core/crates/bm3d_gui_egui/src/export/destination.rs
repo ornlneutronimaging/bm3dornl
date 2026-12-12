@@ -1,17 +1,47 @@
 use super::{ExportStatus, Outcome, Planes, SaveDataType, SaveFormat};
-use std::fs::Permissions;
-use std::io::ErrorKind;
-use std::path::PathBuf;
+use same_file::Handle;
+use std::fs::{self, Permissions};
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use tempfile::{Builder, TempPath};
+use tempfile::{Builder, NamedTempFile, TempPath};
 
 /// Request to save a volume at the selected destination.
 pub struct SaveRequest {
     path: PathBuf,
-    replace: Option<Permissions>,
+    replace: Option<Handle>,
     pub(super) data_type: SaveDataType,
     pub(super) format: SaveFormat,
     pub(super) hdf5_dataset_path: String,
+}
+
+pub(super) struct Staging {
+    file: NamedTempFile,
+    permissions: Permissions,
+}
+
+impl Staging {
+    pub(super) fn path(&self) -> &Path {
+        self.file.path()
+    }
+
+    fn finish(self, selected: Option<&Handle>) -> io::Result<TempPath> {
+        let permissions = if let Some(selected) = selected {
+            let metadata = selected.as_file().metadata()?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt, fchown};
+                if self.file.as_file().metadata()?.gid() != metadata.gid() {
+                    fchown(self.file.as_file(), None, Some(metadata.gid()))?;
+                }
+            }
+            metadata.permissions()
+        } else {
+            self.permissions
+        };
+        self.file.as_file().set_permissions(permissions)?;
+        Ok(self.file.into_temp_path())
+    }
 }
 
 impl SaveRequest {
@@ -20,55 +50,162 @@ impl SaveRequest {
         data_type: SaveDataType,
         format: SaveFormat,
         hdf5_dataset_path: String,
-    ) -> Self {
-        // Only a file already present at selection can have overwrite consent.
-        let replace = path
-            .symlink_metadata()
-            .ok()
-            .filter(|m| m.is_file())
-            .map(|m| m.permissions());
-        Self {
+    ) -> Result<Self, String> {
+        let replace = match path.symlink_metadata() {
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("Cannot inspect the export destination. {error}")),
+            Ok(meta) if meta.is_symlink() => {
+                return Err("The export destination is a symbolic link.".into());
+            }
+            Ok(meta) if !meta.is_file() => {
+                return Err("The export destination is not a regular file.".into());
+            }
+            Ok(_) => Some(
+                Handle::from_path(&path)
+                    .map_err(|e| format!("Cannot verify the selected file. {e}"))?,
+            ),
+        };
+        Ok(Self {
             path,
             replace,
             data_type,
             format,
             hdf5_dataset_path,
-        }
+        })
     }
 
-    pub(super) fn stage(&self) -> Result<TempPath, String> {
+    pub(super) fn stage(&self) -> Result<Staging, String> {
         let dir = self.path.parent().ok_or("Missing output directory.")?;
         let mut builder = Builder::new();
         #[cfg(unix)]
-        if self.replace.is_none() {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(Permissions::from_mode(0o666));
-        }
-        builder
+        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+        let file = builder
             .prefix("bm3dornl-")
             .suffix(&format!(".{}", self.format.extension()))
             .tempfile_in(dir)
-            .map(|file| file.into_temp_path())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        let permissions = file
+            .as_file()
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .permissions();
+        // Encoders reopen the file, even if the umask removed owner write access.
+        #[cfg(unix)]
+        file.as_file()
+            .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+        Ok(Staging { file, permissions })
     }
 
-    pub(super) fn publish(self, staging: TempPath, planes: &Planes<'_>) -> Outcome {
+    pub(super) fn publish(self, staging: Staging, planes: &Planes<'_>) -> Outcome {
         if planes.progress.done.load(Ordering::Relaxed) != planes.data.dim().0 {
             return Ok(ExportStatus::Cancelled);
         }
-        if let Some(permissions) = self.replace {
-            std::fs::set_permissions(&staging, permissions).map_err(|e| e.to_string())?;
-            staging.persist(&self.path).map_err(|e| e.to_string())?;
-        } else if let Err(error) = staging.persist_noclobber(&self.path) {
-            if error.error.kind() != ErrorKind::AlreadyExists {
-                return Err(error.to_string());
+        let staging = staging
+            .finish(self.replace.as_ref())
+            .map_err(|e| format!("Could not preserve file permissions or group. {e}"))?;
+        if let Some(selected) = &self.replace {
+            if !matches_file(&self.path, selected) {
+                return conflict(self.path, staging);
             }
-            let saved = error.path.keep().map_err(|e| e.to_string())?;
-            return Ok(ExportStatus::Conflict {
-                requested: self.path,
-                saved,
-            });
+            return replace(self.path, selected, staging);
         }
-        Ok(ExportStatus::Saved(self.path))
+        publish_new(self.path, staging)
+    }
+}
+
+fn matches_file(path: &Path, selected: &Handle) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_file())
+        && Handle::from_path(path).is_ok_and(|file| file == *selected)
+}
+
+fn conflict(requested: PathBuf, staging: TempPath) -> Outcome {
+    let saved = staging.keep().map_err(|e| e.to_string())?;
+    Ok(ExportStatus::Conflict { requested, saved })
+}
+
+fn publish_new(path: PathBuf, staging: TempPath) -> Outcome {
+    match staging.persist_noclobber(&path) {
+        Ok(()) => Ok(ExportStatus::Saved(path)),
+        Err(error) if error.error.kind() == ErrorKind::AlreadyExists => conflict(path, error.path),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+// Verify the displaced file itself. A path check alone cannot authorize a later rename.
+fn replace(path: PathBuf, selected: &Handle, staging: TempPath) -> Outcome {
+    let dir = path.parent().ok_or("Missing output directory.")?;
+    let mut builder = Builder::new();
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    let mut backup = builder
+        .prefix("bm3dornl-backup-")
+        .tempdir_in(dir)
+        .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    fs::set_permissions(
+        backup.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .map_err(|e| e.to_string())?;
+    let old = backup.path().join("original");
+    if let Err(error) = fs::rename(&path, &old) {
+        if error.kind() == ErrorKind::NotFound {
+            return conflict(path, staging);
+        }
+        return Err(error.to_string());
+    }
+    // A failed restore must leave the displaced file recoverable.
+    backup.disable_cleanup(true);
+    let status = if matches_file(&old, selected) {
+        publish_new(path.clone(), staging)
+    } else {
+        conflict(path.clone(), staging)
+    };
+    if !matches!(status, Ok(ExportStatus::Saved(_))) {
+        let mut displaced = TempPath::from_path(old.clone());
+        displaced.disable_cleanup(true);
+        if let Err(error) = displaced.persist_noclobber(&path) {
+            let export = match status {
+                Ok(ExportStatus::Conflict { saved, .. }) => {
+                    format!("Export saved at {}", saved.display())
+                }
+                Err(message) => message,
+                _ => unreachable!(),
+            };
+            return Err(format!(
+                "Could not restore {}. Original kept at {}. {export}. {error}",
+                path.display(),
+                old.display()
+            ));
+        }
+    }
+    backup.disable_cleanup(false);
+    status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restores_a_file_swapped_between_identity_check_and_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("volume.tiff");
+        fs::write(&path, b"selected").unwrap();
+        let selected = Handle::from_path(&path).unwrap();
+        let staging = NamedTempFile::new_in(dir.path()).unwrap().into_temp_path();
+        fs::write(&staging, b"export").unwrap();
+        assert!(matches_file(&path, &selected));
+        fs::rename(&path, dir.path().join("moved")).unwrap();
+        fs::write(&path, b"replacement").unwrap();
+        let ExportStatus::Conflict { saved, .. } =
+            replace(path.clone(), &selected, staging).unwrap()
+        else {
+            panic!("Expected a destination conflict");
+        };
+        assert_eq!(fs::read(path).unwrap(), b"replacement");
+        assert_eq!(fs::read(saved).unwrap(), b"export");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 3);
     }
 }

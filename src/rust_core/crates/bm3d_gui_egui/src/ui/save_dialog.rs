@@ -80,12 +80,7 @@ impl SaveDialog {
         self.is_open = false;
     }
 
-    /// Show save dialog. Returns Some(SaveRequest) if user confirms save.
-    pub fn show(&mut self, ctx: &egui::Context, has_processed: bool) -> Option<SaveRequest> {
-        if !self.is_open {
-            return None;
-        }
-
+    pub fn poll_export(&mut self, ctx: &egui::Context) {
         if let SaveState::Saving(job) = &self.state {
             if let Some(result) = job.poll() {
                 self.state = match result {
@@ -98,7 +93,7 @@ impl SaveDialog {
                     Ok(ExportStatus::Cancelled) => SaveState::Idle,
                     Ok(ExportStatus::Conflict { requested, saved }) => SaveState::Error(
                         ErrorNotice::new(
-                            "The destination appeared during export. Both files were kept.",
+                            "The destination changed during export. Your export was saved separately.",
                             format!(
                                 "Your export is named {} in the same folder.",
                                 saved.file_name().unwrap_or_default().to_string_lossy()
@@ -124,6 +119,13 @@ impl SaveDialog {
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
+        }
+    }
+
+    /// Show save dialog. Returns Some(SaveRequest) if user confirms save.
+    pub fn show(&mut self, ctx: &egui::Context, has_processed: bool) -> Option<SaveRequest> {
+        if !self.is_open {
+            return None;
         }
 
         let mut save_request = None;
@@ -248,12 +250,17 @@ impl SaveDialog {
                                     .set_file_name(format!("volume.{}", filter_ext))
                                     .save_file()
                                 {
-                                    save_request = Some(SaveRequest::new(
+                                    match SaveRequest::new(
                                         path,
                                         self.data_type,
                                         self.format,
                                         self.hdf5_dataset_path.clone(),
-                                    ));
+                                    ) {
+                                        Ok(request) => save_request = Some(request),
+                                        Err(message) => self.state = SaveState::Error(ErrorNotice::new(
+                                            message, "Choose a regular file or a new path.",
+                                        )),
+                                    }
                                 }
                             }
                         });
@@ -266,5 +273,44 @@ impl SaveDialog {
         }
 
         save_request
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::App as _;
+    use egui::{ViewportCommand, ViewportEvent, ViewportId};
+
+    #[test]
+    fn hidden_export_vetoes_close_and_only_returns_after_success() {
+        let ctx = egui::Context::default();
+        let mut app = crate::App::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut input = egui::RawInput::default();
+        let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
+        viewport.minimized = Some(true);
+        viewport.events.push(ViewportEvent::Close);
+        let (job, tx) = ExportJob::channel(4);
+        app.save_dialog.state = SaveState::Saving(job);
+        app.save_dialog.return_to_app = true;
+        let output = ctx.run_logic(&input, |ctx| app.logic(ctx, &mut frame));
+        assert!(
+            output.viewport_commands[&ViewportId::ROOT].contains(&ViewportCommand::CancelClose)
+        );
+        tx.send(Ok(ExportStatus::Cancelled)).unwrap();
+        let output = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx, &mut frame));
+        assert!(
+            output
+                .viewport_commands
+                .values()
+                .all(|cmds| !cmds.contains(&ViewportCommand::Close))
+        );
+        let (job, tx) = ExportJob::channel(4);
+        app.save_dialog.state = SaveState::Saving(job);
+        tx.send(Ok(ExportStatus::Saved("completed.h5".into())))
+            .unwrap();
+        let output = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx, &mut frame));
+        assert!(output.viewport_commands[&ViewportId::ROOT].contains(&ViewportCommand::Close));
     }
 }
