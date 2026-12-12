@@ -18,7 +18,7 @@ const AXIAL: [f64; 6] = [0.15, 0.05, -1. / 72., -1. / 72., -1. / 72., -1. / 72.]
 
 /// Local means and their weights on the four-voxel grid.
 pub(super) struct ColumnMeans<F> {
-    pub detail: Detail<F>,
+    taper: Array2<F>,
     cells: Array3<(F, F)>,
     axial: Vec<AxialWeight<F>>,
     held: Option<Array3<F>>,
@@ -79,7 +79,7 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
             return None;
         }
         // Coherent fluctuations can masquerade as detail throughout a column's neighborhood.
-        let detail = Detail(support.mapv(|v| F::from_f64_c(1.0 - v)));
+        let taper = support.mapv(|v| F::from_f64_c(1.0 - v));
         let sigma = noise.sigma_global.to_f64()? * span.to_f64()?;
         let local = neighbor_weights(raw_half, sigma);
         support *= &local;
@@ -143,7 +143,7 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
                 }
             });
         Some(Self {
-            detail,
+            taper,
             cells: Array3::from_shape_vec((nz, ny, nx), cells).unwrap(),
             held: None,
             axial: axial_weights(&axial, 2 * rows, 2 * cols),
@@ -341,12 +341,25 @@ fn interior<F: Bm3dFloat>(raw: ArrayView3<F>, y: usize, x: usize) -> bool {
 }
 
 #[derive(Clone)]
-pub(super) struct Detail<F>(Array2<F>);
+pub(super) struct Detail<F> {
+    gain: F,
+    taper: Option<Array2<F>>,
+}
 
 impl<F: Bm3dFloat> Detail<F> {
+    pub fn new(noise: &NoiseProfile<F>, columns: Option<&ColumnMeans<F>>) -> Self {
+        Self {
+            gain: axial_confidence(&noise.autocorr),
+            taper: columns.map(|c| c.taper.clone()),
+        }
+    }
+
     pub fn at(map: Option<&Self>, y: usize, x: usize) -> F {
-        let Some(Self(weights)) = map else {
+        let Some(detail) = map else {
             return F::one();
+        };
+        let Some(weights) = &detail.taper else {
+            return detail.gain;
         };
         let (rows, cols) = weights.dim();
         let mut gain = F::zero();
@@ -355,8 +368,30 @@ impl<F: Bm3dFloat> Detail<F> {
                 gain += weights[[j, i]] * wy * wx;
             }
         }
-        gain
+        gain * detail.gain
     }
+}
+
+// Covariance of a 4³ mean, split into same-plane and cross-plane pairs
+// (Mäkinen, Azzari and Foi 2020, Eq. 7). The common normalization cancels.
+fn axial_confidence<F: Bm3dFloat>(correlation: &[[[F; 5]; 5]; 5]) -> F {
+    let pairs = [4., 6., 4., 2.];
+    let mut same = 0.;
+    let mut cross = 0.;
+    for (z, wz) in pairs.into_iter().enumerate() {
+        let sum = if z == 0 { &mut same } else { &mut cross };
+        for (y, wy) in pairs.into_iter().enumerate() {
+            for (x, wx) in pairs.into_iter().enumerate() {
+                *sum += wz * wy * wx * correlation[z][y][x].to_f64().unwrap();
+            }
+        }
+    }
+    if same <= 0. {
+        return F::zero();
+    }
+    // Wiener form (Eq. 26). Compare fractional variance inflation with
+    // the relative white-noise SD of the 6³ fine voxels in a residual mean.
+    F::from_f64_c(1. / (1. + 216. * (cross.max(0.) / same).powi(2)))
 }
 
 // Four-voxel cell centers fall at fine indices 1.5, 5.5, ...
@@ -374,6 +409,19 @@ mod tests {
     use super::*;
     use rand::{SeedableRng, rngs::StdRng};
     use rand_distr::{Distribution, StandardNormal};
+
+    #[test]
+    fn detail_confidence_counts_cross_plane_pairs() {
+        let mut r = NoiseProfile::<f64>::white(8, 1., 4, 4).autocorr;
+        r[0][0][1] = 0.25;
+        assert_eq!(axial_confidence(&r), 1.);
+        r[1][0][0] = -0.1;
+        assert_eq!(axial_confidence(&r), 1.);
+        r[1][0][0] = 0.1;
+        r[1][0][1] = 0.025;
+        let expected = 1. / (1. + 216. * 0.15_f64.powi(2));
+        assert!((axial_confidence(&r) - expected).abs() < 1e-12);
+    }
 
     fn check_columns<F: Bm3dFloat>() {
         let mut rng = StdRng::seed_from_u64(31);
@@ -403,7 +451,8 @@ mod tests {
         };
         assert!(estimate(&profile, 1).is_none());
         let mut columns = estimate(&profile, 2).expect("excess in the offset column");
-        assert_eq!(Detail::at(Some(&columns.detail), 36, 44), F::zero());
+        let detail = Detail::new(&profile, Some(&columns));
+        assert_eq!(Detail::at(Some(&detail), 36, 44), F::zero());
         let (_, out) = columns.apply(0, fine.clone(), true);
         assert_eq!(out[[48, 36, 44]], F::one());
         for contrast in [0.1, 0.2, 0.3, 0.5] {

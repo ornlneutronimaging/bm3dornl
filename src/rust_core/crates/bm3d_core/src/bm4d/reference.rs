@@ -162,7 +162,8 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         let done = (hard_count + completed).min(total.saturating_sub(pending));
         report_progress(progress, done, total)
     };
-    let detail = columns.as_ref().map(|c| &c.detail);
+    let confidence = super::columns::Detail::new(&noise, columns.as_ref());
+    let detail = adaptation.recover_detail().then_some(&confidence);
     let basic = stage(
         noisy.view(),
         noisy.view(),

@@ -83,7 +83,9 @@ first. Where that estimate agrees with the binned input on average, it
 supplies the coarse scales. Where a 3 × 3 × 3 neighborhood has a large
 mean residual, the filter favors the fine estimate and restores the
 local mean of its residual. Both adjustments taper off near detected
-noisy columns. The binned guide uses hard rejection and ordinary
+noisy columns. When noise shared between slices inflates the variance
+of a 4 × 4 × 4 mean, the filter reduces both gains across the volume.
+The binned guide uses hard rejection and ordinary
 coarse replacement. Each binning step requires at least
 32 voxels per input axis. The resulting volume must fit both stage cubes
 and have at least 256 disjoint 4 × 4 blocks per plane. For square planes

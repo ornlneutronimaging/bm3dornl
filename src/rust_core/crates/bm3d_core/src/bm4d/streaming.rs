@@ -174,7 +174,7 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
 
     // Each coarse estimate and its residual occupy one eighth of the parent volume.
     let mut columns = None;
-    let mut recomposer = if multiscale_applies(config, adaptation, shape) {
+    let pyramid = if multiscale_applies(config, adaptation, shape) {
         let even = depth / 2 * 2;
         let chunk = (slab_depth / 2).max(1) * 2;
         let mut binned = Array3::zeros((depth / 2, rows / 2, cols / 2));
@@ -202,16 +202,16 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             binned -= &coarse;
             binned
         });
-        Some(Recomposer::new(
-            coarse,
-            residual,
-            depth,
-            noise.sigma_global,
-            columns.as_ref().map(|c| c.detail.clone()),
-        ))
+        Some((coarse, residual))
     } else {
         None
     };
+    let detail = adaptation
+        .recover_detail()
+        .then(|| super::columns::Detail::new(&noise, columns.as_ref()));
+    let mut recomposer = pyramid.map(|(coarse, residual)| {
+        Recomposer::new(coarse, residual, depth, noise.sigma_global, detail.clone())
+    });
 
     let mut completed = 0;
     let mut pilot = RollingPilot::new(rows, cols, depth, slab_depth, wiener.halo);
@@ -237,7 +237,7 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
                 adapted.threshold,
                 super::reference::Pilot {
                     gains: &prior,
-                    detail: columns.as_ref().map(|c| &c.detail),
+                    detail: detail.as_ref(),
                 },
             );
             hard.run(stage, &basic, input.start, &mut completed, total, progress)
