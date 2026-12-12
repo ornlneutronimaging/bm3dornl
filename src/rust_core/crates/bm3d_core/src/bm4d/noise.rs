@@ -7,6 +7,9 @@ use crate::Bm3dFloat;
 
 use super::transforms::{dct, spatial_cube};
 
+mod support;
+use support::NoiseSamples;
+
 const GAUSSIAN_MAD_SCALE: f64 = 0.6745;
 // Asymptotic variance 1 / (4 * 0.6745^2 * phi(0.6745)^2) ≈ 5.44, times 1.5 safety factor.
 const MAD_VARIANCE_FLOOR: f64 = 8.16;
@@ -293,6 +296,7 @@ impl<F: Bm3dFloat> SpatialNoiseField<F> {
 }
 
 enum DctSpectrum {
+    ScaleOnly(f64),
     Estimated {
         sigma: f64,
         background: f64,
@@ -397,7 +401,7 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
                     .iter()
                     .map(|&v| F::from_f64_c(v.sqrt()))
                     .collect(),
-                DctSpectrum::TooFewCubes => vec![F::one(); len],
+                DctSpectrum::TooFewCubes | DctSpectrum::ScaleOnly(_) => vec![F::one(); len],
             }
         };
         Ok(())
@@ -425,6 +429,14 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
                     alpha,
                     median_active,
                 } => (sigma, background, shrunk_var, alpha, median_active),
+                DctSpectrum::ScaleOnly(sigma) => {
+                    return Ok(Self::white(
+                        depth,
+                        F::from_f64_c(sigma),
+                        hard_size,
+                        wiener_size,
+                    ));
+                }
                 DctSpectrum::TooFewCubes => {
                     let sigma = estimate_haar_streaming((depth, rows, cols), read_normalized)?;
                     return Ok(Self::white(depth, sigma, hard_size, wiener_size));
@@ -448,7 +460,9 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
                     .iter()
                     .map(|&v| F::from_f64_c(v.sqrt()))
                     .collect()),
-                DctSpectrum::TooFewCubes => Ok(vec![F::one(); size.pow(3)]),
+                DctSpectrum::TooFewCubes | DctSpectrum::ScaleOnly(_) => {
+                    Ok(vec![F::one(); size.pow(3)])
+                }
             }
         };
         let psd_hard = psd_from_size(hard_size, read_normalized)?;
@@ -472,7 +486,7 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
                 }
                 // Too few 8-voxel cubes: the lag table stays the identity.
                 DctSpectrum::TooFewCubes => {}
-                DctSpectrum::Estimated { .. } => {
+                DctSpectrum::Estimated { .. } | DctSpectrum::ScaleOnly(_) => {
                     colored = false;
                 }
             }
@@ -576,9 +590,9 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
 
 /// Estimate noise sigma in input units using 3D DCT subband MAD with constant-padding exclusion.
 ///
-/// Uses up to 16 evenly spaced slabs. Falls back to the finest Haar HHH band
-/// when an axis is shorter than four samples or yields fewer than eight cubes.
-/// Returns zero below two samples on an axis, and NaN when a coefficient is nonfinite.
+/// Samples ≤16 evenly spaced slabs. Uses steps or third differences for unsupported
+/// spectra, finest Haar HHH below eight cubes or four samples per axis.
+/// Returns zero below two samples per axis, NaN for nonfinite coefficients.
 pub fn estimate_noise_sigma_3d<F: Bm3dFloat>(volume: ArrayView3<F>) -> F {
     let (depth, rows, cols) = volume.dim();
     if depth < 2 || rows < 2 || cols < 2 {
@@ -590,7 +604,7 @@ pub fn estimate_noise_sigma_3d<F: Bm3dFloat>(volume: ArrayView3<F>) -> F {
             .unwrap_or_else(|_| F::nan());
     }
     match estimate_3d_dct_spectrum((depth, rows, cols), 4, 16, &mut read) {
-        Ok(DctSpectrum::Estimated { sigma, .. }) => {
+        Ok(DctSpectrum::Estimated { sigma, .. } | DctSpectrum::ScaleOnly(sigma)) => {
             let value = F::from_f64_c(sigma);
             if value.is_finite() { value } else { F::nan() }
         }
@@ -697,6 +711,7 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
 
     // Store each sampled cube once in a flat buffer and select subsets by cube index.
     let mut coeffs_flat = Vec::with_capacity(sampled_cubes * len);
+    let mut support = NoiseSamples::default();
     let mut active_indices = Vec::new();
     let mut quiet_indices = Vec::new();
     let mut plane_active_counts = Vec::with_capacity(samples);
@@ -734,6 +749,9 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
                         }
                     }
                 }
+                if size == 4 {
+                    support.push(&cube);
+                }
                 spatial_cube(&mut cube, basis.view(), &mut scratch);
                 if cube.iter().any(|v| !v.is_finite()) {
                     return Err("normalized sigma must be finite and nonnegative".into());
@@ -767,6 +785,11 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
         return Ok(DctSpectrum::TooFewCubes);
     }
 
+    if size == 4
+        && let Some(sigma) = support.flat_sigma([samples, gy, gx])?
+    {
+        return Ok(DctSpectrum::ScaleOnly(sigma));
+    }
     let median_active = median_usize(&mut plane_active_counts);
     let all_indices: Vec<usize>;
     let selected: &[usize] = if median_active >= MIN_PLANE_BLOCKS && quiet_indices.len() >= 64 {
@@ -807,10 +830,19 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     let v011 = (sigmas[idx(0, 1, 1)] / max_ac).powi(2);
     let s1 = (v100 + v010 + v001) / 3.0;
     let s2 = (v110 + v101 + v011) / 3.0;
-    let dc_var = (if s2 > 0.0 { s1 * s1 / s2 } else { s1 })
-        .max(v100)
-        .max(v010)
-        .max(v001);
+    // Mixed-mode power must resolve the denominator above the MAD sampling floor.
+    let unsupported = s2 <= s1 * (MAD_VARIANCE_FLOOR / count as f64).min(0.1);
+    if size == 4 {
+        let scale = support.detrended_sigma::<F>(selected)?;
+        // Smooth gradients concentrate power in the first three axial modes.
+        let low = max_ac * s1.sqrt();
+        if unsupported || scale == 0.0 || low > 4.0 * scale {
+            return Ok(DctSpectrum::ScaleOnly(scale));
+        }
+    } else if unsupported {
+        return Ok(DctSpectrum::TooFewCubes);
+    }
+    let dc_var = (s1 * s1 / s2).max(v100).max(v010).max(v001);
     sigmas[0] = max_ac * dc_var.sqrt();
     if sigmas.iter().any(|s| !s.is_finite()) {
         return Err("normalized sigma must be finite and nonnegative".into());

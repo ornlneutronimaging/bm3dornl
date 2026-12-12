@@ -8,6 +8,34 @@ import pytest
 from bm3dornl import bm4d_denoise, bm3d_rust
 
 
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize("fixture", ["wave", "quantized"])
+def test_bm4d_preserves_psnr(precision, fixture):
+    rng = np.random.default_rng(8162)
+    shape = (24, 24, 24)
+    if fixture == "wave":
+        z, y, x = np.indices(shape)
+        phase = (x + 2 * y + 3 * z) / (57 * np.sqrt(14))
+        truth = 0.5 + 0.5 * np.sin(2 * np.pi * phase)
+        noisy = truth + rng.normal(0, 0.01, shape)
+    else:
+        truth = np.full(shape, 32.0)
+        truth[4:20, 4:20, 4:20] = 100
+        truth[8:16, 8:16, 8:16] = rng.choice([10, 230], size=(8, 8, 8))
+        noisy = np.rint(truth + rng.normal(0, 0.2, shape))
+    noisy = noisy.astype(precision)
+    estimate = (
+        bm3d_rust.estimate_noise_sigma_3d_rust
+        if precision == "float32"
+        else bm3d_rust.estimate_noise_sigma_3d_rust_f64
+    )
+    sigma = estimate(noisy)
+    assert sigma == pytest.approx((noisy - truth).std(), rel=0.2)
+    for supplied in (None, sigma):
+        out = bm4d_denoise(noisy, precision=precision, sigma=supplied)
+        assert np.mean((out - truth) ** 2) <= np.mean((noisy - truth) ** 2)
+
+
 def test_bm4d_precision_parity_and_slabs():
     noisy = np.random.default_rng(42).normal(2.0, 0.2, (9, 8, 7))[:, ::-1, :]
     options = dict(sigma=0.2, search_window=3, max_matches=4, profile="modified")
