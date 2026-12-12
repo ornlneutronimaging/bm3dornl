@@ -186,6 +186,36 @@ fn new_export_uses_the_same_mode_as_a_regular_file() {
 
 #[cfg(unix)]
 #[test]
+fn replaces_write_only_file_without_truncating_it_at_selection() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let volume = Volume3D::new(Array3::from_elem((3, 4, 5), 0.25));
+    for format in [SaveFormat::Tiff, SaveFormat::Hdf5] {
+        let path = dir.path().join(format.extension());
+        std::fs::write(&path, b"original").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).unwrap();
+        let request = SaveRequest::new(
+            path.clone(),
+            SaveDataType::Processed,
+            format,
+            "/data".into(),
+        )
+        .unwrap();
+        assert_eq!(path.metadata().unwrap().len(), b"original".len() as u64);
+        let result = export(request, &volume, Some(&volume), &Progress::default()).unwrap();
+        assert_eq!(result, ExportStatus::Saved(path.clone()));
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o200);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let saved = match format {
+            SaveFormat::Tiff => load_tiff_stack(&path).unwrap(),
+            SaveFormat::Hdf5 => crate::data::load_hdf5_dataset(&path, "/data").unwrap(),
+        };
+        assert_eq!(saved.raw_data(), volume.raw_data());
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn replacement_preserves_shared_file_mode() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();

@@ -61,7 +61,7 @@ impl SaveRequest {
                 return Err("The export destination is not a regular file.".into());
             }
             Ok(_) => Some(
-                Handle::from_path(&path)
+                file_identity(&path)
                     .map_err(|e| format!("Cannot verify the selected file. {e}"))?,
             ),
         };
@@ -114,9 +114,22 @@ impl SaveRequest {
     }
 }
 
+fn file_identity(path: &Path) -> io::Result<Handle> {
+    match Handle::from_path(path) {
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .truncate(false)
+                .open(path)?;
+            Handle::from_file(file)
+        }
+        result => result,
+    }
+}
+
 fn matches_file(path: &Path, selected: &Handle) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_file())
-        && Handle::from_path(path).is_ok_and(|file| file == *selected)
+        && file_identity(path).is_ok_and(|file| file == *selected)
 }
 
 fn conflict(requested: PathBuf, staging: TempPath) -> Outcome {
