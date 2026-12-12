@@ -64,6 +64,11 @@ With estimated sigma, the normal profile can smooth weak detail in
 low-contrast regions near noisy columns. For correlated noise with SD
 at least 8% of the working span, averaging can extend into neighboring
 cells where block means also vary unusually strongly between planes.
+If fewer than half of the cells in a 7 × 7 neighborhood show this
+excess, the filter smooths along axis 0 over six planes on either side.
+The axial step preserves the mean at each pixel but can slightly overshoot
+at a boundary. Where excess noise covers most of the neighborhood,
+the spatial mean can also attenuate detail spanning several planes.
 
 With estimated sigma, the normal profile can filter a 2× binned volume
 first. This supplies scales of two voxels and above to reduce noise

@@ -186,8 +186,8 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         }
         None => estimate,
     };
-    if let Some(columns) = columns {
-        columns.apply(0, &mut estimate);
+    if let Some(mut columns) = columns {
+        estimate = columns.apply(0, estimate, true).1;
     }
     let estimate = finite_estimate(estimate.mapv(|value| value * range + origin))?;
     if pending == 1 {

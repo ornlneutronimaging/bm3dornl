@@ -1,4 +1,4 @@
-use ndarray::{Array2, Array3, ArrayView3, s};
+use ndarray::{Array2, Array3, ArrayView3, Axis, concatenate, s};
 use rayon::prelude::*;
 
 use super::{MEDIUM_NOISE, noise::NoiseProfile, pyramid::bin2};
@@ -13,11 +13,22 @@ const MIN_FLAGGED_BLOCKS: usize = 4;
 const MAX_PATCH_SD: f64 = 0.0125;
 const MIN_NEIGHBOR_RATIO: f64 = 1.1;
 const NEIGHBOR_RAMP: f64 = 0.1;
+// Zero first absolute moment preserves the integrated contrast of a step across the window.
+const AXIAL: [f64; 6] = [0.15, 0.05, -1. / 72., -1. / 72., -1. / 72., -1. / 72.];
 
 /// Local means and their weights on the four-voxel grid.
 pub(super) struct ColumnMeans<F> {
     cells: Array3<(F, F)>,
+    axial: Vec<AxialWeight<F>>,
+    held: Option<Array3<F>>,
     sigma: F,
+}
+
+struct AxialWeight<F> {
+    y: usize,
+    x: usize,
+    weight: F,
+    carry: [F; AXIAL.len()],
 }
 
 impl<F: Bm3dFloat> ColumnMeans<F> {
@@ -67,10 +78,32 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
             return None;
         }
         let sigma = noise.sigma_global.to_f64()? * span.to_f64()?;
-        restrict_support(raw_half, sigma, &mut support);
+        let local = neighbor_weights(raw_half, sigma);
+        support *= &local;
         // Binning can cancel alternating plane offsets detected at full resolution.
         for cell in flagged {
             support[cell] = 1.;
+        }
+        let mut axial = Array2::zeros((ny, nx));
+        for ((y, x), w) in support.indexed_iter_mut() {
+            if *w == 0.
+                || y < XY_RADIUS
+                || x < XY_RADIUS
+                || y + XY_RADIUS >= ny
+                || x + XY_RADIUS >= nx
+            {
+                *w = 0.;
+                continue;
+            }
+            let patch = local.slice(s![
+                y - XY_RADIUS..=y + XY_RADIUS,
+                x - XY_RADIUS..=x + XY_RADIUS
+            ]);
+            // A spatial mean can erase detail in a column narrower than its averaging patch.
+            if patch.iter().filter(|&&v| v > 0.).count() * 2 < patch.len() {
+                axial[[y, x]] = *w;
+                *w = 0.;
+            }
         }
         let guide = bin2(half);
         // SD of a 4³ mean in white noise, bounded on the normalized intensity scale.
@@ -82,12 +115,7 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
             .for_each(|(z, plane)| {
                 let zs = z.saturating_sub(Z_RADIUS)..(z + Z_RADIUS + 1).min(nz);
                 for ((y, x), &w) in support.indexed_iter() {
-                    if w == 0.
-                        || y < XY_RADIUS
-                        || x < XY_RADIUS
-                        || y + XY_RADIUS >= ny
-                        || x + XY_RADIUS >= nx
-                    {
+                    if w == 0. {
                         continue;
                     }
                     let patch = guide.slice(s![
@@ -113,16 +141,68 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
             });
         Some(Self {
             cells: Array3::from_shape_vec((nz, ny, nx), cells).unwrap(),
+            held: None,
+            axial: axial_weights(&axial, 2 * rows, 2 * cols),
             sigma: noise.sigma_global,
         })
     }
 
-    pub fn apply(&self, start: usize, slab: &mut Array3<F>) {
+    pub fn apply(
+        &mut self,
+        mut start: usize,
+        mut slab: Array3<F>,
+        last: bool,
+    ) -> (usize, Array3<F>) {
+        if !self.axial.is_empty() {
+            if let Some(held) = self.held.take() {
+                start -= held.dim().0;
+                slab = concatenate(Axis(0), &[held.view(), slab.view()]).expect("same plane shape");
+            }
+            let end = slab.dim().0;
+            let ready = if last {
+                end
+            } else {
+                end.saturating_sub(AXIAL.len())
+            };
+            let kernel = AXIAL.map(F::from_f64_c);
+            for AxialWeight {
+                y,
+                x,
+                weight,
+                carry,
+            } in &mut self.axial
+            {
+                let mut line = slab.slice_mut(s![.., *y, *x]);
+                for i in 0..ready {
+                    let mut change = carry[0];
+                    carry.rotate_left(1);
+                    carry[AXIAL.len() - 1] = F::zero();
+                    for (j, &factor) in kernel.iter().take(end - i - 1).enumerate() {
+                        let diff = line[i + j + 1] - line[i];
+                        let gain = (F::from_f64_c(3.) - diff.abs() / self.sigma)
+                            .clamp(F::zero(), F::one());
+                        // The opposite increment belongs to a plane still needed unmodified.
+                        let step = *weight * factor * gain * diff;
+                        change += step;
+                        carry[j] -= step;
+                    }
+                    line[i] += change;
+                }
+            }
+            if !last {
+                self.held = Some(slab.slice(s![ready.., .., ..]).to_owned());
+                slab = slab.slice_move(s![..ready, .., ..]);
+            }
+        }
+        self.apply_spatial(start, &mut slab);
+        (start, slab)
+    }
+
+    fn apply_spatial(&self, start: usize, slab: &mut Array3<F>) {
         let (nz, ny, nx) = self.cells.dim();
         let (_, rows, cols) = slab.dim();
-        slab.as_slice_mut()
-            .expect("contiguous recomposed planes")
-            .par_chunks_mut(rows * cols)
+        let data = slab.as_slice_mut().expect("contiguous recomposed planes");
+        data.par_chunks_mut(rows * cols)
             .enumerate()
             .for_each(|(dz, plane)| {
                 let zs = taps::<F>(start + dz, nz);
@@ -156,8 +236,8 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
 }
 
 // Distance alone cannot distinguish a faint structure from a noisy column's surroundings.
-fn restrict_support<F: Bm3dFloat>(raw: ArrayView3<F>, sigma: f64, support: &mut Array2<f64>) {
-    let (ny, nx) = support.dim();
+fn neighbor_weights<F: Bm3dFloat>(raw: ArrayView3<F>, sigma: f64) -> Array2<f64> {
+    let (ny, nx) = (raw.dim().1 / 2, raw.dim().2 / 2);
     let depth = raw.dim().0;
     let mut energy = vec![0.; ny * nx];
     energy.par_chunks_mut(nx).enumerate().for_each(|(y, row)| {
@@ -200,12 +280,46 @@ fn restrict_support<F: Bm3dFloat>(raw: ArrayView3<F>, sigma: f64, support: &mut 
             .1
             .max(1.)
     };
-    for ((y, x), w) in support.indexed_iter_mut() {
-        if *w > 0. && y > 0 && x > 0 && y + 1 < ny && x + 1 < nx {
+    Array2::from_shape_fn((ny, nx), |(y, x)| {
+        if y > 0 && x > 0 && y + 1 < ny && x + 1 < nx {
             let ratio = local_sd(y, x) / background;
-            *w *= ((ratio - MIN_NEIGHBOR_RATIO) / NEIGHBOR_RAMP).clamp(0., 1.);
+            ((ratio - MIN_NEIGHBOR_RATIO) / NEIGHBOR_RAMP).clamp(0., 1.)
+        } else {
+            0.
+        }
+    })
+}
+
+fn axial_weights<F: Bm3dFloat>(
+    grid: &Array2<f64>,
+    rows: usize,
+    cols: usize,
+) -> Vec<AxialWeight<F>> {
+    let (ny, nx) = grid.dim();
+    let mut weights = Vec::new();
+    if !grid.iter().any(|&v| v > 0.) {
+        return weights;
+    }
+    for y in 0..rows {
+        let ys = taps::<f64>(y, ny);
+        for x in 0..cols {
+            let mut w = 0.;
+            for (j, wy) in ys {
+                for (i, wx) in taps::<f64>(x, nx) {
+                    w += wy * wx * grid[[j, i]];
+                }
+            }
+            if w > 0. {
+                weights.push(AxialWeight {
+                    y,
+                    x,
+                    weight: F::from_f64_c(w),
+                    carry: [F::zero(); AXIAL.len()],
+                });
+            }
         }
     }
+    weights
 }
 
 fn interior<F: Bm3dFloat>(raw: ArrayView3<F>, y: usize, x: usize) -> bool {
@@ -265,9 +379,8 @@ mod tests {
             ColumnMeans::estimate(noisy.view(), half.view(), p, F::one(), levels)
         };
         assert!(estimate(&profile, 1).is_none());
-        let columns = estimate(&profile, 2).expect("excess in the offset column");
-        let mut out = fine.clone();
-        columns.apply(0, &mut out);
+        let mut columns = estimate(&profile, 2).expect("excess in the offset column");
+        let (_, out) = columns.apply(0, fine.clone(), true);
         assert_eq!(out[[48, 36, 44]], F::one());
         for contrast in [0.1, 0.2, 0.3, 0.5] {
             let mut boxes = fine.clone();
@@ -276,23 +389,65 @@ mod tests {
                 .slice_mut(region)
                 .mapv_inplace(|v| v + F::from_f64_c(0.2 * contrast));
             let coarse = bin2(boxes.view());
-            let means = ColumnMeans::estimate(noisy.view(), coarse.view(), &profile, F::one(), 2)
-                .expect("noisy column");
+            let mut means =
+                ColumnMeans::estimate(noisy.view(), coarse.view(), &profile, F::one(), 2)
+                    .expect("noisy column");
             let before = boxes.slice(region).to_owned();
-            means.apply(0, &mut boxes);
+            let (_, boxes) = means.apply(0, boxes, true);
             assert_eq!(boxes.slice(region), before);
         }
+        assert!(!columns.axial.is_empty());
+        let mut alternating = fine.clone();
         for z in 0..97 {
-            assert!((out[[z, 36, 43]].to_f64().unwrap() - 0.25).abs() < 0.003);
+            let sign = if z % 2 == 0 { 1. } else { -1. };
+            alternating[[z, 36, 43]] += F::from_f64_c(0.02 * sign);
+        }
+        let (_, smoothed) = columns.apply(0, alternating, true);
+        let mut total = 0.;
+        for z in 0..97 {
+            let delta = (smoothed[[z, 36, 43]] - out[[z, 36, 43]]).to_f64().unwrap();
+            assert!(delta.abs() < 0.019);
+            total += delta;
             for x in 59..63 {
                 assert_eq!(out[[z, 36, x]], fine[[z, 36, x]]);
             }
         }
-        for first in (0..97).step_by(7) {
-            let planes = first..(first + 7).min(97);
-            let mut part = fine.slice(s![planes.clone(), .., ..]).to_owned();
-            columns.apply(first, &mut part);
-            assert_eq!(part, out.slice(s![planes, .., ..]));
+        assert!((total - 0.02).abs() < 1e-5);
+        for chunk in [1, 7] {
+            let mut next = 0;
+            for first in (0..97).step_by(chunk) {
+                let end = (first + chunk).min(97);
+                let part = fine.slice(s![first..end, .., ..]).to_owned();
+                let (start, part) = columns.apply(first, part, end == 97);
+                assert_eq!(start, next);
+                next += part.dim().0;
+                assert_eq!(part, out.slice(s![start..next, .., ..]));
+            }
+            assert_eq!(next, 97);
+        }
+        for first in [24, 25] {
+            for sign in [-1., 1.] {
+                let mut feature = fine.clone();
+                let region = s![first..first + 24, 36, 43];
+                let contrast = F::from_f64_c(sign * 0.02);
+                feature.slice_mut(region).mapv_inplace(|x| x + contrast);
+                let (_, result) = columns.apply(0, feature, true);
+                let recovered = (result.slice(region).sum() - out.slice(region).sum()) / contrast;
+                assert!((recovered.to_f64().unwrap() - 24.).abs() < 1e-3);
+            }
+        }
+        let mut diffuse = noisy.clone();
+        for z in 0..diffuse.dim().0 {
+            let step = F::from_f64_c(if z % 2 == 0 { 0.10 } else { -0.10 });
+            diffuse
+                .slice_mut(s![z, 10..26, 14..30])
+                .mapv_inplace(|v| v + step);
+        }
+        let mut broad =
+            ColumnMeans::estimate(diffuse.view(), half.view(), &profile, F::one(), 2).unwrap();
+        let (_, smooth) = broad.apply(0, fine.clone(), true);
+        for z in 0..97 {
+            assert!((smooth[[z, 36, 43]].to_f64().unwrap() - 0.25).abs() < 0.003);
         }
         let padded = Array3::zeros(noisy.dim());
         assert!(ColumnMeans::estimate(padded.view(), half.view(), &profile, F::one(), 2).is_none());

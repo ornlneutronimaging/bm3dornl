@@ -255,10 +255,15 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             Some(recomposer) => recomposer.push(slab),
             None => Some((output, slab)),
         };
-        if let Some((planes, mut slab)) = ready {
-            if let Some(columns) = &columns {
-                columns.apply(planes.start, &mut slab);
+        if let Some((planes, slab)) = ready {
+            let (start, slab) = match columns.as_mut() {
+                Some(columns) => columns.apply(planes.start, slab, planes.end == depth),
+                None => (planes.start, slab),
+            };
+            if slab.is_empty() {
+                continue;
             }
+            let planes = start..start + slab.dim().0;
             let slab = finite_estimate(slab.mapv_into(|value| value * span + origin))?;
             write(planes, slab)?;
         }
