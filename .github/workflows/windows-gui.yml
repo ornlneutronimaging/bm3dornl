@@ -1,0 +1,39 @@
+name: Windows GUI
+
+on:
+  pull_request:
+    branches: [main, next, qa]
+    paths:
+      - src/rust_core/crates/bm3d_gui_egui/**
+      - src/rust_core/crates/bm3d_io/**
+      - src/rust_core/Cargo.toml
+      - src/rust_core/Cargo.lock
+      - resources/bm3dornl.ico
+      - .github/workflows/windows-gui.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows-gui:
+    name: Check Windows GUI
+    runs-on: windows-latest
+    env:
+      LIBZ_SYS_STATIC: "1"
+      ZLIB_NO_VCPKG: "1"
+      RUSTFLAGS: "-C target-feature=+crt-static"
+      CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: src/rust_core
+
+      - name: Check GUI crate
+        working-directory: src/rust_core
+        run: cargo check --locked -p bm3d_gui_egui --target x86_64-pc-windows-msvc

@@ -38,6 +38,26 @@ def test_bm4d_estimates_sigma_with_default_signal_range_and_reports_progress():
     assert all(total == 54 for _, total in updates)
 
 
+def test_bm4d_tqdm_progress(monkeypatch):
+    auto = pytest.importorskip("tqdm.auto")
+    bars = []
+
+    class ProgressBar(auto.tqdm):
+        def reset(self, total=None):
+            bars.append((self.n, self))
+            super().reset(total=total)
+
+    monkeypatch.setattr(auto, "tqdm", ProgressBar)
+    volume = np.arange(8**3).reshape((8, 8, 8))
+    bm4d_denoise(volume, sigma=1.0, signal_range=512, search_window=1, progress=True)
+
+    ((planes, bar),) = bars
+    assert planes == volume.shape[0]
+    assert bar.unit == "cube"
+    assert bar.n == bar.total == 54
+    assert bar.disable
+
+
 def test_bm4d_uses_percentile_endpoints_through_public_api():
     noisy = (
         np.random.default_rng(28).integers(10, 18, size=(8, 8, 8)).astype(np.float64)

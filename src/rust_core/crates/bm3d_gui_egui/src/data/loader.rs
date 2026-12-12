@@ -145,6 +145,18 @@ pub fn load_hdf5_dataset(path: &Path, dataset_path: &str) -> Result<Volume3D, Da
     ))
 }
 
+fn read_hdf5_slab(
+    reader: &hdf5_metno::Reader<'_>,
+    planes: std::ops::Range<usize>,
+) -> hdf5_metno::Result<Array3<f32>> {
+    let region = ndarray::s![planes, .., ..];
+    reader.read_slice(region).or_else(|_| {
+        reader
+            .read_slice::<f64, _, ndarray::Ix3>(region)
+            .map(|a| a.mapv(|v| v as f32))
+    })
+}
+
 /// Load a 3D HDF5 dataset in blocks and count completed planes.
 ///
 /// Blocks align to chunk depth when the decoded block fits in 64 MiB.
@@ -180,18 +192,12 @@ fn load_hdf5_dataset_with_progress(
 
     let block = block.min((64 * 1024 * 1024 / 4 / h.max(1) / w.max(1)).max(1));
     let mut data = VolumeWriter::new()?;
+    let reader = dataset.as_reader();
     let mut i0 = 0usize;
     while i0 < n {
         let i1 = (i0 + block).min(n);
-        let region = ndarray::s![i0..i1, .., ..];
-        let slab: Array3<f32> = dataset
-            .read_slice(region)
-            .or_else(|_| {
-                dataset
-                    .read_slice::<f64, _, ndarray::Ix3>(region)
-                    .map(|a| a.mapv(|v| v as f32))
-            })
-            .map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
+        let slab =
+            read_hdf5_slab(&reader, i0..i1).map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
         data.append(
             slab.as_slice()
                 .ok_or_else(|| DataLoadError::InvalidDimensions("Non-contiguous slab".into()))?,
@@ -625,6 +631,29 @@ mod tests {
         let mut files = vec!["IMG_2.tif", "img_1.tif", "Img_10.tif"];
         files.sort_by(|a, b| natural_compare(a, b));
         assert_eq!(files, vec!["img_1.tif", "IMG_2.tif", "Img_10.tif"]);
+    }
+
+    #[test]
+    fn hdf5_slab_falls_back_to_f64_and_rejects_strings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = H5File::create(dir.path().join("types.h5")).unwrap();
+        let values = ndarray::array![[[1.0_f64, 2.0]], [[-3.5, 4.25]]];
+        let doubles = file
+            .new_dataset_builder()
+            .with_data(&values)
+            .create("values")
+            .unwrap();
+        // HDF5 can otherwise convert doubles during the first read.
+        let reader = doubles.as_reader().no_convert();
+        let slab = read_hdf5_slab(&reader, 1..2).unwrap();
+        assert_eq!(slab, ndarray::array![[[-3.5_f32, 4.25]]]);
+
+        let strings = file
+            .new_dataset::<hdf5_metno::types::FixedAscii<8>>()
+            .shape((1, 1, 1))
+            .create("labels")
+            .unwrap();
+        assert!(read_hdf5_slab(&strings.as_reader(), 0..1).is_err());
     }
 
     /// The block-wise progress loader must return exactly what the
