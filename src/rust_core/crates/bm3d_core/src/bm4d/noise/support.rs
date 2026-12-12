@@ -3,6 +3,8 @@ use super::{DctSpectrum, GAUSSIAN_MAD_SCALE, MIN_DCT_CUBES, mad_f64, median_f64}
 #[derive(Default)]
 pub(super) struct NoiseSamples {
     flat: Vec<Option<FlatCube>>,
+    face_pairs: usize,
+    face_norm: [f64; 2],
     differences: [Vec<[f64; 4]>; 3],
     paired: [Vec<[f64; 4]>; 3],
 }
@@ -49,14 +51,15 @@ impl FlatCube {
         if count <= 32 && split.is_none() {
             return None;
         }
+        let baseline = |i: usize| split.map_or(level, |(stride, pair)| pair[i / (2 * stride) % 2]);
         let mut steps = Vec::new();
         for (i, &v) in cube.iter().enumerate() {
-            let level = split.map_or(level, |(stride, pair)| pair[i / (2 * stride) % 2]);
+            let level = baseline(i);
             if v != level {
                 let isolated = [1, 4, 16].into_iter().all(|stride| {
                     matches!((i / stride) % 4, 1 | 2)
-                        && cube[i - stride] == level
-                        && cube[i + stride] == level
+                        && cube[i - stride] == baseline(i - stride)
+                        && cube[i + stride] == baseline(i + stride)
                 });
                 steps.push((v - level, isolated));
             }
@@ -67,6 +70,60 @@ impl FlatCube {
 }
 
 impl NoiseSamples {
+    // A gap wider than the combined within-material spreads separates two intensity bands.
+    pub(super) fn edge_axes(&mut self, cube: &[f64], lo: f64, hi: f64) -> [bool; 3] {
+        let mid = 0.5 * lo + 0.5 * hi;
+        let (mut lower, mut upper) = (lo, hi);
+        for &v in cube {
+            if v < mid {
+                lower = lower.max(v);
+            } else {
+                upper = upper.min(v);
+            }
+        }
+        if upper - lower <= (lower - lo) + (hi - upper) {
+            return [false; 3];
+        }
+        // Opposite faces distinguish a boundary from interleaved texture.
+        [(1, 4, 16), (4, 16, 1), (16, 1, 4)].map(|(stride, row, col)| {
+            let count = |side| {
+                (0..64)
+                    .filter(|&i| i / stride % 4 == side && cube[i] < mid)
+                    .count()
+            };
+            let delta = count(0).abs_diff(count(3));
+            if delta == 16 {
+                self.face_pairs += 1;
+                for start in [0, 3 * stride] {
+                    let norm = &mut self.face_norm[usize::from(cube[start] >= mid)];
+                    for y in 0..3 {
+                        for x in 0..3 {
+                            let i = start + y * row + x * col;
+                            // A unit-norm Haar HH contrast cancels any additive row and column trend.
+                            let hh =
+                                (cube[i] - cube[i + col]) - (cube[i + row] - cube[i + row + col]);
+                            *norm = norm.hypot(0.5 * hh);
+                        }
+                    }
+                }
+            }
+            delta >= 8
+        })
+    }
+
+    pub(super) fn face_sigma(&self) -> Option<f64> {
+        if self.face_pairs < MIN_DCT_CUBES {
+            return None;
+        }
+        let sigma =
+            self.face_norm[0].max(self.face_norm[1]) / (9.0 * self.face_pairs as f64).sqrt();
+        (sigma > 0.0).then_some(sigma)
+    }
+
+    pub(super) fn has_flat_support(&self) -> bool {
+        self.flat.iter().flatten().nth(MIN_DCT_CUBES - 1).is_some()
+    }
+
     pub(super) fn push(&mut self, cube: &[f64]) {
         self.flat.push(FlatCube::from_cube(cube));
 
@@ -186,10 +243,8 @@ impl NoiseSamples {
         &self,
         dims: [usize; 3],
         active: &[usize],
+        contiguous: bool,
     ) -> Result<Option<DctSpectrum>, String> {
-        if self.flat.iter().flatten().count() < MIN_DCT_CUBES {
-            return Ok(None);
-        }
         // When most active cubes lack a majority level, the flat sample misses the object.
         if active.len() >= MIN_DCT_CUBES
             && 2 * active.iter().filter(|&&i| self.flat[i].is_none()).count() > active.len()
@@ -199,7 +254,13 @@ impl NoiseSamples {
         let mut levels = Vec::new();
         let mut interior = 0;
         let mut sparse = 0;
-        for (entry, outside) in self.flat.iter().zip(self.exterior(dims)) {
+        // Unobserved cubes can contain a shell separating padding from the object.
+        let exterior = if contiguous {
+            self.exterior(dims)
+        } else {
+            vec![false; self.flat.len()]
+        };
+        for (entry, outside) in self.flat.iter().zip(exterior) {
             if outside {
                 continue;
             }

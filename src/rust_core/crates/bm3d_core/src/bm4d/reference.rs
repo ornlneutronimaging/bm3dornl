@@ -1368,6 +1368,35 @@ mod tests {
     }
 
     #[test]
+    fn noise_at_a_plateau_boundary() {
+        let v = Array3::from_shape_fn((8, 8, 8), |(z, y, x)| {
+            let level = if x % 4 < 2 { 0.0 } else { 1.0 };
+            if (z % 4, y % 4, x % 4) == (1, 1, 2) {
+                level + 1.0
+            } else {
+                level
+            }
+        });
+        check_estimates(&v, [0.125; 2], 1e-6);
+    }
+
+    #[test]
+    fn noise_inside_a_shell_between_sampled_slabs() {
+        let mut v = Array3::zeros((80, 28, 28));
+        v.slice_mut(s![36..76, 4..24, 4..24]).fill(50.0);
+        v.slice_mut(s![40..72, 8..20, 8..20]).fill(0.0);
+        for z in [41, 49, 61] {
+            for y in [9, 17] {
+                v[[z, y, 9]] = 1.0;
+                v[[z, y, 17]] = -1.0;
+            }
+        }
+        for values in [estimates::<f32>(&v).0, estimates::<f64>(&v).0] {
+            assert!(values.into_iter().all(|s| s > 0.0 && s < 0.1));
+        }
+    }
+
+    #[test]
     fn noise_on_correlated_ct() {
         let raw = white_noise(66, 1.0);
         for (rho, scale, expected) in [

@@ -140,6 +140,60 @@ def test_bm4d_noisy_quantized_object(precision, seed, plateau, width, mse_limit)
     assert np.mean((out - truth) ** 2) <= mse_limit
 
 
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize(
+    "shape, fill, object_mse_limit",
+    [
+        ((24, 48, 48), 0.2, 0.003),
+        ((32, 64, 64), 0.1, 0.003),
+        ((24, 48, 48), 0.5, 0.0021),
+    ],
+)
+def test_bm4d_quantized_box(precision, shape, fill, object_mse_limit):
+    coords = np.indices(shape)
+    inside = np.ones(shape, dtype=bool)
+    for axis, size in zip(coords, shape):
+        width = int(size * fill ** (1 / 3))
+        start = (size - width) // 2
+        inside &= (axis >= start) & (axis < start + width)
+    truth = np.where(inside, 100 + coords[1], 32)
+    noise = np.random.default_rng(112).normal(size=shape)
+    noisy = np.rint(truth + noise * np.where(inside, 0.325, 0.2)).astype(precision)
+    sigma = (noisy - truth)[inside].std()
+    assert _estimate(noisy) == pytest.approx(sigma, rel=0.1)
+    out = bm4d_denoise(noisy, precision=precision)
+    assert np.mean((out - truth)[inside] ** 2) < object_mse_limit
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize("start", [21, 22])
+def test_bm4d_thin_ramp_between_cube_origins(precision, start):
+    _, y, x = np.indices((24, 48, 48))
+    inside = (x >= start) & (x < 26)
+    noise = np.random.default_rng(112).normal(size=x.shape)
+    noisy = np.rint(np.where(inside, 100 + y + 0.325 * noise, 32 + 0.2 * noise))
+    assert _estimate(noisy.astype(precision)) == pytest.approx(0.35, rel=0.1)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_bm4d_uniform_rounding_noise_across_a_sphere(precision):
+    z, y, x = np.indices((64,) * 3) - 32
+    truth = np.where(x**2 + y**2 + z**2 < 21**2, 200, 40)
+    noise = np.rint(np.random.default_rng(8162).normal(0, 0.2, truth.shape))
+    assert _estimate((truth + noise).astype(precision)) == pytest.approx(
+        noise.std(), rel=0.1
+    )
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_bm4d_noise_on_curved_ramp(precision):
+    x = np.arange(32)
+    noise = np.random.default_rng(919).normal(size=(32,) * 3)
+    for amplitude in (0, 40):
+        noisy = 2 * x + amplitude * np.cos(np.pi * (x - 1.5) / 4) + noise
+        assert _estimate(noisy.astype(precision)) == pytest.approx(noise.std(), rel=0.1)
+
+
 def test_bm4d_precision_parity_and_slabs():
     noisy = np.random.default_rng(42).normal(2.0, 0.2, (9, 8, 7))[:, ::-1, :]
     options = dict(sigma=0.2, search_window=3, max_matches=4, profile="modified")
