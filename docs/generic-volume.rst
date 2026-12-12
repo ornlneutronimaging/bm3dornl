@@ -44,13 +44,43 @@ data units. Divide by the intensity range of the **whole volume** for
 Volumetric BM4D
 ---------------
 
-Use :func:`~bm3dornl.bm4d.bm4d_denoise` for additive white Gaussian noise on a
+Use :func:`~bm3dornl.bm4d.bm4d_denoise` for white or spatially correlated
+Gaussian noise on a
 volume with isotropic voxel spacing, especially if independent slice filtering
 creates visible seams in perpendicular views. BM4D matches cubes across all
 three axes. Use slice-wise Generic mode when filtering along a chosen plane.
 
 The CPU filter accepts sigma in the original data units and estimates it from
-the volume when omitted. It returns float32 by default. Automatic intensity
+the volume when omitted. The estimate follows changes of the noise level along
+axis 0 and across the volume, such as the higher noise inside a strongly
+attenuating sample in a CT reconstruction, and columns along axis 0 whose
+noise stands out, such as the rotation axis. Column detection compares
+adjacent-plane differences with the local median in 16 × 16 neighborhoods.
+A broad stripe can raise that median and escape detection. The model
+assumes the excess noise is fully correlated across affected cubes in
+one plane and independent between planes.
+
+With estimated sigma, the normal profile can smooth weak detail in
+low-contrast regions near noisy columns. For correlated noise with SD
+at least 8% of the working span, averaging can extend into neighboring
+cells where block means also vary unusually strongly between planes.
+If fewer than half of the cells in a 7 × 7 neighborhood show this
+excess, the filter smooths along axis 0 over six planes on either side.
+The axial step preserves the mean at each pixel but can slightly overshoot
+at a boundary. Where excess noise covers most of the neighborhood,
+the spatial mean can also attenuate detail spanning several planes.
+
+With estimated sigma, the normal profile can filter a 2× binned volume
+first. This supplies scales of two voxels and above to reduce noise
+correlated beyond the search window. Each binning step requires at least
+32 voxels per input axis. The resulting volume must fit both stage cubes
+and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
+this requires an input width of at least 128 voxels for the first step
+and 256 voxels in the original volume to reach the 4× binned plane.
+The coarse estimates stay
+in memory and occupy up to one seventh of the volume. A level that takes
+its coarse scales from a binned level searches 7 voxels wide unless
+``search_window`` is given. The output defaults to float32. Automatic intensity
 normalization uses the 1st and 99th percentiles. If they coincide or the
 volume has 100 voxels or fewer, normalization subtracts the volume minimum
 and divides by the full intensity span. A supplied ``signal_range`` sets the

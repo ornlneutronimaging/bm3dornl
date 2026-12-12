@@ -31,12 +31,16 @@ def test_bm4d_estimates_sigma_with_default_signal_range_and_reports_progress():
     assert np.isfinite(denoised).all()
     assert denoised.var() < noisy.var()
     assert updates[-1] == (54, 54)
-    assert [current for current, _ in updates] == sorted({current for current, _ in updates})
+    assert [current for current, _ in updates] == sorted(
+        {current for current, _ in updates}
+    )
     assert all(total == 54 for _, total in updates)
 
 
 def test_bm4d_uses_percentile_endpoints_through_public_api():
-    noisy = np.random.default_rng(28).integers(10, 18, size=(8, 8, 8)).astype(np.float64)
+    noisy = (
+        np.random.default_rng(28).integers(10, 18, size=(8, 8, 8)).astype(np.float64)
+    )
     noisy[0, 0, 0] = -100
     noisy[-1, -1, -1] = 100
     options = dict(sigma=1.0, search_window=3, precision="float64")
@@ -97,12 +101,18 @@ def test_bm4d_propagates_progress_interrupt():
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])
 def test_memmap_input_and_output_match_in_memory(tmp_path, precision):
-    volume = np.random.default_rng(8).integers(950, 1050, size=(14, 8, 7), dtype=np.uint16)
+    volume = np.random.default_rng(8).integers(
+        950, 1050, size=(14, 8, 7), dtype=np.uint16
+    )
     source_path = tmp_path / "input.npy"
     np.save(source_path, volume)
     source = np.load(source_path, mmap_mode="r")
     target = np.lib.format.open_memmap(
-        tmp_path / "output.npy", "w+", dtype=precision, shape=volume.shape, fortran_order=precision == "float64"
+        tmp_path / "output.npy",
+        "w+",
+        dtype=precision,
+        shape=volume.shape,
+        fortran_order=precision == "float64",
     )
     options = dict(search_window=3, max_matches=4, slab_depth=3, precision=precision)
     expected = bm4d_denoise(volume, **options)
@@ -155,7 +165,10 @@ def test_rejects_unidentifiable_mmap_input_without_writing(tmp_path):
     original = volume.tobytes()
     path.write_bytes(original)
     target = np.memmap(path, mode="r+", dtype=volume.dtype, shape=volume.shape)
-    with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as mapping:
+    with (
+        path.open("rb") as file,
+        mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as mapping,
+    ):
         source = np.frombuffer(mapping, dtype=volume.dtype).reshape(volume.shape)
         with pytest.raises(ValueError, match="cannot establish the backing file"):
             bm4d_denoise(source, out=target, slab_depth=3)
@@ -171,7 +184,9 @@ def test_normalization_overflow_leaves_output_untouched(tmp_path):
     target.fill(-1)
     target.flush()
     original = path.read_bytes()
-    with pytest.raises(ValueError, match="normalized volume intensities must be finite"):
+    with pytest.raises(
+        ValueError, match="normalized volume intensities must be finite"
+    ):
         bm4d_denoise(volume, out=target, sigma=0.01, signal_range=1e-10, slab_depth=3)
     assert path.read_bytes() == original
 
@@ -190,13 +205,17 @@ def test_rust_slab_io_preserves_python_exceptions(failing_callback):
     with pytest.raises(OSError, match="slab I/O failed"):
         bm3d_rust.bm4d_denoise_3d(
             (4, 4, 4),
-            slab_io=(fail if failing_callback == "read" else read,
-                     fail if failing_callback == "write" else write),
+            slab_io=(
+                fail if failing_callback == "read" else read,
+                fail if failing_callback == "write" else write,
+            ),
         )
 
 
 @pytest.mark.parametrize("value", [True, np.bool_(True)])
-@pytest.mark.parametrize("name", ["cube_size", "step_size", "search_window", "max_matches", "slab_depth"])
+@pytest.mark.parametrize(
+    "name", ["cube_size", "step_size", "search_window", "max_matches", "slab_depth"]
+)
 def test_geometry_rejects_booleans(name, value):
     with pytest.raises(ValueError, match=name):
         bm4d_denoise(np.zeros((4, 4, 4)), **{name: value})
@@ -215,3 +234,24 @@ def test_full_span_fallback_at_100_voxels():
     options = dict(sigma=2.0, search_window=3, precision="float64")
     expected = bm4d_denoise(volume - 50, signal_range=99, **options) + 50
     np.testing.assert_array_equal(bm4d_denoise(volume, **options), expected)
+
+
+def test_explicit_max_matches_and_threshold_are_preserved_in_high_noise():
+    noisy = np.random.default_rng(19).normal(0.5, 0.15, (10, 10, 10))
+    common = dict(sigma=0.15, signal_range=1.0, search_window=5, precision="float64")
+    auto = bm4d_denoise(noisy, **common)
+    capped = bm4d_denoise(noisy, max_matches=16, **common)
+    fixed_thresh = bm4d_denoise(noisy, threshold=2.7, **common)
+    assert not np.array_equal(auto, capped)
+    assert not np.array_equal(auto, fixed_thresh)
+
+
+def test_explicit_cube_size_is_preserved_under_high_colored_noise():
+    raw = np.random.default_rng(77).normal(0.0, 0.25, (18, 18, 18))
+    colored = 0.5 * raw[1:-1, 1:-1, 1:-1] + 0.35 * (
+        raw[1:-1, 1:-1, :-2] + raw[1:-1, 1:-1, 2:]
+    )
+    common = dict(signal_range=1.0, search_window=5, step_size=4, precision="float64")
+    auto = bm4d_denoise(colored, **common)
+    fixed_cube = bm4d_denoise(colored, cube_size=4, **common)
+    assert not np.array_equal(auto, fixed_cube)

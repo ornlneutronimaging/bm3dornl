@@ -13,7 +13,10 @@ use numpy::{
 };
 use pyo3::prelude::*;
 
-use bm3d_core::bm4d::{Bm4dConfig, bm4d_denoise, bm4d_denoise_streaming, estimate_noise_sigma_3d};
+use bm3d_core::bm4d::{
+    Bm4dAdaptation, Bm4dConfig, bm4d_denoise_streaming_with_adaptation,
+    bm4d_denoise_with_adaptation, estimate_noise_sigma_3d,
+};
 use bm3d_core::pipeline::check_image_size;
 use bm3d_core::{Bm3dConfig, RingRemovalMode, bm3d_ring_artifact_removal};
 use bm3d_core::{Bm3dFloat, Bm3dKernelConfig, Bm3dPlans};
@@ -1168,7 +1171,7 @@ macro_rules! bm4d_bindings {
     ($denoise:ident, $estimate:ident, $float:ty) => {
         /// Denoise a reconstructed volume using BM4D.
         #[pyfunction]
-        #[pyo3(signature = (volume, sigma=None, profile="normal", cube_size=None, step_size=3, search_window=11, max_matches=None, threshold=None, signal_range=None, slab_depth=None, progress_callback=None, *, slab_io=None))]
+        #[pyo3(signature = (volume, sigma=None, profile="normal", cube_size=None, step_size=3, search_window=None, max_matches=None, threshold=None, signal_range=None, slab_depth=None, progress_callback=None, *, slab_io=None))]
         fn $denoise<'py>(
             py: Python<'py>,
             volume: Bound<'py, PyAny>,
@@ -1176,7 +1179,7 @@ macro_rules! bm4d_bindings {
             profile: &str,
             cube_size: Option<usize>,
             step_size: usize,
-            search_window: usize,
+            search_window: Option<usize>,
             max_matches: Option<usize>,
             threshold: Option<$float>,
             signal_range: Option<$float>,
@@ -1189,6 +1192,16 @@ macro_rules! bm4d_bindings {
                 "modified" => Bm4dConfig::modified_profile(),
                 _ => return Err(pyo3::exceptions::PyValueError::new_err("profile must be 'normal' or 'modified'")),
             };
+            let is_normal = profile == "normal";
+            let adaptation = Bm4dAdaptation {
+                escalate_max_matches: is_normal && max_matches.is_none(),
+                escalate_wiener_cube_size: is_normal && cube_size.is_none(),
+                escalate_threshold: is_normal && threshold.is_none(),
+                binned_levels: if is_normal { 2 } else { 0 },
+                narrow_search: is_normal && search_window.is_none(),
+                adapt_hard_match_threshold: is_normal,
+                adapt_wiener_match_threshold: is_normal,
+            };
             config.sigma = sigma.unwrap_or(config.sigma);
             config.threshold = threshold.unwrap_or(config.threshold);
             config.signal_range = signal_range;
@@ -1196,7 +1209,7 @@ macro_rules! bm4d_bindings {
             for stage in [&mut config.hard, &mut config.wiener] {
                 stage.cube_size = cube_size.unwrap_or(stage.cube_size);
                 stage.step_size = step_size;
-                stage.search_window = search_window;
+                stage.search_window = search_window.unwrap_or(stage.search_window);
                 stage.max_matches = max_matches.unwrap_or(stage.max_matches);
             }
             if let Some((reader, writer)) = slab_io {
@@ -1208,9 +1221,10 @@ macro_rules! bm4d_bindings {
                         *io_error.borrow_mut() = Some(error);
                         "BM4D slab callback failed".to_string()
                     };
-                    let result = bm4d_denoise_streaming(
+                    let result = bm4d_denoise_streaming_with_adaptation(
                         shape,
                         &config,
+                        adaptation,
                         progress.as_deref(),
                         |range| Python::attach(|py| {
                             let slab = reader.call1(py, (range.start, range.end)).map_err(save_error)?;
@@ -1233,12 +1247,12 @@ macro_rules! bm4d_bindings {
             let volume = volume.extract::<PyReadonlyArray3<'_, $float>>()?.as_array().to_owned();
             let output = py.detach(|| {
                 let progress = progress_callback.map(make_progress_fn);
-                bm4d_denoise(volume.view(), &config, progress.as_deref())
+                bm4d_denoise_with_adaptation(volume.view(), &config, adaptation, progress.as_deref())
             });
             Ok(Some(map_stack_error(output)?.into_pyarray(py)))
         }
 
-        /// Estimate white-noise sigma in the volume's intensity units.
+        /// Estimate noise sigma in the volume's intensity units.
         #[pyfunction]
         fn $estimate(py: Python<'_>, volume: PyReadonlyArray3<'_, $float>) -> $float {
             let volume = volume.as_array().to_owned();

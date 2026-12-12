@@ -260,7 +260,7 @@ def test_bm4d_denoise_defaults():
         "profile": "normal",
         "cube_size": None,
         "step_size": 3,
-        "search_window": 11,
+        "search_window": None,
         "max_matches": None,
         "threshold": None,
         "signal_range": None,
@@ -276,7 +276,11 @@ def test_bm4d_denoise_defaults():
             for key, parameter in inspect.signature(binding).parameters.items()
             if parameter.default is not inspect.Parameter.empty
         } == {
-            **{key: value for key, value in defaults.items() if key not in ("precision", "progress", "out")},
+            **{
+                key: value
+                for key, value in defaults.items()
+                if key not in ("precision", "progress", "out")
+            },
             "progress_callback": None,
             "slab_io": None,
         }

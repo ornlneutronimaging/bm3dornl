@@ -36,6 +36,36 @@ pub(super) fn dct<F: Bm3dFloat>(size: usize) -> Array2<F> {
     })
 }
 
+fn bessel_i0(x: f64) -> f64 {
+    let quarter_sq = 0.25 * x * x;
+    let mut term = 1.0;
+    let mut sum = 1.0;
+    for k in 1..=18 {
+        term *= quarter_sq / ((k * k) as f64);
+        sum += term;
+    }
+    sum
+}
+
+/// Separable 3D Kaiser window (Dabov et al. 2007, Eq. 10).
+pub(super) fn kaiser_window_3d<F: Bm3dFloat>(size: usize, beta: f64) -> ndarray::Array3<F> {
+    if size <= 1 {
+        let n = size.max(1);
+        return ndarray::Array3::from_elem((n, n, n), F::one());
+    }
+    let denom = bessel_i0(beta);
+    let span = (size - 1) as f64;
+    let weights_1d: Vec<f64> = (0..size)
+        .map(|i| {
+            let t = 2.0 * (i as f64) / span - 1.0;
+            bessel_i0(beta * (1.0 - t * t).max(0.0).sqrt()) / denom
+        })
+        .collect();
+    ndarray::Array3::from_shape_fn((size, size, size), |(z, y, x)| {
+        F::from_f64_c(weights_1d[z] * weights_1d[y] * weights_1d[x])
+    })
+}
+
 /// Apply separable orthonormal transforms to (match, z, y, x).
 pub(super) fn transform<F: Bm3dFloat>(
     coefficients: &mut Array4<F>,
@@ -86,6 +116,13 @@ pub(super) fn spatial_cube<F: Bm3dFloat>(cube: &mut [F], basis: ArrayView2<F>, s
         spatial_axis_4::<_, 1>(cube, &matrix);
         return;
     }
+    if size == 5 {
+        let matrix = [0, 1, 2, 3, 4].map(|row| [0, 1, 2, 3, 4].map(|col| basis[[row, col]]));
+        spatial_axis_5::<_, 25>(cube, &matrix);
+        spatial_axis_5::<_, 5>(cube, &matrix);
+        spatial_axis_5::<_, 1>(cube, &matrix);
+        return;
+    }
     for stride in [size * size, size, 1] {
         for start in (0..cube.len()).step_by(stride * size) {
             for offset in 0..stride {
@@ -121,6 +158,29 @@ fn spatial_axis_4<F: Bm3dFloat, const STRIDE: usize>(cube: &mut [F], basis: &[[F
                     + row[1] * input[1]
                     + row[2] * input[2]
                     + row[3] * input[3];
+            }
+        }
+    }
+}
+
+#[inline]
+fn spatial_axis_5<F: Bm3dFloat, const STRIDE: usize>(cube: &mut [F], basis: &[[F; 5]; 5]) {
+    for block in cube.chunks_exact_mut(STRIDE * 5) {
+        for i in 0..STRIDE {
+            let input = [
+                block[i],
+                block[i + STRIDE],
+                block[i + 2 * STRIDE],
+                block[i + 3 * STRIDE],
+                block[i + 4 * STRIDE],
+            ];
+            for (j, row) in basis.iter().enumerate() {
+                block[i + j * STRIDE] = F::zero()
+                    + row[0] * input[0]
+                    + row[1] * input[1]
+                    + row[2] * input[2]
+                    + row[3] * input[3]
+                    + row[4] * input[4];
             }
         }
     }

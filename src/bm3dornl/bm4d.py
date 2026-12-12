@@ -1,4 +1,4 @@
-"""Volumetric denoising for additive white Gaussian noise."""
+"""Volumetric denoising for additive Gaussian noise."""
 
 from mmap import mmap
 from operator import index
@@ -19,7 +19,12 @@ def _backing_memmap(array):
 
     if array is None or isinstance(array, (bytes, bytearray)):
         return None
-    if isinstance(array, mmap) and mapping is not None and array is mapping._mmap and not array.closed:
+    if (
+        isinstance(array, mmap)
+        and mapping is not None
+        and array is mapping._mmap
+        and not array.closed
+    ):
         return mapping
     raise ValueError("cannot establish the backing file of the input or output buffer")
 
@@ -30,7 +35,7 @@ def bm4d_denoise(
     profile="normal",
     cube_size=None,
     step_size=3,
-    search_window=11,
+    search_window=None,
     max_matches=None,
     threshold=None,
     signal_range=None,
@@ -42,6 +47,10 @@ def bm4d_denoise(
 ):
     """Denoise a 3D volume by matching and filtering cubes with CPU BM4D.
 
+    With estimated sigma, the normal profile first filters and stores a 2×
+    binned volume if each input axis spans ≥32 voxels, both stage cubes fit
+    after binning and each binned plane holds ≥256 disjoint 4×4 blocks.
+
     Parameters
     ----------
     volume : array_like
@@ -50,21 +59,31 @@ def bm4d_denoise(
         Keep the input unchanged until filtering completes. When using out,
         the backing store of any input buffer must be identifiable.
     sigma : float or None
-        White-noise standard deviation in data units. None or zero estimates
-        sigma from the volume. A zero estimate leaves the volume unchanged.
+        Noise SD in data units. None or zero estimates the noise level,
+        spatial variation and 3D spectrum, using a scalar Haar white-noise
+        estimate for short volumes. A zero estimate returns the input unchanged.
     profile : {"normal", "modified"}
         Selects the stage defaults from Table I of Maggioni et al. (2013).
+        For estimated correlated noise ≥ 0.08 of the working span,
+        the normal profile can soften weak detail near noisy columns
+        along axis 0.
     cube_size : int or None
-        Cube edge length for both stages, a power of two. None uses 4 for
-        both normal stages and 4 and 5 for the modified stages.
+        Power-of-two edge for both stages. None selects 4 and 5 for modified,
+        or 4 and 4 for normal. Normal raises the second edge to 5 for
+        correlated noise with SD ≥ 0.14 of the working span.
     step_size : int
         Reference cube spacing, from 1 through the smallest stage cube size.
-    search_window : int
-        Positive odd edge length of the search cube.
+    search_window : int or None
+        Positive odd edge length of the search cube. None uses 11, and 7
+        where the 2x binned volume is filtered first.
     max_matches : int or None
-        Positive cap on group size. None uses the selected profile's caps.
+        Positive cap on group size. None uses the profile caps (16 and 32 for
+        normal, raising stage one to 32 when sigma over the working intensity
+        span reaches 0.08; 32 for both modified stages).
     threshold : float or None
-        Nonnegative hard-threshold multiplier. None uses the profile default.
+        Nonnegative hard-threshold multiplier. None uses the profile default
+        (2.7 for normal, rising to 2.8 when sigma over the working intensity
+        span reaches 0.08; 2.8 for modified).
     signal_range : float or None
         Positive intensity span in data units, anchored at zero. With None,
         the 1st and 99th percentiles set the normalization endpoints.
@@ -116,7 +135,7 @@ def bm4d_denoise(
         "slab_depth": slab_depth,
     }
     for name, value in geometry.items():
-        if value is None and name in ("cube_size", "max_matches", "slab_depth"):
+        if value is None and name != "step_size":
             continue
         if isinstance(value, (bool, np.bool_)):
             raise ValueError(f"{name} must be a positive integer")
@@ -137,7 +156,11 @@ def bm4d_denoise(
         if not (out.flags.c_contiguous or out.flags.f_contiguous):
             raise ValueError("out must be C- or Fortran-contiguous")
         destination = _backing_memmap(out)
-        if destination is None or not out.flags.writeable or destination.mode not in ("r+", "w+"):
+        if (
+            destination is None
+            or not out.flags.writeable
+            or destination.mode not in ("r+", "w+")
+        ):
             raise ValueError("out must be a writable memmap backed by a writable file")
         if out.shape != volume.shape or out.dtype != np.dtype(precision):
             raise ValueError("out must match the input shape and selected dtype")
@@ -148,7 +171,9 @@ def bm4d_denoise(
             try:
                 overlaps = samefile(source.filename, destination.filename)
             except OSError as exc:
-                raise ValueError("cannot establish that input and out use separate files") from exc
+                raise ValueError(
+                    "cannot establish that input and out use separate files"
+                ) from exc
             if overlaps:
                 raise ValueError("out must use a separate file from the input")
 

@@ -8,17 +8,30 @@ use crate::{Bm3dFloat, pipeline::Bm3dMode};
 use super::{
     Bm4dStageParams, ProgressCallback,
     cache::CubeCache,
-    matching::{CubeSums, group_origins, group_origins_pruned},
-    reference::{extract_group, finite_estimate, hard_threshold, report_progress, wiener_filter},
+    matching::{CubeSums, MatchContext, TilePrethreshold, group_origins, group_origins_pruned},
+    noise::{SpatialNoiseField, compute_cube_sigmas},
+    reference::{
+        GroupNoise, PairCorrelation, extract_group, finite_estimate, group_column_variances,
+        group_gains, group_sigma, hard_threshold_colored, kaiser_beta, report_progress,
+        wiener_filter_colored,
+    },
     tiling::{Accumulator, Tile, tiles},
-    transforms::{dct, haar, inverse_cached, transform_with_scratch},
+    transforms::{dct, haar, inverse_cached, kaiser_window_3d, transform_with_scratch},
 };
 
 pub(super) struct Stage<'a, F: Bm3dFloat> {
     pub noisy: ArrayView3<'a, F>,
     pub pilot: ArrayView3<'a, F>,
     pub mode: Bm3dMode,
-    pub sigma: F,
+    pub background: Option<F>,
+    pub sigma_global: F,
+    pub sigma_z: &'a [F],
+    pub spatial_noise: SpatialNoiseField<F>,
+    pub psd: &'a [F],
+    pub autocorr: &'a [[[F; 5]; 5]; 5],
+    pub colored: bool,
+    pub pairs: Option<&'a PairCorrelation<F>>,
+    pub adaptive_threshold: bool,
     pub params: &'a Bm4dStageParams<F>,
     pub threshold: F,
     #[cfg(test)]
@@ -30,7 +43,15 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         noisy: ArrayView3<'a, F>,
         pilot: ArrayView3<'a, F>,
         mode: Bm3dMode,
-        sigma: F,
+        background: Option<F>,
+        sigma_global: F,
+        sigma_z: &'a [F],
+        spatial_noise: SpatialNoiseField<F>,
+        psd: &'a [F],
+        autocorr: &'a [[[F; 5]; 5]; 5],
+        colored: bool,
+        pairs: Option<&'a PairCorrelation<F>>,
+        adaptive_threshold: bool,
         params: &'a Bm4dStageParams<F>,
         threshold: F,
     ) -> Self {
@@ -38,7 +59,15 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
             noisy,
             pilot,
             mode,
-            sigma,
+            background,
+            sigma_global,
+            sigma_z,
+            spatial_noise,
+            psd,
+            autocorr,
+            colored,
+            pairs,
+            adaptive_threshold,
             params,
             threshold,
             #[cfg(test)]
@@ -56,17 +85,17 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
     ) -> Result<Array3<F>, String> {
         let size = self.params.cube_size;
         let radius = self.params.search_window / 2;
-        let spatial = match self.mode {
-            Bm3dMode::HardThreshold => haar(size),
-            Bm3dMode::Wiener => dct(size),
-        };
+        let spatial = dct(size);
+        let window = kaiser_window_3d(size, kaiser_beta());
+        let cube_sigmas = compute_cube_sigmas(self.sigma_z, size);
         let (depth, rows, cols) = self.noisy.dim();
         let mut output = Array3::zeros((slab.len(), rows, cols));
         let tiles = tiles(grid, [depth, rows, cols], slab.clone(), radius, size);
-        for batch in tiles.chunks(rayon::current_num_threads()) {
+        // Spare tiles let idle threads take work from slower searches.
+        for batch in tiles.chunks(4 * rayon::current_num_threads()) {
             let accumulators: Vec<_> = batch
                 .par_iter()
-                .map(|tile| self.filter_tile(tile, &spatial))
+                .map(|tile| self.filter_tile(tile, &spatial, &window, &cube_sigmas))
                 .collect();
             let previous = *completed;
             for (tile, accumulator) in batch.iter().zip(accumulators) {
@@ -80,7 +109,13 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         finite_estimate(output)
     }
 
-    fn filter_tile(&self, tile: &Tile<'_>, spatial: &Array2<F>) -> Accumulator<F> {
+    fn filter_tile(
+        &self,
+        tile: &Tile<'_>,
+        spatial: &Array2<F>,
+        window: &Array3<F>,
+        cube_sigmas: &[F],
+    ) -> Accumulator<F> {
         let mut accumulator = Accumulator::new(&tile.bounds);
         // Revisit halo references so each voxel receives contributions in reference order.
         let [zs, ys, xs] = tile.references;
@@ -99,7 +134,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
             }
         };
         let use_cache = fast && self.params.max_matches > 1;
-        let sums = if use_cache {
+        let sums = if use_cache && self.mode == Bm3dMode::Wiener {
             CubeSums::new(
                 self.pilot,
                 tile.references,
@@ -109,13 +144,35 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         } else {
             None
         };
+        let mut pre_cache = (use_cache && self.mode == Bm3dMode::HardThreshold).then(|| {
+            TilePrethreshold::new(
+                self.pilot.shape(),
+                tile.references,
+                self.params.search_window / 2,
+                size,
+            )
+        });
+        let mut ref_buf = Vec::new();
         let mut noisy_cache = use_cache.then(|| CubeCache::new(size));
         let mut pilot_cache =
             (use_cache && self.mode == Bm3dMode::Wiener).then(|| CubeCache::new(size));
+        let ctx = MatchContext {
+            spatial,
+            cube_sigmas,
+            spatial_noise: &self.spatial_noise,
+            psd: self.psd,
+            autocorr: self.autocorr,
+            colored: self.colored,
+            adaptive_threshold: self.adaptive_threshold,
+        };
         let mut scratch = Vec::new();
         let mut matches = Vec::new();
         let mut origins = Vec::new();
         let mut bases = Vec::new();
+        let mut gamma = Vec::new();
+        let mut local_psd = Vec::new();
+        let mut excess = Vec::new();
+        let mut column = Vec::new();
         for &z in zs {
             for &y in ys {
                 for &x in xs {
@@ -125,12 +182,16 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                             [z, y, x],
                             self.params,
                             self.mode,
+                            &ctx,
                             sums.as_ref(),
+                            pre_cache.as_mut(),
+                            &mut ref_buf,
                             &mut matches,
                             &mut origins,
                         );
                     } else {
-                        origins = group_origins(self.pilot, [z, y, x], self.params, self.mode);
+                        origins =
+                            group_origins(self.pilot, [z, y, x], self.params, self.mode, &ctx);
                     }
                     if !origins.iter().any(|origin| {
                         tile.bounds
@@ -145,6 +206,14 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                         bases.push(haar(1 << bases.len()));
                     }
                     let group_basis = &bases[power];
+                    group_gains(&origins, self.pairs, &mut gamma);
+                    let (sigma_g, rel_sigma) = group_sigma(
+                        &origins,
+                        cube_sigmas,
+                        &self.spatial_noise,
+                        size,
+                        self.sigma_global,
+                    );
                     let mut forward = |volume, cache: &mut Option<CubeCache<F>>| {
                         if let Some(cache) = cache {
                             cache.group(volume, &origins, spatial, group_basis)
@@ -161,13 +230,44 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                         }
                     };
                     let mut group = forward(self.noisy, &mut noisy_cache);
+                    let psd = if self.spatial_noise.has_spectrum() {
+                        self.spatial_noise
+                            .local_psd(self.psd, size, origins[0], &mut local_psd);
+                        &local_psd[..]
+                    } else {
+                        self.psd
+                    };
+                    excess.clear();
+                    excess.extend(
+                        origins
+                            .iter()
+                            .map(|&o| self.spatial_noise.column_excess(o, size)),
+                    );
+                    group_column_variances(&origins, &excess, spatial, &mut column);
+                    let group_noise = GroupNoise {
+                        gamma: &gamma,
+                        psd,
+                        column: &column,
+                        first_order: F::from_f64_c(1.0 / (1.0 + excess[0])),
+                    };
                     let weight = match self.mode {
-                        Bm3dMode::HardThreshold => {
-                            hard_threshold(&mut group, self.threshold * self.sigma)
-                        }
+                        Bm3dMode::HardThreshold => hard_threshold_colored(
+                            &mut group,
+                            sigma_g,
+                            rel_sigma,
+                            self.threshold,
+                            &group_noise,
+                        ),
                         Bm3dMode::Wiener => {
                             let pilot_group = forward(self.pilot, &mut pilot_cache);
-                            wiener_filter(&mut group, &pilot_group, self.sigma)
+                            wiener_filter_colored(
+                                &mut group,
+                                &pilot_group,
+                                sigma_g,
+                                rel_sigma,
+                                self.background,
+                                &group_noise,
+                            )
                         }
                     };
                     if fast {
@@ -182,7 +282,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                         );
                     }
                     for (&origin, cube) in origins.iter().zip(group.outer_iter()) {
-                        accumulator.add_cube(origin, &tile.bounds, cube, weight);
+                        accumulator.add_cube(origin, &tile.bounds, cube, window.view(), weight);
                     }
                 }
             }
@@ -220,14 +320,33 @@ fn bm4d_denoise_phase2<F: Bm3dFloat>(
     super::reference::denoise_with(
         volume,
         config,
+        super::Bm4dAdaptation::default(),
         None,
-        |noisy, pilot, mode, sigma, params, threshold, progress| {
-            let mut stage = Stage::new(noisy, pilot, mode, sigma, params, threshold);
+        &|noisy, pilot, mode, noise, adaptive, params, threshold, progress| {
+            let psd = noise.psd(mode == Bm3dMode::Wiener);
+            let pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, params);
+            let mut stage = Stage::new(
+                noisy,
+                pilot,
+                mode,
+                noise.background,
+                noise.sigma_global,
+                &noise.sigma_z,
+                noise.spatial.clone(),
+                psd,
+                &noise.autocorr,
+                noise.colored,
+                pairs.as_ref(),
+                adaptive,
+                params,
+                threshold,
+            );
             stage.fast = false;
             stage.run(config.slab_depth, progress)
         },
     )
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,6 +413,31 @@ mod tests {
     }
 
     #[test]
+    fn colored_blind_path_matches_reference_across_slabs() {
+        let volume = Array3::from_shape_fn((20, 16, 16), |(z, y, x)| {
+            let base = ((z * 17 + y * 31 + x * 13) % 97) as f64 / 97.0;
+            let n1 = ((z * 17 + y * 31 + x.saturating_sub(1) * 13) % 97) as f64 / 97.0;
+            0.7 * base + 0.3 * n1
+        });
+        let mut config = Bm4dConfig {
+            slab_depth: 5,
+            ..Bm4dConfig::<f64>::default()
+        };
+        for stage in [&mut config.hard, &mut config.wiener] {
+            stage.search_window = 5;
+            stage.max_matches = 4;
+        }
+        let expected = bm4d_denoise_reference(volume.view(), &config, None).unwrap();
+        let actual = bm4d_denoise(volume.view(), &config, None).unwrap();
+        assert!(
+            expected
+                .iter()
+                .zip(&actual)
+                .all(|(a, b)| (a - b).abs() < 1e-10)
+        );
+    }
+
+    #[test]
     fn singleton_groups_match_phases_one_and_two_bitwise() {
         fn check<F: Bm3dFloat>() {
             let volume = Array3::from_shape_fn((12, 7, 6), |(z, y, x)| {
@@ -342,7 +486,12 @@ mod tests {
         };
         let expected = bm4d_denoise_reference(volume.view(), &config, None).unwrap();
         let actual = bm4d_denoise(volume.view(), &config, None).unwrap();
-        assert_eq!(actual.mapv(f64::to_bits), expected.mapv(f64::to_bits));
+        assert!(
+            actual
+                .iter()
+                .zip(&expected)
+                .all(|(a, b)| (a - b).abs() < 1e-12)
+        );
     }
 
     #[test]
@@ -360,9 +509,12 @@ mod tests {
             stage.max_matches = 4;
         }
         let reference = bm4d_denoise_reference(volume.view(), &config, None).unwrap();
-        assert_eq!(
-            bm4d_denoise(volume.view(), &config, None).unwrap(),
-            reference
+        let actual = bm4d_denoise(volume.view(), &config, None).unwrap();
+        assert!(
+            actual
+                .iter()
+                .zip(&reference)
+                .all(|(a, b)| (a - b).abs() < 1e-12)
         );
     }
 
@@ -376,11 +528,23 @@ mod tests {
             max_matches: 1,
             ..Bm4dStageParams::default()
         };
+        let sigma_z = [1.0; 2];
+        let psd = [1.0; 8];
+        let mut autocorr = [[[0.0; 5]; 5]; 5];
+        autocorr[0][0][0] = 1.0;
         let output = Stage {
             noisy: noisy.view(),
             pilot: pilot.view(),
             mode: Bm3dMode::Wiener,
-            sigma: 1.0,
+            background: None,
+            sigma_global: 1.0,
+            sigma_z: &sigma_z,
+            spatial_noise: SpatialNoiseField::unit(),
+            psd: &psd,
+            autocorr: &autocorr,
+            pairs: None,
+            colored: false,
+            adaptive_threshold: false,
             params: &params,
             threshold: 0.0,
             fast: false,

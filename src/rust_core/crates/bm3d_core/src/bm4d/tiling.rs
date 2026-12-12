@@ -4,7 +4,6 @@ use ndarray::{Array3, ArrayView3, ArrayViewMut3, Zip, s};
 
 use crate::Bm3dFloat;
 
-// Wider in-plane tiles share more candidates and repeat less halo work.
 const TILE_REFERENCES: [usize; 3] = [8, 16, 16];
 
 pub(super) struct Tile<'a> {
@@ -33,8 +32,18 @@ pub(super) fn tiles(
     size: usize,
 ) -> Vec<Tile<'_>> {
     let halo = radius.saturating_add(size - 1);
+    // Narrow searches leave more room for shared z halos in the prethreshold cache.
+    let z_count = if radius <= 3 && slab.len() <= 32 {
+        16
+    } else {
+        TILE_REFERENCES[0]
+    };
     let [zs, ys, xs] = [
-        tile_bounds(&grid[0], slab, TILE_REFERENCES[0]),
+        tile_bounds(
+            &grid[0][grid[0].partition_point(|&z| z < slab.start)..],
+            slab,
+            z_count,
+        ),
         tile_bounds(&grid[1], 0..shape[1], TILE_REFERENCES[1]),
         tile_bounds(&grid[2], 0..shape[2], TILE_REFERENCES[2]),
     ];
@@ -88,6 +97,7 @@ impl<F: Bm3dFloat> Accumulator<F> {
         origin: [usize; 3],
         bounds: &[Range<usize>; 3],
         cube: ArrayView3<F>,
+        window: ArrayView3<F>,
         weight: F,
     ) {
         let size = cube.dim().0;
@@ -99,20 +109,26 @@ impl<F: Bm3dFloat> Accumulator<F> {
         }
         let local = [0, 1, 2].map(|axis| bounds[axis].start);
         let [z, y, x] = origin;
-        let source = cube.slice(s![
+        let sub = s![
             zs.start - z..zs.end - z,
             ys.start - y..ys.end - y,
             xs.start - x..xs.end - x
-        ]);
+        ];
+        let source = cube.slice(sub);
+        let taper = window.slice(sub);
         let destination = self.sums.slice_mut(s![
             zs.start - local[0]..zs.end - local[0],
             ys.start - local[1]..ys.end - local[1],
             xs.start - local[2]..xs.end - local[2]
         ]);
-        Zip::from(destination).and(source).for_each(|cell, &value| {
-            cell.0 += weight * value;
-            cell.1 += weight;
-        });
+        Zip::from(destination)
+            .and(source)
+            .and(taper)
+            .for_each(|cell, &value, &win| {
+                let w = weight * win;
+                cell.0 += w * value;
+                cell.1 += w;
+            });
     }
 
     pub fn finish(
