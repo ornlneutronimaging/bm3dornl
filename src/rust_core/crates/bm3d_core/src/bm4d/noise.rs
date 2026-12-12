@@ -296,7 +296,10 @@ impl<F: Bm3dFloat> SpatialNoiseField<F> {
 }
 
 enum DctSpectrum {
-    ScaleOnly(f64),
+    White {
+        sigma: f64,
+        background: Option<f64>,
+    },
     Estimated {
         sigma: f64,
         background: f64,
@@ -401,7 +404,7 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
                     .iter()
                     .map(|&v| F::from_f64_c(v.sqrt()))
                     .collect(),
-                DctSpectrum::TooFewCubes | DctSpectrum::ScaleOnly(_) => vec![F::one(); len],
+                DctSpectrum::TooFewCubes | DctSpectrum::White { .. } => vec![F::one(); len],
             }
         };
         Ok(())
@@ -429,13 +432,11 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
                     alpha,
                     median_active,
                 } => (sigma, background, shrunk_var, alpha, median_active),
-                DctSpectrum::ScaleOnly(sigma) => {
-                    return Ok(Self::white(
-                        depth,
-                        F::from_f64_c(sigma),
-                        hard_size,
-                        wiener_size,
-                    ));
+                DctSpectrum::White { sigma, background } => {
+                    let mut profile =
+                        Self::white(depth, F::from_f64_c(sigma), hard_size, wiener_size);
+                    profile.background = background.map(F::from_f64_c);
+                    return Ok(profile);
                 }
                 DctSpectrum::TooFewCubes => {
                     let sigma = estimate_haar_streaming((depth, rows, cols), read_normalized)?;
@@ -460,7 +461,7 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
                     .iter()
                     .map(|&v| F::from_f64_c(v.sqrt()))
                     .collect()),
-                DctSpectrum::TooFewCubes | DctSpectrum::ScaleOnly(_) => {
+                DctSpectrum::TooFewCubes | DctSpectrum::White { .. } => {
                     Ok(vec![F::one(); size.pow(3)])
                 }
             }
@@ -486,7 +487,7 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
                 }
                 // Too few 8-voxel cubes: the lag table stays the identity.
                 DctSpectrum::TooFewCubes => {}
-                DctSpectrum::Estimated { .. } | DctSpectrum::ScaleOnly(_) => {
+                DctSpectrum::Estimated { .. } | DctSpectrum::White { .. } => {
                     colored = false;
                 }
             }
@@ -596,7 +597,8 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
 ///
 /// # Returns
 ///
-/// In flat regions, sigma is the post-rounding standard deviation in input units.
+/// For flat regions, sigma is the largest supported post-rounding standard deviation
+/// across intensity levels, in input units.
 /// Returns zero below two samples per axis and NaN for nonfinite coefficients.
 pub fn estimate_noise_sigma_3d<F: Bm3dFloat>(volume: ArrayView3<F>) -> F {
     let (depth, rows, cols) = volume.dim();
@@ -609,7 +611,7 @@ pub fn estimate_noise_sigma_3d<F: Bm3dFloat>(volume: ArrayView3<F>) -> F {
             .unwrap_or_else(|_| F::nan());
     }
     match estimate_3d_dct_spectrum((depth, rows, cols), 4, 16, &mut read) {
-        Ok(DctSpectrum::Estimated { sigma, .. } | DctSpectrum::ScaleOnly(sigma)) => {
+        Ok(DctSpectrum::Estimated { sigma, .. } | DctSpectrum::White { sigma, .. }) => {
             let value = F::from_f64_c(sigma);
             if value.is_finite() { value } else { F::nan() }
         }
@@ -791,9 +793,9 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     }
 
     if size == 4
-        && let Some(sigma) = support.flat_sigma([samples, gy, gx])?
+        && let Some(estimate) = support.flat_estimate([samples, gy, gx], &active_indices)?
     {
-        return Ok(DctSpectrum::ScaleOnly(sigma));
+        return Ok(estimate);
     }
     let median_active = median_usize(&mut plane_active_counts);
     let all_indices: Vec<usize>;
@@ -853,14 +855,28 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
             selected
         };
         if let Some(scale) = support.detrended_sigma(active, roundoff)? {
+            // A constant slope shifts the subband medians without increasing their MAD.
+            let mut center = [0.0; 3];
+            for (slot, k) in center.iter_mut().zip([1, 4, 16]) {
+                band.clear();
+                band.extend(active.iter().map(|&i| coeffs_flat[i * len + k]));
+                *slot = median_f64(&mut band)?;
+            }
             band.clear();
             for &i in active {
                 let cube = &coeffs_flat[i * len..];
-                band.push(cube[1].hypot(cube[4]).hypot(cube[16]));
+                band.push(
+                    (cube[1] - center[0])
+                        .hypot(cube[4] - center[1])
+                        .hypot(cube[16] - center[2]),
+                );
             }
             // Parseval gives a total noise RMS of sqrt(64) * sigma in a 4-cube.
             if unsupported || scale == 0.0 || median_f64(&mut band)? > 8.0 * scale {
-                return Ok(DctSpectrum::ScaleOnly(scale));
+                return Ok(DctSpectrum::White {
+                    sigma: scale,
+                    background: None,
+                });
             }
         }
     }

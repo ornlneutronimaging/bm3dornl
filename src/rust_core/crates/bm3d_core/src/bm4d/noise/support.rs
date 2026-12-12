@@ -1,4 +1,4 @@
-use super::{GAUSSIAN_MAD_SCALE, MIN_DCT_CUBES, mad_f64, median_f64};
+use super::{DctSpectrum, GAUSSIAN_MAD_SCALE, MIN_DCT_CUBES, mad_f64, median_f64};
 
 #[derive(Default)]
 pub(super) struct NoiseSamples {
@@ -13,16 +13,45 @@ struct FlatCube {
 }
 
 impl FlatCube {
+    // A shallow staircase can split a cube into two adjacent quantization levels.
+    fn split(cube: &[f64], stride: usize) -> Option<[f64; 2]> {
+        let half = |side| {
+            let mut h = [0.0; 32];
+            let rows = cube.chunks_exact(2 * stride).skip(side).step_by(2);
+            for (dest, &v) in h.iter_mut().zip(rows.flatten()) {
+                *dest = v;
+            }
+            let m = *h.select_nth_unstable_by(16, f64::total_cmp).1;
+            (h.iter().filter(|&&v| v == m).count() >= 24).then_some(m)
+        };
+        let (a, b) = (half(0)?, half(1)?);
+        // A jump beyond the two plateaus must corroborate their spacing.
+        let gap = (a - b).abs();
+        let adjacent = |&v: &f64| {
+            let jump = (v - a).abs().min((v - b).abs());
+            jump > 0.5 * gap && jump < 1.5 * gap
+        };
+        (a != b && cube.iter().any(adjacent)).then_some([a, b])
+    }
+
     fn from_cube(cube: &[f64]) -> Option<Self> {
         let mut values = [0.; 64];
         values.copy_from_slice(cube);
         let level = *values.select_nth_unstable_by(32, f64::total_cmp).1;
-        // A strict majority identifies a unique baseline even in a noisy cube.
-        if cube.iter().filter(|&&v| v == level).count() <= 32 {
+        let count = cube.iter().filter(|&&v| v == level).count();
+        let split = if (24..=40).contains(&count) {
+            [1, 4, 16]
+                .into_iter()
+                .find_map(|stride| Self::split(cube, stride).map(|pair| (stride, pair)))
+        } else {
+            None
+        };
+        if count <= 32 && split.is_none() {
             return None;
         }
         let mut steps = Vec::new();
         for (i, &v) in cube.iter().enumerate() {
+            let level = split.map_or(level, |(stride, pair)| pair[i / (2 * stride) % 2]);
             if v != level {
                 let isolated = [1, 4, 16].into_iter().all(|stride| {
                     matches!((i / stride) % 4, 1 | 2)
@@ -32,6 +61,7 @@ impl FlatCube {
                 steps.push((v - level, isolated));
             }
         }
+        let level = split.map_or(level, |(_, [a, b])| 0.5 * a + 0.5 * b);
         Some(Self { level, steps })
     }
 }
@@ -152,13 +182,21 @@ impl NoiseSamples {
             .collect()
     }
 
-    pub(super) fn flat_sigma(&self, dims: [usize; 3]) -> Result<Option<f64>, String> {
+    pub(super) fn flat_estimate(
+        &self,
+        dims: [usize; 3],
+        active: &[usize],
+    ) -> Result<Option<DctSpectrum>, String> {
         if self.flat.iter().flatten().count() < MIN_DCT_CUBES {
             return Ok(None);
         }
-        let mut count = 0;
-        let mut residuals = Vec::new();
-        let mut isolated_steps = Vec::new();
+        // When most active cubes lack a majority level, the flat sample misses the object.
+        if active.len() >= MIN_DCT_CUBES
+            && 2 * active.iter().filter(|&&i| self.flat[i].is_none()).count() > active.len()
+        {
+            return Ok(None);
+        }
+        let mut levels = Vec::new();
         let mut interior = 0;
         let mut sparse = 0;
         for (entry, outside) in self.flat.iter().zip(self.exterior(dims)) {
@@ -169,42 +207,65 @@ impl NoiseSamples {
             if let Some(c) = entry {
                 // The cap screens for flat regions. Applying it to the jump rate censors noisy cubes.
                 sparse += usize::from(c.steps.len() <= 8);
-                count += 1;
-                for &(d, isolated) in &c.steps {
-                    residuals.push((c.level, d));
-                    if isolated {
-                        isolated_steps.push(d.abs());
-                    }
-                }
+                levels.push(c);
             }
         }
         if sparse < MIN_DCT_CUBES || 2 * sparse < interior {
             return Ok(None);
         }
-        // A step edge and sparse counts can both give one-sided residuals.
-        residuals.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let mut steps = Vec::new();
-        for group in residuals.chunk_by(|a, b| a.0 == b.0) {
+        // A quiet background dilutes the object's jump rate if levels are pooled.
+        levels.sort_unstable_by(|a, b| a.level.total_cmp(&b.level));
+        let mut small = Vec::new();
+        let mut groups = Vec::new();
+        for group in levels.chunk_by(|a, b| a.level == b.level) {
+            match group.iter().filter(|c| c.steps.len() <= 8).count() {
+                0 => {}
+                n if n < MIN_DCT_CUBES => {
+                    let jumps = || group.iter().flat_map(|c| &c.steps);
+                    if jumps().any(|&(d, _)| d > 0.0) && jumps().any(|&(d, _)| d < 0.0) {
+                        small.extend_from_slice(group);
+                    }
+                }
+                _ => groups.push(group),
+            }
+        }
+        // Short plateaus can resolve a common rounding scale together.
+        if small.iter().filter(|c| c.steps.len() <= 8).count() >= MIN_DCT_CUBES {
+            groups.push(&small);
+        }
+        if groups.is_empty() {
+            return Ok(None);
+        }
+        let mut sigma = 0.0_f64;
+        let mut background = None;
+        for group in groups {
+            let residuals = || group.iter().flat_map(|c| c.steps.iter().copied());
             // An edge can dominate one sign at a given level. Use the smaller typical jump.
             let (mut up, mut down): (Vec<_>, Vec<_>) =
-                group.iter().map(|&(_, d)| d).partition(|&d| d > 0.0);
-            if !up.is_empty() && !down.is_empty() {
-                steps.push(median_f64(&mut up)?.min(-median_f64(&mut down)?));
+                residuals().map(|(d, _)| d).partition(|&d| d > 0.0);
+            let two_sided = !up.is_empty() && !down.is_empty();
+            let step = if two_sided {
+                median_f64(&mut up)?.min(-median_f64(&mut down)?)
+            } else {
+                // Six neighbors at the baseline distinguish isolated counts from a step.
+                let mut isolated: Vec<_> = residuals()
+                    .filter_map(|(d, alone)| alone.then_some(d.abs()))
+                    .collect();
+                if isolated.len() < 2 {
+                    continue;
+                }
+                median_f64(&mut isolated)?
+            };
+            // For rare one-level jumps, p times the squared step approximates the variance.
+            let jumps = residuals().filter(|(d, _)| d.abs() <= 1.5 * step).count();
+            let local = step * (jumps as f64 / (64 * group.len()) as f64).sqrt();
+            if local > sigma {
+                sigma = local;
+                // Only two-sided noise supports the quantization level as a prior mean.
+                background = (two_sided && group.iter().all(|c| c.level == group[0].level))
+                    .then_some(group[0].level);
             }
         }
-        if steps.is_empty() {
-            // Isolated departures surrounded on all six faces support a one-sided noise level.
-            if isolated_steps.len() < 2 {
-                return Ok(Some(0.0));
-            }
-            steps = isolated_steps;
-        }
-        let step = median_f64(&mut steps)?;
-        // For rare one-level jumps, p times the squared step approximates the variance.
-        let jumps = residuals
-            .iter()
-            .filter(|&&(_, d)| d.abs() <= 1.5 * step)
-            .count();
-        Ok(Some(step * (jumps as f64 / (64 * count) as f64).sqrt()))
+        Ok(Some(DctSpectrum::White { sigma, background }))
     }
 }

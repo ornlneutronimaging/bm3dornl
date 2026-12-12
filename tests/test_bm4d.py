@@ -110,6 +110,36 @@ def test_bm4d_counts_near_flat_cube_limit(precision):
     assert np.mean((out - 0.1) ** 2) < np.mean((counts - 0.1) ** 2)
 
 
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize(
+    "seed, plateau, width, mse_limit",
+    [
+        (112, 1, 4, 0.000792),
+        (112, 1, 12, 0.000742),
+        (112, 1, 20, 0.001138),
+        (112, 1, 28, 0.001258),
+        (112, 0, 4, 0.013501),
+        (112, 0, 12, 0.022842),
+        (112, 0, 20, 0.012346),
+        (112, 0, 28, 0.001977),
+        (919, 0, 28, 0.000535),
+        (112, 2, 12, 0.0261),
+        (112, 4, 4, 0.0144),
+    ],
+)
+def test_bm4d_noisy_quantized_object(precision, seed, plateau, width, mse_limit):
+    _, y, x = np.indices((16, 32, 40))
+    inside = x < width
+    truth = np.where(inside, 100 + y // plateau if plateau else 100, 32)
+    # Rounding gives an object SD near 0.35 and a background SD near 0.11.
+    noise = np.random.default_rng(seed).normal(size=x.shape)
+    noisy = np.rint(truth + noise * np.where(inside, 0.325, 0.2)).astype(precision)
+    sigma = (noisy - truth)[inside].std()
+    assert _estimate(noisy) == pytest.approx(sigma, rel=0.1)
+    out = bm4d_denoise(noisy, precision=precision)
+    assert np.mean((out - truth) ** 2) <= mse_limit
+
+
 def test_bm4d_precision_parity_and_slabs():
     noisy = np.random.default_rng(42).normal(2.0, 0.2, (9, 8, 7))[:, ::-1, :]
     options = dict(sigma=0.2, search_window=3, max_matches=4, profile="modified")
