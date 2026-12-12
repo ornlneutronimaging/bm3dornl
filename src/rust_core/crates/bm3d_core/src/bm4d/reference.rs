@@ -143,6 +143,7 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
             binned.view(),
             coarse.view(),
             &noise,
+            range,
             adaptation.binned_levels,
         );
         Some(coarse)
@@ -435,8 +436,8 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
 
 /// Whether a 2x binned level is filtered first.
 ///
-/// Needs an estimated sigma, at least 32 voxels per axis, and a binned volume that holds
-/// the stage cubes (5 voxels after adaptation) and the 256 blocks per plane of the noise model.
+/// Requires estimated sigma, at least 32 voxels per input axis, room for the stage cubes
+/// after binning and at least 256 disjoint 4×4 blocks per output plane of the 2× binning.
 pub(super) fn multiscale_applies<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     adaptation: Bm4dAdaptation,
@@ -777,15 +778,15 @@ fn haar_row_variance(r: &[f64], k: usize, g: usize) -> f64 {
     sum / width as f64
 }
 
-/// Variance added to the in-plane mean modes by noise that is white along z and shared by
-/// the cubes of a plane, per group-axis row and z mode, over the background variance.
+/// Column variance relative to background variance per group-axis row and z mode.
 ///
-/// `excess[a]` is the SD ratio of the in-plane mean of cube `a`. `out` holds
-/// `rows x size` values, or stays empty when no ratio exceeds 1.
+/// Column noise is assumed independent across planes and perfectly correlated between
+/// affected cubes within each plane. `excess[a]` gives cube `a`'s in-plane mean SD ratio.
+/// `out` holds `rows x size` values or stays empty for unit ratios.
 ///
 /// # References
 ///
-/// Mäkinen, Azzari and Foi 2020, IEEE TIP 29, Eq. 15–17.
+/// Covariance propagation only, Mäkinen, Azzari and Foi 2020, IEEE TIP 29, Eq. 15–17.
 pub(super) fn group_column_variances<F: Bm3dFloat>(
     origins: &[Origin],
     excess: &[f64],
@@ -1584,6 +1585,25 @@ mod tests {
             .slice(ndarray::s![.., 32..96, 32..96])
             .to_owned();
         assert!(!estimate_profile(&plain).spatial.is_enabled());
+    }
+
+    #[test]
+    fn wide_stripe_can_raise_the_local_median() {
+        let noise = white_noise(128, 0.2);
+        let ratio = |width| {
+            let mut volume = noise.slice(ndarray::s![.., 32..96, 32..96]).to_owned();
+            for z in 0..128 {
+                volume
+                    .slice_mut(ndarray::s![z, .., 32 - width / 2..32 + width / 2])
+                    .mapv_inplace(|v| v + noise[[z, 0, 0]]);
+            }
+            let profile = estimate_profile(&volume);
+            profile.spatial.column_excess([0, 32, 30], 4)
+        };
+        let narrow = ratio(8_usize);
+        let broad = ratio(32);
+        assert!(narrow > 1.2, "{narrow}");
+        assert_eq!(broad, 1.);
     }
 
     #[test]

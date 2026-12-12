@@ -54,16 +54,25 @@ The CPU filter accepts sigma in the original data units and estimates it from
 the volume when omitted. The estimate follows changes of the noise level along
 axis 0 and across the volume, such as the higher noise inside a strongly
 attenuating sample in a CT reconstruction, and columns along axis 0 whose
-noise stands out, such as the rotation axis. With an estimated sigma, at least
-32 planes and planes of about 128 by 128 voxels or more, the 2x binned volume
-is filtered first and supplies every scale of two voxels and above, which
-removes noise that is correlated over more than the search window. The
-binned volume is binned once more if its binned plane still holds 256 blocks
-of 4 by 4 voxels. The coarse estimates stay in memory: up to one seventh of
-the volume. A level that
-takes its coarse scales from a binned level searches 7 voxels wide unless
-``search_window`` is given. It returns
-float32 by default. Automatic intensity
+noise stands out, such as the rotation axis. Column detection compares
+adjacent-plane differences with the local median in 16 × 16 neighborhoods.
+A broad stripe can raise that median and escape detection. The model
+assumes the excess noise is fully correlated across affected cubes in
+one plane and independent between planes.
+
+With estimated sigma, the normal profile can smooth weak detail in
+low-contrast regions near noisy columns. For correlated noise with SD
+at least 8% of the working span, averaging can extend into neighboring
+cells where block means also vary unusually strongly between planes.
+
+With estimated sigma, at least 32 planes and planes of roughly 128 × 128
+voxels or more, the normal profile filters the 2× binned volume first.
+It supplies scales of two voxels and above to reduce noise correlated
+beyond the search window. A second binning requires at least 256 disjoint
+4 × 4 blocks per plane of the 4× binned volume. The coarse estimates stay
+in memory and occupy up to one seventh of the volume. A level that takes
+its coarse scales from a binned level searches 7 voxels wide unless
+``search_window`` is given. The output defaults to float32. Automatic intensity
 normalization uses the 1st and 99th percentiles. If they coincide or the
 volume has 100 voxels or fewer, normalization subtracts the volume minimum
 and divides by the full intensity span. A supplied ``signal_range`` sets the

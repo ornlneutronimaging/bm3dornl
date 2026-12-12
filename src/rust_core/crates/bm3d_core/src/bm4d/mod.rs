@@ -1,7 +1,7 @@
 //! BM4D volumetric denoising for white and spatially correlated Gaussian noise.
 //!
 //! Maggioni, Katkovnik, Egiazarian and Foi, IEEE TIP 22(1), 119–133 (2013).
-//! Mäkinen, Azzari and Foi, IEEE TIP 29, 8339–8354 (2020).
+//! Group covariance follows Mäkinen, Azzari and Foi, IEEE TIP 29, Eq. 15–17 (2020).
 //! Table I thresholds use a factor of 1000/255², a convention inferred from BM3D thresholds.
 
 mod cache;

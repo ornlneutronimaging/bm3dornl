@@ -8,7 +8,7 @@ use crate::Bm3dFloat;
 use super::transforms::{dct, spatial_cube};
 
 const GAUSSIAN_MAD_SCALE: f64 = 0.6745;
-// Asymptotic variance 4 / (4 * 0.6745^2 * phi(0.6745)^2) = 5.44, times 1.5 safety factor.
+// Asymptotic variance 1 / (4 * 0.6745^2 * phi(0.6745)^2) ≈ 5.44, times 1.5 safety factor.
 const MAD_VARIANCE_FLOOR: f64 = 8.16;
 const MAX_BLOCKS_PER_SLAB: usize = 4096;
 const MAX_SPECTRUM_BYTES: usize = 32 * 1024 * 1024;

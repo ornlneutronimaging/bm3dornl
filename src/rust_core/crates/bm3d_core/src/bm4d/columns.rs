@@ -7,10 +7,12 @@ use crate::Bm3dFloat;
 // Radii in four-voxel cells.
 const Z_RADIUS: usize = 8;
 const XY_RADIUS: usize = 3;
-const SUPPORT: usize = 14;
+const SUPPORT: usize = 10;
 const MIN_COLUMN_RATIO: f64 = 1.2;
 const MIN_FLAGGED_BLOCKS: usize = 4;
 const MAX_PATCH_SD: f64 = 0.0125;
+const MIN_NEIGHBOR_RATIO: f64 = 1.1;
+const NEIGHBOR_RAMP: f64 = 0.1;
 
 /// Local means and their weights on the four-voxel grid.
 pub(super) struct ColumnMeans<F> {
@@ -23,6 +25,7 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
         raw_half: ArrayView3<F>,
         half: ArrayView3<F>,
         noise: &NoiseProfile<F>,
+        span: F,
         levels: u8,
     ) -> Option<Self> {
         if levels < 2 || !noise.colored || noise.sigma_global < F::from_f64_c(MEDIUM_NOISE) {
@@ -34,6 +37,7 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
             return None;
         }
         let mut support = Array2::<f64>::zeros((ny, nx));
+        let mut flagged = Vec::new();
         for y in 0..ny {
             for x in 0..nx {
                 let hits = (0..16)
@@ -49,6 +53,7 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
                 if !interior(raw_half, y, x) {
                     continue;
                 }
+                flagged.push((y, x));
                 for j in y.saturating_sub(SUPPORT)..(y + SUPPORT + 1).min(ny) {
                     for i in x.saturating_sub(SUPPORT)..(x + SUPPORT + 1).min(nx) {
                         let distance = (j.abs_diff(y) as f64).hypot(i.abs_diff(x) as f64);
@@ -58,8 +63,14 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
                 }
             }
         }
-        if support.iter().all(|&w| w == 0.) {
+        if flagged.is_empty() {
             return None;
+        }
+        let sigma = noise.sigma_global.to_f64()? * span.to_f64()?;
+        restrict_support(raw_half, sigma, &mut support);
+        // Binning can cancel alternating plane offsets detected at full resolution.
+        for cell in flagged {
+            support[cell] = 1.;
         }
         let guide = bin2(half);
         // SD of a 4³ mean in white noise, bounded on the normalized intensity scale.
@@ -144,6 +155,59 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
     }
 }
 
+// Distance alone cannot distinguish a faint structure from a noisy column's surroundings.
+fn restrict_support<F: Bm3dFloat>(raw: ArrayView3<F>, sigma: f64, support: &mut Array2<f64>) {
+    let (ny, nx) = support.dim();
+    let depth = raw.dim().0;
+    let mut energy = vec![0.; ny * nx];
+    energy.par_chunks_mut(nx).enumerate().for_each(|(y, row)| {
+        for (x, power) in row.iter_mut().enumerate() {
+            let sum = |z| {
+                (0..4)
+                    .map(|i| raw[[z, 2 * y + i / 2, 2 * x + i % 2]].to_f64().unwrap())
+                    .sum::<f64>()
+            };
+            // A difference of adjacent 4×4×2 means has white-noise SD sigma/4.
+            let mut previous = sum(0);
+            for z in 1..depth {
+                let current = sum(z);
+                let difference = (current - previous) / sigma;
+                // Limit the influence of a single sharp boundary along z to four SD.
+                *power += (difference * difference).min(16.);
+                previous = current;
+            }
+            *power /= (depth - 1) as f64;
+        }
+    });
+    let energy = Array2::from_shape_vec((ny, nx), energy).unwrap();
+    let local_sd =
+        |y: usize, x: usize| (energy.slice(s![y - 1..=y + 1, x - 1..=x + 1]).sum() / 9.).sqrt();
+    // The lower quartile estimates the background without counting constant padding.
+    let mut active = Vec::new();
+    for y in 1..ny - 1 {
+        for x in 1..nx - 1 {
+            if energy[[y, x]] > 0. {
+                active.push(local_sd(y, x));
+            }
+        }
+    }
+    let quartile = active.len() / 4;
+    let background = if active.is_empty() {
+        1.
+    } else {
+        active
+            .select_nth_unstable_by(quartile, f64::total_cmp)
+            .1
+            .max(1.)
+    };
+    for ((y, x), w) in support.indexed_iter_mut() {
+        if *w > 0. && y > 0 && x > 0 && y + 1 < ny && x + 1 < nx {
+            let ratio = local_sd(y, x) / background;
+            *w *= ((ratio - MIN_NEIGHBOR_RATIO) / NEIGHBOR_RAMP).clamp(0., 1.);
+        }
+    }
+}
+
 fn interior<F: Bm3dFloat>(raw: ArrayView3<F>, y: usize, x: usize) -> bool {
     let (depth, rows, cols) = raw.dim();
     let (y, x) = (2 * y, 2 * x);
@@ -198,13 +262,26 @@ mod tests {
         fine[[48, 36, 44]] = F::one();
         let half = bin2(fine.view());
         let estimate = |p: &NoiseProfile<F>, levels| {
-            ColumnMeans::estimate(noisy.view(), half.view(), p, levels)
+            ColumnMeans::estimate(noisy.view(), half.view(), p, F::one(), levels)
         };
         assert!(estimate(&profile, 1).is_none());
         let columns = estimate(&profile, 2).expect("excess in the offset column");
         let mut out = fine.clone();
         columns.apply(0, &mut out);
         assert_eq!(out[[48, 36, 44]], F::one());
+        for contrast in [0.1, 0.2, 0.3, 0.5] {
+            let mut boxes = fine.clone();
+            let region = s![36..60, 28..44, 16..28];
+            boxes
+                .slice_mut(region)
+                .mapv_inplace(|v| v + F::from_f64_c(0.2 * contrast));
+            let coarse = bin2(boxes.view());
+            let means = ColumnMeans::estimate(noisy.view(), coarse.view(), &profile, F::one(), 2)
+                .expect("noisy column");
+            let before = boxes.slice(region).to_owned();
+            means.apply(0, &mut boxes);
+            assert_eq!(boxes.slice(region), before);
+        }
         for z in 0..97 {
             assert!((out[[z, 36, 43]].to_f64().unwrap() - 0.25).abs() < 0.003);
             for x in 59..63 {
@@ -218,7 +295,7 @@ mod tests {
             assert_eq!(part, out.slice(s![planes, .., ..]));
         }
         let padded = Array3::zeros(noisy.dim());
-        assert!(ColumnMeans::estimate(padded.view(), half.view(), &profile, 2).is_none());
+        assert!(ColumnMeans::estimate(padded.view(), half.view(), &profile, F::one(), 2).is_none());
         profile.sigma_global = F::from_f64_c(0.05);
         assert!(estimate(&profile, 2).is_none());
         profile.sigma_global = F::from_f64_c(0.20);

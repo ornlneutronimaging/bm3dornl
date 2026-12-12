@@ -193,6 +193,7 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             binned.view(),
             coarse.view(),
             &noise,
+            span,
             adaptation.binned_levels,
         );
         Some(Recomposer::new(coarse, depth))

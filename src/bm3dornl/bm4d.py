@@ -47,6 +47,10 @@ def bm4d_denoise(
 ):
     """Denoise a 3D volume by matching and filtering cubes with CPU BM4D.
 
+    With estimated noise, the normal profile first filters and stores a 2×
+    binned volume when there are at least 32 planes and roughly 128 × 128
+    voxels per plane.
+
     Parameters
     ----------
     volume : array_like
@@ -55,23 +59,18 @@ def bm4d_denoise(
         Keep the input unchanged until filtering completes. When using out,
         the backing store of any input buffer must be identifiable.
     sigma : float or None
-        Noise standard deviation in data units. None or zero estimates the
-        noise level, its variation across the volume and its 3D spectrum,
-        falling back to a scalar Haar white-noise estimate on short volumes.
-        If the estimated noise level is zero, the volume is returned unchanged.
-        With an estimated sigma, the normal profile, at least 32 planes and
-        planes of about 128 by 128 voxels or more, the 2x binned volume is
-        filtered first and held in memory.
+        Noise SD in data units. None or zero estimates the noise level,
+        spatial variation and 3D spectrum, using a scalar Haar white-noise
+        estimate for short volumes. A zero estimate returns the input unchanged.
     profile : {"normal", "modified"}
         Selects the stage defaults from Table I of Maggioni et al. (2013).
         For estimated correlated noise ≥ 0.08 of the working span,
         the normal profile can soften weak detail near noisy columns
         along axis 0.
     cube_size : int or None
-        Cube edge length for both stages, a power of two. None uses 4 for
-        both normal stages, raising stage two to 5 for correlated noise when
-        sigma over the working intensity span reaches 0.14, and 4 and 5 for
-        the modified stages.
+        Power-of-two edge for both stages. None selects 4 and 5 for modified,
+        or 4 and 4 for normal. Normal raises the second edge to 5 for
+        correlated noise with SD ≥ 0.14 of the working span.
     step_size : int
         Reference cube spacing, from 1 through the smallest stage cube size.
     search_window : int or None
