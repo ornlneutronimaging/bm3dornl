@@ -96,12 +96,16 @@ Allow extra RAM for full-width overlapping slabs, intermediate estimates,
 per-thread workspaces and mapped pages. A small slab depth reduces only
 part of that cost. A shallow input can fit entirely inside the overlap.
 
-For example, with all BM4D defaults, a synthetic 2048 × 256 × 256 float32
-volume (512 MiB) reached 263.48 MiB of peak process RSS on Linux, or
-51.46% of the input size. The run used 12 worker threads and separate
-input and output mappings, with periodic release of mapped pages.
-A 256 MiB guard stopped it during filtering. This gives a lower bound
-for that run. Other volumes and thread counts can require more RAM.
+**BM4D cannot yet reliably process volumes larger than RAM with the
+default settings.** On Linux with 32 worker threads, denoising a synthetic
+2048 × 256 × 256 float32 volume (512 MiB) with all defaults took 115.49 s
+including the output flush. Peak process RSS was 619.20 MiB, or **120.94%
+of the input size**, even with separate memory-mapped files and periodic
+release of mapped pages. Memory use varies with shape and thread count.
+
+If you know the noise standard deviation, a positive ``sigma`` in input
+units skips the noise fields, column detection and binned levels. This
+reduces memory use but changes how BM4D treats spatially varying noise.
 
 Each Python output file needs four bytes per voxel for float32 or eight
 for float64, in addition to the source. Without a mapped destination the

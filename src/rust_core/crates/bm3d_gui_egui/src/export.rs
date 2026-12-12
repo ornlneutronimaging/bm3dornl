@@ -7,7 +7,8 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc,
 };
-use tempfile::NamedTempFile;
+mod destination;
+pub use destination::SaveRequest;
 
 const TIFF_GRAY32_FLOAT_BYTES_PER_PIXEL: u64 = std::mem::size_of::<f32>() as u64;
 const CLASSIC_TIFF_SAFETY_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
@@ -56,16 +57,14 @@ impl SaveFormat {
     }
 }
 
-/// Request to save data
-#[derive(Debug, Clone)]
-pub struct SaveRequest {
-    pub path: PathBuf,
-    pub data_type: SaveDataType,
-    pub format: SaveFormat,
-    pub hdf5_dataset_path: String,
+#[derive(Debug, PartialEq)]
+pub enum ExportStatus {
+    Saved(PathBuf),
+    Cancelled,
+    Conflict { requested: PathBuf, saved: PathBuf },
 }
 
-type Outcome = Result<Option<PathBuf>, String>;
+type Outcome = Result<ExportStatus, String>;
 
 #[derive(Default)]
 struct Progress {
@@ -139,19 +138,12 @@ fn export(
         subtract,
         progress,
     };
-    let dir = request.path.parent().ok_or("Missing output directory.")?;
-    let staging = NamedTempFile::new_in(dir)
-        .map_err(|e| e.to_string())?
-        .into_temp_path();
+    let staging = request.stage()?;
     match request.format {
         SaveFormat::Tiff => save_as_tiff(&planes, &staging, should_use_bigtiff(data.dim()))?,
         SaveFormat::Hdf5 => save_as_hdf5(&planes, &staging, &request.hdf5_dataset_path)?,
     }
-    if progress.cancel.load(Ordering::Relaxed) {
-        return Ok(None);
-    }
-    staging.persist(&request.path).map_err(|e| e.to_string())?;
-    Ok(Some(request.path))
+    request.publish(staging, &planes)
 }
 
 struct Planes<'a> {

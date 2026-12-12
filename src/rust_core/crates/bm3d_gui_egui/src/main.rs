@@ -714,12 +714,12 @@ impl App {
         let Some(original) = &self.volume else {
             return;
         };
-        let request = SaveRequest {
-            path: path.to_path_buf(),
-            data_type: SaveDataType::Processed,
-            format: SaveFormat::Hdf5,
-            hdf5_dataset_path: "/data".to_string(),
-        };
+        let request = SaveRequest::new(
+            path.to_path_buf(),
+            SaveDataType::Processed,
+            SaveFormat::Hdf5,
+            "/data".into(),
+        );
         self.save_dialog.start(
             request,
             original.clone(),

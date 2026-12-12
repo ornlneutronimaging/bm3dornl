@@ -1,5 +1,5 @@
 use crate::data::Volume3D;
-use crate::export::{ExportJob, SaveDataType, SaveFormat, SaveRequest};
+use crate::export::{ExportJob, ExportStatus, SaveDataType, SaveFormat, SaveRequest};
 use crate::ui::{ErrorNotice, colors};
 use eframe::egui;
 use std::path::PathBuf;
@@ -89,13 +89,27 @@ impl SaveDialog {
         if let SaveState::Saving(job) = &self.state {
             if let Some(result) = job.poll() {
                 self.state = match result {
-                    Ok(Some(path)) => {
+                    Ok(ExportStatus::Saved(path)) => {
                         if self.return_to_app {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         SaveState::Completed { path }
                     }
-                    Ok(None) => SaveState::Idle,
+                    Ok(ExportStatus::Cancelled) => SaveState::Idle,
+                    Ok(ExportStatus::Conflict { requested, saved }) => SaveState::Error(
+                        ErrorNotice::new(
+                            "The destination appeared during export. Both files were kept.",
+                            format!(
+                                "Your export is named {} in the same folder.",
+                                saved.file_name().unwrap_or_default().to_string_lossy()
+                            ),
+                        )
+                        .with_details(format!(
+                            "Requested path: {}\nSaved export: {}",
+                            requested.display(),
+                            saved.display()
+                        )),
+                    ),
                     Err(message) => SaveState::Error(
                         ErrorNotice::new(
                             "Could not save the volume.",
@@ -234,12 +248,12 @@ impl SaveDialog {
                                     .set_file_name(format!("volume.{}", filter_ext))
                                     .save_file()
                                 {
-                                    save_request = Some(SaveRequest {
+                                    save_request = Some(SaveRequest::new(
                                         path,
-                                        data_type: self.data_type,
-                                        format: self.format,
-                                        hdf5_dataset_path: self.hdf5_dataset_path.clone(),
-                                    });
+                                        self.data_type,
+                                        self.format,
+                                        self.hdf5_dataset_path.clone(),
+                                    ));
                                 }
                             }
                         });

@@ -111,7 +111,10 @@ need RAM. See :doc:`generic-volume` for a memory budget.
 one plane at a time. Allow space in the destination folder for a full new
 float32 file plus format overhead. The original destination remains in place
 until the new file is ready. **Cancel export** or Esc stops between planes.
-After a failure, open **Details** and retry with a writable destination.
+Once all planes are written, saving finishes. If a new file appears at your
+chosen path during export, both files are kept. Open **Details** for both
+paths. On Unix, new exports follow the usual file creation permissions and
+replacements retain the existing file mode.
 
 Keyboard Shortcuts
 ------------------

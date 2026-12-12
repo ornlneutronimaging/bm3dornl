@@ -98,12 +98,7 @@ fn hdf5_in_nested_group_round_trips_through_loader() {
 }
 
 fn difference(path: PathBuf, format: SaveFormat) -> SaveRequest {
-    SaveRequest {
-        path,
-        format,
-        data_type: SaveDataType::Difference,
-        hdf5_dataset_path: "/data".into(),
-    }
+    SaveRequest::new(path, SaveDataType::Difference, format, "/data".into())
 }
 
 #[test]
@@ -125,7 +120,7 @@ fn background_difference_counts_written_planes_in_both_formats() {
             .recv_timeout(std::time::Duration::from_secs(10))
             .unwrap()
             .unwrap();
-        assert_eq!(outcome.as_ref(), Some(&path));
+        assert_eq!(outcome, ExportStatus::Saved(path.clone()));
         assert_eq!((job.done(), job.total), (3, 3));
         let saved = match format {
             SaveFormat::Tiff => load_tiff_stack(&path).unwrap(),
@@ -143,15 +138,15 @@ fn cancellation_and_failure_leave_previous_file_intact() {
     let input = Volume3D::new(Array3::zeros((3, 4, 5)));
     let progress = Progress::default();
     progress.cancel.store(true, Ordering::Relaxed);
-    assert!(
+    assert_eq!(
         export(
             difference(path.clone(), SaveFormat::Tiff),
             &input,
             Some(&input),
             &progress
         )
-        .unwrap()
-        .is_none()
+        .unwrap(),
+        ExportStatus::Cancelled
     );
     assert!(
         export(
@@ -164,4 +159,104 @@ fn cancellation_and_failure_leave_previous_file_intact() {
     );
     assert_eq!(std::fs::read(path).unwrap(), b"previous result");
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn new_export_uses_the_same_mode_as_a_regular_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let control = dir.path().join("ordinary");
+    std::fs::File::create(&control).unwrap();
+    let path = dir.path().join("new.tiff");
+    let input = Volume3D::new(Array3::zeros((3, 4, 5)));
+    let status = export(
+        difference(path.clone(), SaveFormat::Tiff),
+        &input,
+        Some(&input),
+        &Progress::default(),
+    )
+    .unwrap();
+    assert_eq!(status, ExportStatus::Saved(path.clone()));
+    assert_eq!(
+        path.metadata().unwrap().permissions().mode() & 0o777,
+        control.metadata().unwrap().permissions().mode() & 0o777
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn replacement_preserves_shared_file_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.h5");
+    std::fs::write(&path, b"original").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660)).unwrap();
+    let input = Volume3D::new(Array3::zeros((3, 4, 5)));
+    let status = export(
+        difference(path.clone(), SaveFormat::Hdf5),
+        &input,
+        Some(&input),
+        &Progress::default(),
+    )
+    .unwrap();
+    assert_eq!(status, ExportStatus::Saved(path.clone()));
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o660);
+}
+
+#[test]
+fn cancel_after_the_final_plane_publishes_the_complete_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("complete.tiff");
+    let request = SaveRequest::new(
+        path.clone(),
+        SaveDataType::Original,
+        SaveFormat::Tiff,
+        String::new(),
+    );
+    let data = Array3::from_elem((3, 4, 5), 0.75);
+    let progress = Progress::default();
+    let planes = Planes {
+        data: data.view(),
+        subtract: None,
+        progress: &progress,
+    };
+    let staging = request.stage().unwrap();
+    save_as_tiff(&planes, &staging, false).unwrap();
+    progress.cancel.store(true, Ordering::Relaxed);
+    assert_eq!(
+        request.publish(staging, &planes).unwrap(),
+        ExportStatus::Saved(path.clone())
+    );
+    assert_eq!(load_tiff_stack(&path).unwrap().raw_data(), data.view());
+}
+
+#[test]
+fn file_created_during_export_and_finished_volume_both_survive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("claimed.tiff");
+    let request = SaveRequest::new(
+        path.clone(),
+        SaveDataType::Original,
+        SaveFormat::Tiff,
+        String::new(),
+    );
+    let data = Array3::from_elem((3, 4, 5), 0.25);
+    let planes = Planes {
+        data: data.view(),
+        subtract: None,
+        progress: &Progress::default(),
+    };
+    let staging = request.stage().unwrap();
+    save_as_tiff(&planes, &staging, false).unwrap();
+    std::fs::write(&path, b"other file").unwrap();
+    let ExportStatus::Conflict { requested, saved } = request.publish(staging, &planes).unwrap()
+    else {
+        panic!("Expected a destination conflict");
+    };
+    assert_eq!(requested, path);
+    assert_eq!(std::fs::read(path).unwrap(), b"other file");
+    assert_eq!(saved.parent(), Some(dir.path()));
+    assert_eq!(load_tiff_stack(&saved).unwrap().raw_data(), data.view());
+    assert_eq!(dir.path().read_dir().unwrap().count(), 2);
 }
