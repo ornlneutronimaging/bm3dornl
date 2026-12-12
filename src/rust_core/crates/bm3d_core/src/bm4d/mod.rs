@@ -38,9 +38,9 @@ pub struct Bm4dAdaptation {
     pub escalate_max_matches: bool,
     /// Escalate Stage 2 cube size to 5 for correlated noise with normalized sigma of at least 0.14.
     pub escalate_wiener_cube_size: bool,
-    /// Escalate hard-threshold multiplier from 2.7 to 2.8 in the high-noise regime.
+    /// Raise the cutoff from 2.7 to 2.8 at high noise and shrink weak modes under correlated noise.
     pub escalate_threshold: bool,
-    /// Number of successive 2x binned levels whose estimates supply the coarser scales.
+    /// Requested 2× levels. A budget of at least two enables detail recovery at this scale.
     pub binned_levels: u8,
     /// Search at most 7 voxels wide on a level that takes coarse scales from a binned level.
     pub narrow_search: bool,
@@ -62,6 +62,11 @@ impl Bm4dAdaptation {
             adapt_hard_match_threshold: true,
             adapt_wiener_match_threshold: true,
         }
+    }
+
+    // The binned guide for column correction needs conservative shrinkage.
+    pub(super) const fn recover_detail(self) -> bool {
+        self.binned_levels >= 2
     }
 
     /// Policy for the 2x binned volume: one binned level fewer.

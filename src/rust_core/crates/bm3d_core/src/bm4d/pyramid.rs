@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use ndarray::{Array3, ArrayView3, Axis, concatenate, s};
+use ndarray::{Array2, Array3, ArrayView3, Axis, concatenate, s};
 use rayon::prelude::*;
 
 use crate::Bm3dFloat;
@@ -82,19 +82,45 @@ pub(super) fn upsample2<F: Bm3dFloat>(
     Array3::from_shape_vec((planes.len(), rows, cols), values).expect("one value per fine voxel")
 }
 
-/// Adds to fine planes the upsampled difference of the coarse estimate and their 2x binning.
+// Blend the debinning correction (Mäkinen et al. 2021, §3.2, step 1) with the mean
+// fine residual using the Wiener form of Mäkinen et al. (2020), Eq. 26.
+pub(super) fn coarse_update<F: Bm3dFloat>(
+    delta: F,
+    coarse_residual: F,
+    fine_residual: F,
+    sigma: F,
+    trust: F,
+) -> F {
+    let scale = sigma / F::from_f64_c(8.0);
+    let peak = scale.max(coarse_residual.abs());
+    if peak == F::zero() {
+        return delta;
+    }
+    let power = (coarse_residual / peak).powi(2);
+    let gain = trust * power / (power + (scale / peak).powi(2));
+    (F::one() - gain) * delta + gain * fine_residual
+}
+
+fn neighbors(i: usize, n: usize) -> [usize; 3] {
+    [i.saturating_sub(1), i, (i + 1).min(n - 1)]
+}
+
+/// Adds the interpolated coarse correction to consecutive fine planes.
 ///
-/// Fine planes arrive in order; a plane is released once both coarse planes it interpolates
-/// between are known. With fine estimate `F`, coarse estimate `C` and binning `B`, the binned
-/// output is `B(F) + S(C - B(F))`, where `S` smooths with weights 1/8, 3/4, 1/8 per axis.
+/// A 3×3×3 neighborhood supplies the mean residuals on the binned grid.
+/// Interpolation uses the two closest coarse planes with replicated edges.
 ///
 /// # References
 ///
 /// Burt and Adelson 1983, IEEE Trans. Commun. 31(4);
 /// Facciolo, Pierazzo and Morel 2017, SIAM J. Imaging Sci. 10(3).
 pub(super) struct Recomposer<F> {
-    // Coarse estimate; planes below `done` hold the estimate minus the binned fine estimate.
     correction: Array3<F>,
+    residual: Option<Array3<F>>,
+    detail: Option<super::columns::Detail<F>>,
+    // The next neighborhood still needs the unweighted differences on this plane.
+    pending: Option<Array2<F>>,
+    sigma: F,
     done: usize,
     held: Option<Array3<F>>,
     held_start: usize,
@@ -102,13 +128,56 @@ pub(super) struct Recomposer<F> {
 }
 
 impl<F: Bm3dFloat> Recomposer<F> {
-    pub fn new(coarse: Array3<F>, depth: usize) -> Self {
+    pub fn new(
+        coarse: Array3<F>,
+        residual: Option<Array3<F>>,
+        depth: usize,
+        sigma: F,
+        detail: Option<super::columns::Detail<F>>,
+    ) -> Self {
         Self {
             correction: coarse,
+            residual,
+            detail,
+            pending: None,
+            sigma,
             done: 0,
             held: None,
             held_start: 0,
             depth,
+        }
+    }
+
+    fn blend(&mut self, z: usize) {
+        let (depth, rows, cols) = self.correction.dim();
+        let Some(residuals) = &self.residual else {
+            return;
+        };
+        let mut plane = Array2::zeros((rows, cols));
+        let scale = F::from_f64_c(1.0 / 27.0);
+        for ((y, x), slot) in plane.indexed_iter_mut() {
+            let (mut coarse, mut fine) = (F::zero(), F::zero());
+            for i in neighbors(z, depth) {
+                for j in neighbors(y, rows) {
+                    for k in neighbors(x, cols) {
+                        let residual = residuals[[i, j, k]];
+                        coarse += residual * scale;
+                        fine += (residual + self.correction[[i, j, k]]) * scale;
+                    }
+                }
+            }
+            let trust = super::columns::Detail::at(self.detail.as_ref(), 2 * y + 1, 2 * x + 1);
+            *slot = coarse_update(self.correction[[z, y, x]], coarse, fine, self.sigma, trust);
+        }
+        if let Some(previous) = self.pending.take() {
+            self.correction
+                .index_axis_mut(Axis(0), z - 1)
+                .assign(&previous);
+        }
+        if z + 1 == depth {
+            self.correction.index_axis_mut(Axis(0), z).assign(&plane);
+        } else {
+            self.pending = Some(plane);
         }
     }
 
@@ -128,11 +197,22 @@ impl<F: Bm3dFloat> Recomposer<F> {
             let mut plane = self.correction.index_axis_mut(Axis(0), self.done);
             plane -= &binned.index_axis(Axis(0), 0);
             self.done += 1;
+            if self.done >= 2 {
+                self.blend(self.done - 2);
+            }
+            if self.done == coarse_depth {
+                self.blend(coarse_depth - 1);
+            }
         }
+        let complete = if self.residual.is_none() || self.done == coarse_depth {
+            self.done
+        } else {
+            self.done.saturating_sub(2)
+        };
         let ready = (self.held_start..end)
             .take_while(|&z| {
                 let (near, far) = taps(z, coarse_depth);
-                near.max(far) < self.done
+                near.max(far) < complete
             })
             .count();
         debug_assert!(end < self.depth || ready == planes);
@@ -171,13 +251,26 @@ mod tests {
     }
 
     #[test]
+    fn coherent_residual_favors_fine_detail() {
+        assert_eq!(coarse_update(1., 0., 2., 1., 1.), 1.);
+        assert_eq!(coarse_update(1., 0.125, 2., 1., 1.), 1.5);
+        assert!(coarse_update(1., 2., 2., 1., 1.) > 1.99);
+        assert_eq!(coarse_update(1., 0., 2., 0., 1.), 1.);
+        assert_eq!(coarse_update(1., 2., 2., 1., 0.), 1.);
+    }
+
+    #[test]
     fn slab_recomposition_matches_the_whole_volume() {
         let fine = Array3::from_shape_fn((11, 6, 8), |(z, y, x)| ((7 * z + 3 * y + x) % 5) as f64);
         let coarse = Array3::from_shape_fn((5, 3, 4), |(z, y, x)| (z + 2 * y + 3 * x) as f64);
+        let residual = coarse.mapv(|v| (v - 6.) / 3.);
+        let delta = &coarse - &bin2(fine.view());
+        let update = super::super::reference::coarse_correction(&delta, &residual, 1., None);
         let mut whole = fine.clone();
-        whole += &upsample2((&coarse - &bin2(fine.view())).view(), 0..11, 6, 8);
+        whole += &upsample2(update.view(), 0..11, 6, 8);
         for slab_depth in [1, 2, 3, 11] {
-            let mut recomposer = Recomposer::new(coarse.clone(), 11);
+            let mut recomposer =
+                Recomposer::new(coarse.clone(), Some(residual.clone()), 11, 1., None);
             let mut next = 0;
             for start in (0..11).step_by(slab_depth) {
                 let stop = (start + slab_depth).min(11);

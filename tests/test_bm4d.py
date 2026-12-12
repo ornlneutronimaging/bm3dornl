@@ -246,6 +246,17 @@ def test_explicit_max_matches_and_threshold_are_preserved_in_high_noise():
     assert not np.array_equal(auto, fixed_thresh)
 
 
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_adaptive_pilot_across_slabs_and_explicit_cutoff(precision):
+    raw = np.random.default_rng(27).normal(size=(16, 16, 18))
+    colored = raw[:, :, :-2] + 2 * raw[:, :, 1:-1] + raw[:, :, 2:]
+    options = dict(signal_range=10.0, search_window=3, step_size=4, precision=precision)
+    auto = bm4d_denoise(colored, **options)
+    np.testing.assert_array_equal(auto, bm4d_denoise(colored, slab_depth=3, **options))
+    hard = bm4d_denoise(colored, threshold=2.8, **options)
+    assert np.max(np.abs(auto - hard)) > 1e-3
+
+
 def test_explicit_cube_size_is_preserved_under_high_colored_noise():
     raw = np.random.default_rng(77).normal(0.0, 0.25, (18, 18, 18))
     colored = 0.5 * raw[1:-1, 1:-1, 1:-1] + 0.35 * (

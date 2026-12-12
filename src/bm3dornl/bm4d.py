@@ -83,7 +83,9 @@ def bm4d_denoise(
     threshold : float or None
         Nonnegative hard-threshold multiplier. None uses the profile default
         (2.7 for normal, rising to 2.8 when sigma over the working intensity
-        span reaches 0.08; 2.8 for modified).
+        span reaches 0.08; 2.8 for modified). With estimated correlated
+        noise, normal retains attenuated subthreshold coefficients unless
+        an explicit threshold selects hard rejection.
     signal_range : float or None
         Positive intensity span in data units, anchored at zero. With None,
         the 1st and 99th percentiles set the normalization endpoints.

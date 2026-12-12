@@ -168,10 +168,11 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
     let total = hard.count + wiener.count;
     let adapt_hard = adaptation.adapt_hard_match_threshold;
     let adapt_wiener = adaptation.adapt_wiener_match_threshold;
+    let prior = super::reference::pilot_gains(adapted.hard.cube_size, &noise, adaptation);
     let hard_pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, &adapted.hard);
     let wiener_pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, &adapted.wiener);
 
-    // The estimate of the 2x binned volume is held in memory: one eighth of the voxels.
+    // Each coarse estimate and its residual occupy one eighth of the parent volume.
     let mut columns = None;
     let mut recomposer = if multiscale_applies(config, adaptation, shape) {
         let even = depth / 2 * 2;
@@ -196,7 +197,18 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             span,
             adaptation.binned_levels,
         );
-        Some(Recomposer::new(coarse, depth))
+        let residual = adaptation.recover_detail().then(|| {
+            binned.mapv_inplace(normalize);
+            binned -= &coarse;
+            binned
+        });
+        Some(Recomposer::new(
+            coarse,
+            residual,
+            depth,
+            noise.sigma_global,
+            columns.as_ref().map(|c| c.detail.clone()),
+        ))
     } else {
         None
     };
@@ -223,6 +235,10 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
                 adapt_hard,
                 &adapted.hard,
                 adapted.threshold,
+                super::reference::Pilot {
+                    gains: &prior,
+                    detail: columns.as_ref().map(|c| &c.detail),
+                },
             );
             hard.run(stage, &basic, input.start, &mut completed, total, progress)
         })?;
@@ -242,6 +258,7 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             adapt_wiener,
             &adapted.wiener,
             adapted.threshold,
+            super::reference::Pilot::hard(),
         );
         let slab = wiener.run(
             stage,

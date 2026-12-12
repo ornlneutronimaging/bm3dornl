@@ -1192,16 +1192,15 @@ macro_rules! bm4d_bindings {
                 "modified" => Bm4dConfig::modified_profile(),
                 _ => return Err(pyo3::exceptions::PyValueError::new_err("profile must be 'normal' or 'modified'")),
             };
-            let is_normal = profile == "normal";
-            let adaptation = Bm4dAdaptation {
-                escalate_max_matches: is_normal && max_matches.is_none(),
-                escalate_wiener_cube_size: is_normal && cube_size.is_none(),
-                escalate_threshold: is_normal && threshold.is_none(),
-                binned_levels: if is_normal { 2 } else { 0 },
-                narrow_search: is_normal && search_window.is_none(),
-                adapt_hard_match_threshold: is_normal,
-                adapt_wiener_match_threshold: is_normal,
+            let mut adaptation = if profile == "normal" {
+                Bm4dAdaptation::normal_defaults()
+            } else {
+                Bm4dAdaptation::default()
             };
+            adaptation.escalate_max_matches &= max_matches.is_none();
+            adaptation.escalate_wiener_cube_size &= cube_size.is_none();
+            adaptation.escalate_threshold &= threshold.is_none();
+            adaptation.narrow_search &= search_window.is_none();
             config.sigma = sigma.unwrap_or(config.sigma);
             config.threshold = threshold.unwrap_or(config.threshold);
             config.signal_range = signal_range;

@@ -70,15 +70,27 @@ The axial step preserves the mean at each pixel but can slightly overshoot
 at a boundary. Where excess noise covers most of the neighborhood,
 the spatial mean can also attenuate detail spanning several planes.
 
+For estimated correlated noise the normal profile partly retains weak
+coefficients in the first pass. Low spatial frequencies receive more
+weight. The pilot favors smoothing along directions with less correlated
+noise. The second pass uses this pilot to filter the original measurements.
+This can leave more visible grain around small features. An explicit
+``threshold`` discards coefficients below the cutoff. A positive ``sigma``
+selects uniform white noise and disables binning.
+
 With estimated sigma, the normal profile can filter a 2× binned volume
-first. This supplies scales of two voxels and above to reduce noise
-correlated beyond the search window. Each binning step requires at least
+first. Where that estimate agrees with the binned input on average, it
+supplies the coarse scales. Where a 3 × 3 × 3 neighborhood has a large
+mean residual, the filter favors the fine estimate and restores the
+local mean of its residual. Both adjustments taper off near detected
+noisy columns. The binned guide uses hard rejection and ordinary
+coarse replacement. Each binning step requires at least
 32 voxels per input axis. The resulting volume must fit both stage cubes
 and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
 this requires an input width of at least 128 voxels for the first step
 and 256 voxels in the original volume to reach the 4× binned plane.
-The coarse estimates stay
-in memory and occupy up to one seventh of the volume. A level that takes
+The coarse estimates and residuals stay
+in memory and occupy up to two sevenths of the volume. A level that takes
 its coarse scales from a binned level searches 7 voxels wide unless
 ``search_window`` is given. The output defaults to float32. Automatic intensity
 normalization uses the 1st and 99th percentiles. If they coincide or the

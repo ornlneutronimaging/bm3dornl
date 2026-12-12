@@ -47,7 +47,7 @@ pub fn bm4d_denoise_with_adaptation<F: Bm3dFloat>(
     )
 }
 
-/// Stage runner: noisy, pilot, mode, noise, adaptive matching, parameters, threshold, progress.
+/// Stage runner: noisy, pilot, mode, noise, adaptive matching, parameters, threshold, gains, progress.
 pub(super) type StageFn<'a, F> = dyn Fn(
         ArrayView3<F>,
         ArrayView3<F>,
@@ -56,6 +56,7 @@ pub(super) type StageFn<'a, F> = dyn Fn(
         bool,
         &Bm4dStageParams<F>,
         F,
+        Pilot<'_, F>,
         Option<&ProgressCallback<'_>>,
     ) -> Result<Array3<F>, String>
     + 'a;
@@ -146,7 +147,10 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
             range,
             adaptation.binned_levels,
         );
-        Some(coarse)
+        let residual = adaptation
+            .recover_detail()
+            .then(|| binned.mapv_into(|v| (v - origin) / range) - &coarse);
+        Some((coarse, residual))
     } else {
         None
     };
@@ -158,6 +162,7 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         let done = (hard_count + completed).min(total.saturating_sub(pending));
         report_progress(progress, done, total)
     };
+    let detail = columns.as_ref().map(|c| &c.detail);
     let basic = stage(
         noisy.view(),
         noisy.view(),
@@ -166,6 +171,10 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         adapt_hard,
         &adapted.hard,
         adapted.threshold,
+        Pilot {
+            gains: &pilot_gains(adapted.hard.cube_size, &noise, adaptation),
+            detail,
+        },
         Some(&hard_progress),
     )?;
     let estimate = stage(
@@ -176,12 +185,17 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         adapt_wiener,
         &adapted.wiener,
         adapted.threshold,
+        Pilot::hard(),
         Some(&wiener_progress),
     )?;
     let (depth, rows, cols) = noisy.dim();
     let mut estimate = match coarse {
-        Some(mut correction) => {
-            correction -= &bin2(estimate.view());
+        Some((coarse, residual)) => {
+            let delta = coarse - bin2(estimate.view());
+            let correction = match residual {
+                Some(r) => coarse_correction(&delta, &r, noise.sigma_global, detail),
+                None => delta,
+            };
             estimate + upsample2(correction.view(), 0..depth, rows, cols)
         }
         None => estimate,
@@ -239,7 +253,16 @@ pub fn run_bm4d_stage<F: Bm3dFloat>(
     }
     let noise = NoiseProfile::white(noisy.dim().0, sigma, params.cube_size, params.cube_size);
     run_bm4d_stage_validated(
-        noisy, pilot, &preflight, mode, &noise, false, params, threshold, progress,
+        noisy,
+        pilot,
+        &preflight,
+        mode,
+        &noise,
+        false,
+        params,
+        threshold,
+        Pilot::hard(),
+        progress,
     )
 }
 
@@ -251,6 +274,7 @@ pub(super) fn run_bm4d_stage_with_noise<F: Bm3dFloat>(
     adaptive_threshold: bool,
     params: &Bm4dStageParams<F>,
     threshold: F,
+    prior: Pilot<'_, F>,
     progress: Option<&ProgressCallback<'_>>,
 ) -> Result<Array3<F>, String> {
     let preflight =
@@ -267,6 +291,7 @@ pub(super) fn run_bm4d_stage_with_noise<F: Bm3dFloat>(
         adaptive_threshold,
         params,
         threshold,
+        prior,
         progress,
     )
 }
@@ -319,6 +344,7 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
     adaptive_threshold: bool,
     params: &Bm4dStageParams<F>,
     threshold: F,
+    prior: Pilot<'_, F>,
     progress: Option<&ProgressCallback<'_>>,
 ) -> Result<Array3<F>, String> {
     let matching_volume = preflight.matching_volume;
@@ -387,6 +413,7 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
                         rel_sigma,
                         threshold,
                         &group_noise,
+                        prior.at(origins[0], size),
                     ),
                     Bm3dMode::Wiener => {
                         let mut pilot_group = extract_group(pilot, &origins, size);
@@ -450,6 +477,41 @@ pub(super) fn multiscale_applies<F: Bm3dFloat>(
         && edge >= MIN_PYRAMID_EDGE
         && edge / 2 >= cube
         && (rows / 8) * (cols / 8) >= MIN_PLANE_BLOCKS
+}
+
+pub(super) fn coarse_correction<F: Bm3dFloat>(
+    delta: &Array3<F>,
+    residual: &Array3<F>,
+    sigma: F,
+    detail: Option<&super::columns::Detail<F>>,
+) -> Array3<F> {
+    let mean = |a: &Array3<F>, center: [usize; 3]| {
+        let indices = |axis: usize| {
+            let i = center[axis];
+            [i.saturating_sub(1), i, (i + 1).min(a.shape()[axis] - 1)]
+        };
+        let mut sum = F::zero();
+        for z in indices(0) {
+            for y in indices(1) {
+                for x in indices(2) {
+                    sum += a[[z, y, x]] * F::from_f64_c(1. / 27.);
+                }
+            }
+        }
+        sum
+    };
+    let fine_residual = residual + delta;
+    Array3::from_shape_fn(delta.dim(), |(z, y, x)| {
+        let i = [z, y, x];
+        let trust = super::columns::Detail::at(detail, 2 * y + 1, 2 * x + 1);
+        super::pyramid::coarse_update(
+            delta[i],
+            mean(residual, i),
+            mean(&fine_residual, i),
+            sigma,
+            trust,
+        )
+    })
 }
 
 pub(super) fn kaiser_beta() -> f64 {
@@ -884,7 +946,53 @@ pub(super) fn hard_threshold<F: Bm3dFloat>(group: &mut Array4<F>, cutoff: F) -> 
         column: &[],
         first_order: F::zero(),
     };
-    hard_threshold_colored(group, cutoff, F::one(), F::one(), &noise)
+    hard_threshold_colored(group, cutoff, F::one(), F::one(), &noise, (&[], F::one()))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Pilot<'a, F> {
+    pub gains: &'a [F],
+    pub detail: Option<&'a super::columns::Detail<F>>,
+}
+
+impl<'a, F: Bm3dFloat> Pilot<'a, F> {
+    pub fn hard() -> Self {
+        Self {
+            gains: &[],
+            detail: None,
+        }
+    }
+    pub fn at(self, [_, y, x]: Origin, size: usize) -> (&'a [F], F) {
+        (
+            self.gains,
+            super::columns::Detail::at(self.detail, y + size / 2, x + size / 2),
+        )
+    }
+}
+
+// Curvature prior on spatial DCT frequencies; Mäkinen et al. (2020), Eqs. 24–26.
+pub(super) fn pilot_gains<F: Bm3dFloat>(
+    size: usize,
+    noise: &NoiseProfile<F>,
+    adaptation: Bm4dAdaptation,
+) -> Vec<F> {
+    if !noise.colored || !adaptation.escalate_threshold || !adaptation.recover_detail() {
+        return Vec::new();
+    }
+    let strength = 12.0;
+    let r = &noise.autocorr;
+    let lag = [r[1][0][0], r[0][1][0], r[0][0][1]].map(|v| v.to_f64().unwrap());
+    let peak = lag.into_iter().fold(0.0, f64::max);
+    // Averaging is more effective across less correlated neighbors.
+    let [az, ay, ax] = lag.map(|v| 1.0 + 4.0 * (peak - v));
+    (0..size.pow(3))
+        .map(|k| {
+            let [z, y, x] = [k / (size * size), k / size % size, k % size].map(|i| i as f64);
+            // A positive intercept shrinks differences between noisy cube means.
+            let frequency_sq = (0.5 + az * z * z + ay * y * y + ax * x * x) / (size * size) as f64;
+            F::from_f64_c(1.0 / (1.0 + (strength * frequency_sq).powi(2)))
+        })
+        .collect()
 }
 
 // Eq. 5, 8 and 14 (Maggioni et al. 2013).
@@ -894,23 +1002,32 @@ pub(super) fn hard_threshold_colored<F: Bm3dFloat>(
     rel_sigma: F,
     threshold: F,
     noise: &GroupNoise<'_, F>,
+    (prior, trust): (&[F], F),
 ) -> F {
     let cube_len = noise.psd.len();
     let rows = group.dim().0;
     let values = group.as_slice_mut().expect("contiguous 4D group");
-    let mut retained = 1_usize;
+    let mut retained = F::one();
     let base = threshold * sigma_group;
+    // Unit gain at ordinary columns, falling as the inverse square of the excess SD plus one.
+    let column_gain = trust * (noise.first_order + noise.first_order).powi(2);
     for (g, cube) in values.chunks_exact_mut(cube_len).enumerate() {
         let skip = usize::from(g == 0);
         for (k, (coeff, &p)) in cube.iter_mut().zip(noise.psd).enumerate().skip(skip) {
             if coeff.abs() < base * noise.gain(rows, g, k) * p {
-                *coeff = F::zero();
+                if let Some(&prior_gain) = prior.get(k) {
+                    let gain = prior_gain * column_gain;
+                    *coeff *= gain;
+                    retained += gain * gain;
+                } else {
+                    *coeff = F::zero();
+                }
             } else if *coeff != F::zero() {
-                retained += 1;
+                retained += F::one();
             }
         }
     }
-    let inv = F::one() / F::usize_as(retained);
+    let inv = F::one() / retained;
     if rel_sigma == F::one() || rel_sigma <= F::zero() {
         inv
     } else {
@@ -1042,6 +1159,38 @@ mod tests {
             let sample: f64 = StandardNormal.sample(&mut rng);
             sigma * sample
         })
+    }
+
+    #[test]
+    fn pilot_retains_low_modes_and_weights_by_squared_gains() {
+        let mut profile = NoiseProfile::<f64>::white(4, 1., 4, 4);
+        let auto = Bm4dAdaptation::normal_defaults();
+        assert!(pilot_gains(4, &profile, auto).is_empty());
+        profile.colored = true;
+        assert!(pilot_gains(4, &profile, auto.for_binned_level()).is_empty());
+        assert!(pilot_gains(4, &profile, Bm4dAdaptation::default()).is_empty());
+        let prior = pilot_gains(4, &profile, auto);
+        assert!(prior[0] < 1. && prior[1] > prior[2] && prior[2] > prior[3]);
+        assert_eq!(prior[16], prior[1]);
+        profile.autocorr[0][0][1] = 0.5;
+        let directional = pilot_gains(4, &profile, auto);
+        assert!(directional[16] < directional[1]);
+        let mut group = Array4::from_elem((1, 4, 4, 4), 0.5);
+        group[[0, 3, 3, 3]] = 4.;
+        let noise = GroupNoise {
+            gamma: &[1.],
+            psd: &[1.; 64],
+            column: &[],
+            first_order: 0.5,
+        };
+        let weight = hard_threshold_colored(&mut group, 1., 1., 2.7, &noise, (&prior, 1.));
+        assert_eq!(group[[0, 0, 0, 1]], 0.5 * prior[1]);
+        assert_eq!(group[[0, 3, 3, 3]], 4.);
+        let power = 2. + prior[1..63].iter().map(|x| x * x).sum::<f64>();
+        assert!((weight * power - 1.).abs() < 1e-12);
+        hard_threshold_colored(&mut group, 1., 1., 2.7, &noise, (&prior, 0.));
+        assert_eq!(group[[0, 0, 0, 1]], 0.);
+        assert_eq!(group[[0, 3, 3, 3]], 4.);
     }
 
     #[test]
@@ -1735,7 +1884,7 @@ mod tests {
                 column,
                 first_order: 1.0 / 3.0,
             };
-            hard_threshold_colored(&mut group, 1.0, 1.0, 2.7, &noise);
+            hard_threshold_colored(&mut group, 1.0, 1.0, 2.7, &noise, (&[], 1.));
             [
                 group[[0, 1, 0, 0]],
                 group[[0, 1, 0, 1]],

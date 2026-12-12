@@ -18,6 +18,7 @@ const AXIAL: [f64; 6] = [0.15, 0.05, -1. / 72., -1. / 72., -1. / 72., -1. / 72.]
 
 /// Local means and their weights on the four-voxel grid.
 pub(super) struct ColumnMeans<F> {
+    pub detail: Detail<F>,
     cells: Array3<(F, F)>,
     axial: Vec<AxialWeight<F>>,
     held: Option<Array3<F>>,
@@ -77,6 +78,8 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
         if flagged.is_empty() {
             return None;
         }
+        // Coherent fluctuations can masquerade as detail throughout a column's neighborhood.
+        let detail = Detail(support.mapv(|v| F::from_f64_c(1.0 - v)));
         let sigma = noise.sigma_global.to_f64()? * span.to_f64()?;
         let local = neighbor_weights(raw_half, sigma);
         support *= &local;
@@ -140,6 +143,7 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
                 }
             });
         Some(Self {
+            detail,
             cells: Array3::from_shape_vec((nz, ny, nx), cells).unwrap(),
             held: None,
             axial: axial_weights(&axial, 2 * rows, 2 * cols),
@@ -336,6 +340,25 @@ fn interior<F: Bm3dFloat>(raw: ArrayView3<F>, y: usize, x: usize) -> bool {
     })
 }
 
+#[derive(Clone)]
+pub(super) struct Detail<F>(Array2<F>);
+
+impl<F: Bm3dFloat> Detail<F> {
+    pub fn at(map: Option<&Self>, y: usize, x: usize) -> F {
+        let Some(Self(weights)) = map else {
+            return F::one();
+        };
+        let (rows, cols) = weights.dim();
+        let mut gain = F::zero();
+        for (j, wy) in taps::<F>(y, rows) {
+            for (i, wx) in taps::<F>(x, cols) {
+                gain += weights[[j, i]] * wy * wx;
+            }
+        }
+        gain
+    }
+}
+
 // Four-voxel cell centers fall at fine indices 1.5, 5.5, ...
 fn taps<F: Bm3dFloat>(i: usize, n: usize) -> [(usize, F); 2] {
     let left = (i + 2) / 4;
@@ -380,6 +403,7 @@ mod tests {
         };
         assert!(estimate(&profile, 1).is_none());
         let mut columns = estimate(&profile, 2).expect("excess in the offset column");
+        assert_eq!(Detail::at(Some(&columns.detail), 36, 44), F::zero());
         let (_, out) = columns.apply(0, fine.clone(), true);
         assert_eq!(out[[48, 36, 44]], F::one());
         for contrast in [0.1, 0.2, 0.3, 0.5] {

@@ -34,6 +34,7 @@ pub(super) struct Stage<'a, F: Bm3dFloat> {
     pub adaptive_threshold: bool,
     pub params: &'a Bm4dStageParams<F>,
     pub threshold: F,
+    pub prior: super::reference::Pilot<'a, F>,
     #[cfg(test)]
     fast: bool,
 }
@@ -54,6 +55,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         adaptive_threshold: bool,
         params: &'a Bm4dStageParams<F>,
         threshold: F,
+        prior: super::reference::Pilot<'a, F>,
     ) -> Self {
         Self {
             noisy,
@@ -70,6 +72,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
             adaptive_threshold,
             params,
             threshold,
+            prior,
             #[cfg(test)]
             fast: true,
         }
@@ -257,6 +260,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
                             rel_sigma,
                             self.threshold,
                             &group_noise,
+                            self.prior.at(origins[0], size),
                         ),
                         Bm3dMode::Wiener => {
                             let pilot_group = forward(self.pilot, &mut pilot_cache);
@@ -322,7 +326,7 @@ fn bm4d_denoise_phase2<F: Bm3dFloat>(
         config,
         super::Bm4dAdaptation::default(),
         None,
-        &|noisy, pilot, mode, noise, adaptive, params, threshold, progress| {
+        &|noisy, pilot, mode, noise, adaptive, params, threshold, prior, progress| {
             let psd = noise.psd(mode == Bm3dMode::Wiener);
             let pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, params);
             let mut stage = Stage::new(
@@ -340,6 +344,7 @@ fn bm4d_denoise_phase2<F: Bm3dFloat>(
                 adaptive,
                 params,
                 threshold,
+                prior,
             );
             stage.fast = false;
             stage.run(config.slab_depth, progress)
@@ -547,6 +552,7 @@ mod tests {
             adaptive_threshold: false,
             params: &params,
             threshold: 0.0,
+            prior: super::super::reference::Pilot::hard(),
             fast: false,
         }
         .run(1, None)
