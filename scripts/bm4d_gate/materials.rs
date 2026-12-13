@@ -1,6 +1,6 @@
-use super::super::super::beads::{beads, flips};
+use super::super::super::beads::{beads, flips, grouped_flips, other_level};
 use ndarray::Array3;
-use rand::{SeedableRng, rngs::StdRng};
+use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use rand_distr::{Distribution, StandardNormal};
 
 type V = Array3<f64>;
@@ -195,7 +195,81 @@ fn layout(kind: u32) -> V {
         }
     })
 }
+pub(super) fn grouped(row: &impl Fn(&str, &V, &V, f64)) {
+    let block: Vec<_> = (0..8).map(|i| [i / 4, i / 2 % 2, i % 2]).collect();
+    for levels in [&[0., 100.][..], &[10., 100., 200.]] {
+        let peak = *levels.last().unwrap();
+        for (name, rate, offsets) in [
+            ("single", 0.01, &[[0; 3]][..]),
+            ("pair-x", 0.005, &[[0; 3], [0, 0, 1]]),
+            ("pair-diag", 0.005, &[[0; 3], [1, 1, 0]]),
+            ("line3", 0.003, &[[0; 3], [0, 0, 1], [0, 0, 2]]),
+            ("cluster2", 0.0005, &block),
+        ] {
+            let (clean, input) = grouped_flips(levels, offsets, rate);
+            row(
+                &format!("grouped_901_{}_{name}", levels.len()),
+                &clean,
+                &input,
+                peak,
+            );
+        }
+        let clean = nested(32, levels, &[13., 8.][..levels.len() - 1], [0.; 3]);
+        let mut rng = StdRng::seed_from_u64(901);
+        for length in 1..=8 {
+            // The upper half of the 3³ stencil contains one of each antipodal pair.
+            for i in 14..27 {
+                let [z, y, x] = [i / 9 - 1, i / 3 % 3 - 1, i % 3 - 1];
+                let mut starts: Vec<_> = clean
+                    .indexed_iter()
+                    .map(|((a, b, c), _)| [a as i32, b as i32, c as i32])
+                    .collect();
+                starts.shuffle(&mut rng);
+                let mut starts = starts.into_iter();
+                let mut input = clean.clone();
+                let mut changed = 0;
+                for rate in [0.005, 0.01, 0.02, 0.05, 0.075, 0.1] {
+                    // Non-overlapping runs in one material give the requested fraction of flipped voxels.
+                    while changed < (rate * clean.len() as f64).round() as usize {
+                        let [a, b, c] = starts.next().unwrap();
+                        let line = || {
+                            (0..length).map(|i| {
+                                [
+                                    (a + i * z) as usize,
+                                    (b + i * y) as usize,
+                                    (c + i * x) as usize,
+                                ]
+                            })
+                        };
+                        let level = clean[line().next().unwrap()];
+                        if line().all(|p| clean.get(p) == Some(&level) && input[p] == level) {
+                            let v = other_level(&mut rng, levels, level);
+                            for p in line() {
+                                input[p] = v;
+                                changed += 1;
+                            }
+                        }
+                    }
+                    row(
+                        &format!(
+                            "grouped_run_{}_len{length}_{z}_{y}_{x}_{rate}",
+                            levels.len()
+                        ),
+                        &clean,
+                        &input,
+                        peak,
+                    );
+                }
+                if length == 1 {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn cases(row: &impl Fn(&str, &V, &V, f64)) {
+    grouped(row);
     let binary = [0., 1.];
     let grey = [10., 150.];
     let three = [10., 100., 200.];

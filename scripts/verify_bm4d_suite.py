@@ -126,6 +126,10 @@ def read(path):
     with path.open() as f:
         for name, prec, *data in csv.reader(f, delimiter="\t"):
             assert (name, prec) not in result, name
+            if data != ["invalid"] and not all(
+                math.isfinite(float(v)) for v in data[:3]
+            ):
+                raise ValueError(f"Nonfinite noise measurement for {name} ({prec})")
             result[name, prec] = data
     assert result
     assert {k for k, p in result if p == "f32"} == {k for k, p in result if p == "f64"}
@@ -198,6 +202,8 @@ def compare(base, head, output):
             delta_db = after - before if before != after else 0.0
             errors = [abs(float(b[i]) - sd) - abs(float(a[i]) - sd) for i in (1, 2)]
             issues = []
+            if key[0].startswith("grouped_") and min(float(b[1]), float(b[2])) <= 0:
+                issues.append("missed flips")
             if float(b[6]) > float(a[6]):
                 issues.append("PSNR")
             for label, delta in zip(("public", "internal"), errors):

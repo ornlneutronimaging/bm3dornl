@@ -2,19 +2,53 @@ use ndarray::Array3;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use rand_distr::{Distribution, StandardNormal};
 
+pub(super) fn other_level(rng: &mut StdRng, levels: &[f64], v: f64) -> f64 {
+    let i = rng.gen_range(0..levels.len());
+    if levels[i] == v {
+        levels[(i + 1) % levels.len()]
+    } else {
+        levels[i]
+    }
+}
+
 pub(super) fn flips(clean: &Array3<f64>, levels: &[f64], rate: f64) -> Array3<f64> {
     let mut rng = StdRng::seed_from_u64(801);
     clean.mapv(|v| {
         if rng.r#gen::<f64>() >= rate {
             return v;
         }
-        let i = rng.gen_range(0..levels.len());
-        if levels[i] == v {
-            levels[(i + 1) % levels.len()]
-        } else {
-            levels[i]
-        }
+        other_level(&mut rng, levels, v)
     })
+}
+
+pub(super) fn grouped_flips(
+    levels: &[f64],
+    offsets: &[[usize; 3]],
+    rate: f64,
+) -> (Array3<f64>, Array3<f64>) {
+    let clean = Array3::from_shape_fn((64, 64, 64), |(z, y, x)| {
+        let r2 = [z, y, x]
+            .map(|i| (i as f64 - 31.5).powi(2))
+            .iter()
+            .sum::<f64>();
+        levels[usize::from(r2 < 26.0_f64.powi(2))
+            + usize::from(levels.len() == 3 && r2 < 16.0_f64.powi(2))]
+    });
+    let mut input = clean.clone();
+    let mut rng = StdRng::seed_from_u64(901);
+    for z in 1..61 {
+        for y in 1..61 {
+            for x in 1..61 {
+                if rng.r#gen::<f64>() < rate {
+                    let v = other_level(&mut rng, levels, clean[[z, y, x]]);
+                    for [dz, dy, dx] in offsets {
+                        input[[z + dz, y + dy, x + dx]] = v;
+                    }
+                }
+            }
+        }
+    }
+    (clean, input)
 }
 
 pub(super) fn beads(

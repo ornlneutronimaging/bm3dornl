@@ -815,7 +815,9 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     let mut residual = 0.0;
     let mut local = 0.0;
     if has_flat {
-        if support.piecewise_constant() {
+        let adjacent = [samples == z_blocks, stride_y == 1, stride_x == 1];
+        let impulses = support.impulse_sigma([samples, gy, gx], adjacent);
+        if impulses == Some(0.0) {
             return Ok(DctSpectrum::White {
                 sigma: 0.,
                 background: None,
@@ -826,7 +828,7 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
             active_indices = interior;
             quiet_indices.clear();
         }
-        let contiguous = samples == z_blocks && stride_y == 1 && stride_x == 1;
+        let contiguous = adjacent.into_iter().all(|a| a);
         let flat = support.flat_estimate([samples, gy, gx], &active_indices, contiguous)?;
         // For thin objects prefer a sub-step face contrast, or one that reveals
         // at least twice the noise power measured on the plateaus.
@@ -841,7 +843,7 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
                 background: None,
             });
         }
-        local = support.residual();
+        local = support.residual().max(impulses.unwrap_or_default());
         if let Some(f) = flat {
             // Within-band variation can disprove a noiseless fit. It samples boundary
             // cubes preferentially, so it cannot supersede a measured plateau variance.

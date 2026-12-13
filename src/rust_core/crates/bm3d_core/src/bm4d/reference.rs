@@ -1272,7 +1272,30 @@ mod tests {
     }
 
     #[test]
+    fn paired_label_changes_on_spheres() {
+        for (levels, direction, expected) in [
+            (&[0., 100.][..], [1, 1, 0], 20.3554),
+            (&[10., 100., 200.][..], [0, 0, 1], 24.0164),
+        ] {
+            let (_, input) = super::beads::grouped_flips(levels, &[[0; 3], direction], 0.005);
+            check_estimates(&input, [expected; 2], 0.001);
+        }
+    }
+
+    #[test]
+    fn run_on_cube_seams() {
+        let mut v = Array3::from_shape_fn((32, 32, 32), |(z, _, _)| f64::from(z >= 16));
+        check_estimates(&v, [0.0; 2], 0.0);
+        v.slice_mut(s![8, 8, 12..20]).fill(1.0);
+        check_estimates(&v, [(8.0 / v.len() as f64).sqrt(); 2], 1e-6);
+    }
+
+    #[test]
     fn noise_on_coated_beads() {
+        for (radius, coat) in [(10., 3.), (6., 5.)] {
+            let packed = super::beads::beads(64, radius, coat, 3, [10., 100., 200.], 12);
+            check_estimates(&packed, [0.0; 2], 0.0);
+        }
         let (clean, _) = super::beads::random_beads(1007);
         check_estimates(&clean, [0.0; 2], 0.0);
         let (_, noisy) = super::beads::random_beads(1035);

@@ -5,6 +5,7 @@ pub(super) struct NoiseSamples {
     flat: Vec<Option<FlatCube>>,
     transition: Vec<bool>,
     excursion_norm: f64,
+    labels: Vec<u8>,
     levels: Vec<(f64, usize, usize)>,
     face_pairs: usize,
     face_norm: [f64; 2],
@@ -159,6 +160,27 @@ fn smooth_geometry(indices: &[usize], coeffs: &[f64], scale: f64) -> bool {
     volume + 2.0 * a * b * c - z * a * a - x * b * b - y * c * c < 1e-8 * volume
 }
 
+// A surface crossing a window must extend beyond its interior in two directions.
+fn enclosed_or_linear(at: impl Fn(usize) -> u8, level: u8, inner: usize) -> bool {
+    let mut sites = (0..64).filter(|&i| at(i) != level);
+    let (Some(first), Some(second)) = (sites.next(), sites.next()) else {
+        return true;
+    };
+    let mut n = 2;
+    let mut line = true;
+    for i in sites {
+        if n == inner + 2 {
+            return false;
+        }
+        line &= [1, 4, 16].into_iter().all(|s| {
+            let coord = |j: usize| j / s % 4;
+            coord(i) + (n - 1) * coord(first) == n * coord(second)
+        });
+        n += 1;
+    }
+    n == inner || line
+}
+
 impl NoiseSamples {
     // A gap wider than the combined within-material spreads separates two intensity bands.
     pub(super) fn edge_axes(&mut self, cube: &[f64], lo: f64, hi: f64) -> [bool; 3] {
@@ -251,14 +273,43 @@ impl NoiseSamples {
         self.levels.len() <= 8 && self.levels.iter().all(|&(_, n, flat)| 8 * flat >= n)
     }
 
-    pub(super) fn piecewise_constant(&self) -> bool {
-        // A surface can clip a corner of a cube, but cannot leave a lone interior voxel.
-        self.has_plateaus()
-            && !self
-                .flat
-                .iter()
-                .flatten()
-                .any(|c| matches!(c.steps.as_slice(), [(_, 3)]))
+    // Overlap adjacent samples by two so their interiors cover cube seams.
+    // Never join cubes across an unsampled gap.
+    pub(super) fn impulse_sigma(
+        &self,
+        [nz, ny, nx]: [usize; 3],
+        adjacent: [bool; 3],
+    ) -> Option<f64> {
+        if !self.has_plateaus() {
+            return None;
+        }
+        let label = |z: usize, y: usize, x: usize| {
+            let block = (z / 4 * ny + y / 4) * nx + x / 4;
+            self.labels[64 * block + (z % 4 * 4 + y % 4) * 4 + x % 4]
+        };
+        let [dz, dy, dx] = adjacent.map(|touching| if touching { 2 } else { 4 });
+        let mut norm = 0.0_f64;
+        for z in (0..4 * nz - 3).step_by(dz) {
+            for y in (0..4 * ny - 3).step_by(dy) {
+                for x in (0..4 * nx - 3).step_by(dx) {
+                    let at = |i: usize| label(z + i / 16, y + i / 4 % 4, x + i % 4);
+                    // A line through the interior can meet the boundary only twice.
+                    // Five corner votes identify the surrounding level despite both crossings.
+                    let mut corners = [0, 3, 12, 48, 63].map(at);
+                    corners.sort_unstable();
+                    let level = corners[2];
+                    let inner = [21, 22, 25, 26, 37, 38, 41, 42].map(at);
+                    let changes = inner.iter().filter(|&&v| v != level).count();
+                    if changes > 0 && enclosed_or_linear(at, level, changes) {
+                        for v in inner {
+                            norm = norm
+                                .hypot(self.levels[v as usize].0 - self.levels[level as usize].0);
+                        }
+                    }
+                }
+            }
+        }
+        Some(norm / (self.labels.len() as f64).sqrt())
     }
 
     pub(super) fn record_levels(&mut self, cube: &[f64], lo: [f64; 8], hi: [f64; 8]) {
@@ -267,14 +318,19 @@ impl NoiseSamples {
             return;
         }
         for &v in cube {
-            if let Some(entry) = self.levels.iter_mut().find(|e| e.0 == v) {
-                entry.1 += 1;
-            } else {
-                self.levels.push((v, 1, 0));
+            let i = self
+                .levels
+                .iter()
+                .position(|e| e.0 == v)
+                .unwrap_or(self.levels.len());
+            if i == self.levels.len() {
+                self.levels.push((v, 0, 0));
                 if self.levels.len() > lo.len() {
                     return;
                 }
             }
+            self.levels[i].1 += 1;
+            self.labels.push(i as u8);
         }
         for (min, max) in lo.into_iter().zip(hi) {
             if min == max
@@ -509,7 +565,9 @@ impl NoiseSamples {
         {
             return Ok(Some(all));
         }
-        let mut estimate = guarded.or_else(|| materials.then(WhiteEstimate::default));
+        // One-sided runs can leave the jump sample empty while the spectrum resolves their power.
+        let mut estimate =
+            guarded.or_else(|| (materials && !self.has_plateaus()).then(WhiteEstimate::default));
         if transition_dominated && let Some(f) = &mut estimate {
             f.resolution = levels
                 .iter()
