@@ -3,6 +3,7 @@ use super::{DctSpectrum, GAUSSIAN_MAD_SCALE, MIN_DCT_CUBES, mad_f64, median_f64}
 #[derive(Default)]
 pub(super) struct NoiseSamples {
     flat: Vec<Option<FlatCube>>,
+    transition: Vec<bool>,
     face_pairs: usize,
     face_norm: [f64; 2],
     differences: [Vec<[f64; 4]>; 3],
@@ -11,7 +12,7 @@ pub(super) struct NoiseSamples {
 
 struct FlatCube {
     level: f64,
-    steps: Vec<(f64, bool)>,
+    steps: Vec<(f64, usize)>,
 }
 
 impl FlatCube {
@@ -56,17 +57,39 @@ impl FlatCube {
         for (i, &v) in cube.iter().enumerate() {
             let level = baseline(i);
             if v != level {
-                let isolated = [1, 4, 16].into_iter().all(|stride| {
-                    matches!((i / stride) % 4, 1 | 2)
-                        && cube[i - stride] == baseline(i - stride)
-                        && cube[i + stride] == baseline(i + stride)
-                });
-                steps.push((v - level, isolated));
+                let brackets = [1, 4, 16]
+                    .into_iter()
+                    .filter(|&stride| {
+                        matches!((i / stride) % 4, 1 | 2)
+                            && cube[i - stride] == baseline(i - stride)
+                            && cube[i + stride] == baseline(i + stride)
+                    })
+                    .count();
+                steps.push((v - level, brackets));
             }
         }
         let level = split.map_or(level, |(_, [a, b])| 0.5 * a + 0.5 * b);
         Some(Self { level, steps })
     }
+}
+
+// Across a blurred surface the directional changes add coherently.
+fn monotone(cube: &[f64]) -> bool {
+    let mut total = 0.0;
+    let mut net = 0.0;
+    for stride in [1, 4, 16] {
+        let mut signed = 0.0;
+        for i in 0..64 {
+            if i / stride % 4 != 0 {
+                let d = cube[i] - cube[i - stride];
+                signed += d;
+                total += d.abs();
+            }
+        }
+        net += signed.abs();
+    }
+    // At most a tenth of total variation can run against the dominant signs.
+    net > 0.8 * total
 }
 
 impl NoiseSamples {
@@ -125,7 +148,9 @@ impl NoiseSamples {
     }
 
     pub(super) fn push(&mut self, cube: &[f64]) {
-        self.flat.push(FlatCube::from_cube(cube));
+        let flat = FlatCube::from_cube(cube);
+        self.transition.push(flat.is_none() && monotone(cube));
+        self.flat.push(flat);
 
         // Czesla, Molle & Schmitt, A&A 609, A39 (2018), Eqs. 10–11, N = 2.
         let third = |[a, b, c, d]: [f64; 4]| ((d - a) - 3.0 * (c - b)) / 20.0_f64.sqrt();
@@ -144,6 +169,7 @@ impl NoiseSamples {
         &self,
         indices: &[usize],
         roundoff: f64,
+        max_ac: f64,
     ) -> Result<Option<f64>, String> {
         let mut band = Vec::with_capacity(4 * indices.len());
         let mut scale = |samples: &[[f64; 4]]| -> Result<f64, String> {
@@ -164,6 +190,11 @@ impl NoiseSamples {
         if largest <= roundoff {
             // Sparse counts can give zero MAD on four-voxel lines but vary across planes.
             return Ok(joint.iter().all(|&s| s <= roundoff).then_some(0.0));
+        }
+        // Smooth structure decays at both orders. Dividing by its tiny mixed residual
+        // would turn the axial trend into a large noise estimate.
+        if largest < max_ac / 64.0 && joint.iter().all(|&s| s < largest / 16.0) {
+            return Ok(Some(median_f64(&mut joint)?));
         }
         // For separable covariance, SD(D_i D_j) = SD(D_i) SD(D_j) / sigma.
         let mut estimates = Vec::with_capacity(3);
@@ -245,10 +276,11 @@ impl NoiseSamples {
         active: &[usize],
         contiguous: bool,
     ) -> Result<Option<DctSpectrum>, String> {
-        // When most active cubes lack a majority level, the flat sample misses the object.
-        if active.len() >= MIN_DCT_CUBES
-            && 2 * active.iter().filter(|&&i| self.flat[i].is_none()).count() > active.len()
-        {
+        // Active cubes can concentrate at transitions between flat materials.
+        let transitions = active.iter().filter(|&&i| self.transition[i]).count();
+        let nonflat = active.iter().filter(|&&i| self.flat[i].is_none()).count();
+        let active_mostly_nonflat = active.len() >= MIN_DCT_CUBES && 2 * nonflat > active.len();
+        if active_mostly_nonflat && 2 * transitions <= active.len() {
             return Ok(None);
         }
         let mut levels = Vec::new();
@@ -271,7 +303,9 @@ impl NoiseSamples {
                 levels.push(c);
             }
         }
-        if sparse < MIN_DCT_CUBES || 2 * sparse < interior {
+
+        // Boundary cubes contribute neither plateau samples nor evidence of a noisy interior.
+        if sparse < MIN_DCT_CUBES || 2 * sparse + transitions < interior {
             return Ok(None);
         }
         // A quiet background dilutes the object's jump rate if levels are pooled.
@@ -290,23 +324,30 @@ impl NoiseSamples {
                 _ => groups.push(group),
             }
         }
+
+        let materials = groups.len() >= 2;
+        if !materials && (active_mostly_nonflat || 2 * sparse < interior) {
+            return Ok(None);
+        }
         // Short plateaus can resolve a common rounding scale together.
         if small.iter().filter(|c| c.steps.len() <= 8).count() >= MIN_DCT_CUBES {
             groups.push(&small);
         }
-        let mut best = None;
+        // Without local jumps, distinct plateaus support zero noise even on a curved surface.
+        let mut best = materials.then_some((0.0, None));
         for group in groups {
             let residuals = || group.iter().flat_map(|c| c.steps.iter().copied());
-            // An edge can dominate one sign at a given level. Use the smaller typical jump.
-            let (mut up, mut down): (Vec<_>, Vec<_>) =
-                residuals().map(|(d, _)| d).partition(|&d| d > 0.0);
+            // Bracketing on two axes admits adjacent pairs but excludes a monotone surface.
+            let (mut up, mut down): (Vec<_>, Vec<_>) = residuals()
+                .filter_map(|(d, n)| (n >= 2).then_some(d))
+                .partition(|&d| d > 0.0);
             let two_sided = !up.is_empty() && !down.is_empty();
             let step = if two_sided {
                 median_f64(&mut up)?.min(-median_f64(&mut down)?)
             } else {
                 // Six neighbors at the baseline distinguish isolated counts from a step.
                 let mut isolated: Vec<_> = residuals()
-                    .filter_map(|(d, alone)| alone.then_some(d.abs()))
+                    .filter_map(|(d, n)| (n == 3).then_some(d.abs()))
                     .collect();
                 if isolated.len() < 2 {
                     continue;

@@ -6,6 +6,10 @@ mod export;
 mod processing;
 mod ui;
 
+// A subprocess can inherit another test's HDF5 file lock across exec.
+#[cfg(test)]
+static HDF5_OR_SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use data::{LoadingJob, Volume3D, build_hdf5_tree, find_3d_datasets};
 use eframe::egui;
 use export::{SaveDataType, SaveFormat, SaveRequest};

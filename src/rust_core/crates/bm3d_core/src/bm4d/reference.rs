@@ -1235,6 +1235,81 @@ mod tests {
     }
 
     #[test]
+    fn noise_on_nested_materials() {
+        for levels in 3..=5 {
+            let v = Array3::from_shape_fn((32, 32, 32), |(z, y, x)| {
+                let radius = [z, y, x]
+                    .map(|i| (i as f64 - 15.5).powi(2))
+                    .iter()
+                    .sum::<f64>()
+                    .sqrt();
+                10.0 + 40.0
+                    * (0..levels - 1)
+                        .filter(|&k| radius < 14.0 - 3.0 * k as f64)
+                        .count() as f64
+            });
+            check_estimates(&v, [0.0; 2], 0.0);
+            check_estimates(&v.mapv(|a| a / 255.0), [0.0; 2], 0.0);
+            let noise = white_noise(32, 0.2).mapv(f64::round);
+            check_estimates(&(&v + &noise), [noise.std(0.0); 2], 0.04);
+        }
+    }
+
+    #[test]
+    fn noise_on_rounded_blurred_interfaces() {
+        let noise = white_noise(40, 0.2);
+        for width in [0.6, 1.0] {
+            let mut v = Array3::from_shape_fn((40, 40, 40), |(z, y, x)| {
+                let r2 = [x, y, z]
+                    .map(|i| (i as f64 - 19.5).powi(2))
+                    .iter()
+                    .sum::<f64>();
+                if r2 < 16.5_f64.powi(2) { 100.0 } else { 10.0 }
+            });
+            let kernel = (-4..=4)
+                .map(|k| (-0.5 * (k as f64 / width).powi(2)).exp())
+                .collect::<Vec<_>>();
+            let mass = kernel.iter().sum::<f64>();
+            for axis in 0..3 {
+                let source = v.clone();
+                for ((z, y, x), a) in v.indexed_iter_mut() {
+                    let mut i = [z, y, x];
+                    let center = i[axis];
+                    *a = kernel
+                        .iter()
+                        .enumerate()
+                        .map(|(k, w)| {
+                            i[axis] = (center + k).saturating_sub(4).min(39);
+                            w * source[i]
+                        })
+                        .sum::<f64>()
+                        / mass;
+                }
+            }
+            check_estimates(&v.mapv(f64::round), [0.0; 2], 0.2);
+            check_estimates(&(v + &noise).mapv(f64::round), [0.2; 2], 0.15);
+        }
+    }
+
+    #[test]
+    fn noise_on_smooth_sinusoids() {
+        for oblique in [false, true] {
+            let v = Array3::from_shape_fn((12, 32, 32), |(z, y, x)| {
+                let [a, b, c] = [x, y, z].map(|i| std::f64::consts::TAU * i as f64 / 57.0);
+                if oblique {
+                    0.5 + 0.45 * ((a + 2.0 * b + 3.0 * c) / 14.0_f64.sqrt()).sin()
+                } else {
+                    0.5 + 0.15 * (a.sin() + (b + 1.0).sin() + (c + 2.0).sin())
+                }
+            });
+            check_estimates(&v, [0.0; 2], 2e-5);
+            check_estimates(&v.mapv(|a| a as f32 as f64), [0.0; 2], 2e-5);
+            let noise = white_noise(32, 1e-8);
+            check_estimates(&(v + noise.slice(s![..12, .., ..])), [1e-8; 2], 2e-5);
+        }
+    }
+
+    #[test]
     fn noise_free_polynomials() {
         for degree in 1..=3 {
             let volume = Array3::from_shape_fn((12, 64, 64), |(z, y, x)| {

@@ -890,7 +890,7 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
         } else {
             selected
         };
-        if let Some(scale) = support.detrended_sigma(active, roundoff)? {
+        if let Some(scale) = support.detrended_sigma(active, roundoff, max_ac)? {
             // A constant slope shifts the subband medians without increasing their MAD.
             let modes = [1, 4, 16, 2, 8, 32];
             let mut center = [0.0; 6];

@@ -3,7 +3,7 @@ name: Windows GUI
 on:
   pull_request:
     branches: [main, next, qa]
-    paths:
+    paths: &gui_paths
       - src/rust_core/crates/bm3d_core/**
       - src/rust_core/crates/bm3d_gui_egui/**
       - src/rust_core/crates/bm3d_io/**
@@ -11,6 +11,9 @@ on:
       - src/rust_core/Cargo.lock
       - resources/bm3dornl.ico
       - .github/workflows/windows-gui.yml
+  push:
+    branches: [main, next]
+    paths: *gui_paths
 
 permissions:
   contents: read
