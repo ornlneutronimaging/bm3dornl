@@ -68,11 +68,18 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
     stage: &StageFn<'_, F>,
 ) -> Result<Array3<F>, String> {
     config.validate()?;
+    let hard_grid = reference_grid(volume, &config.hard)?;
+    let wiener_grid = reference_grid(volume, &config.wiener)?;
+    let hard_count = reference_count(&hard_grid);
+    let total = hard_count + reference_count(&wiener_grid);
+
     if config.detail > 0.0 && config.detail < 1.0 {
+        // Only the smooth endpoint can enlarge its Wiener cube during adaptation.
+        let fine_count = total;
         let first_count = std::cell::Cell::new(0);
         let first = |done, total: usize| {
             first_count.set(total);
-            report_progress(progress, done, total * 2)
+            report_progress(progress, done, total + fine_count)
         };
         let second = |done, total| {
             let offset = first_count.get();
@@ -91,11 +98,6 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         blend(&mut result, &other, config.detail);
         return finite_estimate(result);
     }
-    let hard_grid = reference_grid(volume, &config.hard)?;
-    let wiener_grid = reference_grid(volume, &config.wiener)?;
-    let hard_count = reference_count(&hard_grid);
-    let total = hard_count + reference_count(&wiener_grid);
-
     let (min, max) =
         volume
             .iter()
@@ -1082,6 +1084,41 @@ mod tests {
             let sample: f64 = StandardNormal.sample(&mut rng);
             sigma * sample
         })
+    }
+
+    #[test]
+    fn mixed_progress_counts_both_wiener_grids() {
+        let white = white_noise(26, 0.3);
+        let volume = Array3::from_shape_fn(white.dim(), |(z, y, x)| {
+            white[[z, y, x]] + 0.5 * white[[z, y, x.saturating_sub(1)]]
+        });
+        let config = Bm4dConfig {
+            signal_range: Some(1.0),
+            detail: 0.5,
+            ..Bm4dConfig::default()
+        };
+        let updates = std::cell::RefCell::new(Vec::new());
+        let report = |done, total| {
+            updates.borrow_mut().push((done, total));
+            Ok(())
+        };
+        denoise_with(
+            volume.view(),
+            &config,
+            Bm4dAdaptation::normal_defaults(),
+            Some(&report),
+            &|v, _, _, _, _, params, _, progress| {
+                let n = reference_count(&reference_grid(v, params)?);
+                report_progress(progress, n, n)?;
+                Ok(v.to_owned())
+            },
+        )
+        .unwrap();
+        let updates = updates.into_inner();
+        // At stride 3, cubes of size 4 and 5 give 9 and 8 positions per axis.
+        let expected = 3 * 9_usize.pow(3) + 8_usize.pow(3);
+        assert_eq!(updates.last(), Some(&(expected, expected)));
+        assert!(updates.iter().all(|&(_, total)| total == expected));
     }
 
     #[test]
