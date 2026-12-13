@@ -98,7 +98,7 @@ BM4D for reconstructed volumes
 4. Turn on **Expert mode** and move the slider from **Smoother** (0)
    toward **More detail** (1). Try 0.5 first. Compare small structures
    in two views. Grain and changes in noise between slices can become
-   more visible.
+   more visible. Intermediate settings run both filters and take longer.
 5. Check the box beside any numerical override you want to set.
    Sigma is in input units. **Reset BM4D defaults** clears overrides.
    The cube and search menus offer powers of two and odd widths respectively.

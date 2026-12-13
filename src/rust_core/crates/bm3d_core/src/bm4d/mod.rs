@@ -197,7 +197,8 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
         }
         if policy.escalate_wiener_cube_size
             && colored
-            && sigma_global * F::from_f64_c(1.0 - self.detail) >= F::from_f64_c(0.14)
+            && self.detail == 0.0
+            && sigma_global >= F::from_f64_c(0.14)
             && adapted.wiener.cube_size < 5
             && depth.min(rows).min(cols) >= 5
         {

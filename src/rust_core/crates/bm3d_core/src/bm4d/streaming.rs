@@ -165,17 +165,40 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
         return report_progress(progress, total, total);
     }
 
-    let adapted = config.adapted_for_noise(noise.sigma_global, shape, noise.colored, adaptation);
+    let mixed = config.detail > 0.0 && config.detail < 1.0;
+    let endpoint = Bm4dConfig {
+        detail: if mixed { 0.0 } else { config.detail },
+        ..*config
+    };
+    let adapt = |cfg: &Bm4dConfig<F>| {
+        cfg.adapted_for_noise(noise.sigma_global, shape, noise.colored, adaptation)
+    };
+    let adapted = adapt(&endpoint);
+    let mut extra = if mixed {
+        let fine = adapt(&Bm4dConfig {
+            detail: 1.0,
+            ..*config
+        });
+        Some(FinePass::new(
+            shape,
+            fine,
+            adaptation,
+            noise.fine_profile(&fine),
+        )?)
+    } else {
+        None
+    };
     noise.set_wiener_size(shape, adapted.wiener.cube_size, &mut read_normalized)?;
-    let hard = Geometry::new(shape, &adapted.hard)?;
-    let wiener = Geometry::new(shape, &adapted.wiener)?;
-    let total = hard.count + wiener.count;
-    let adapt_hard = adaptation.adapt_hard_match_threshold;
-    let adapt_wiener = adaptation.adapt_wiener_match_threshold;
+    let total = Geometry::new(shape, &adapted.hard)?.count
+        + Geometry::new(shape, &adapted.wiener)?.count
+        + extra
+            .as_ref()
+            .map_or(0, |pass| pass.hard.count + pass.wiener.count);
 
     // The estimate of the 2x binned volume is held in memory: one eighth of the voxels.
     let coarse_count = std::cell::Cell::new(0);
     let mut columns = None;
+    let mut fine_columns = None;
     let mut recomposer = if multiscale_applies(config, adaptation, shape) {
         let even = depth / 2 * 2;
         let chunk = (slab_depth / 2).max(1) * 2;
@@ -200,30 +223,155 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
         let coarse =
             bm4d_denoise_with_adaptation(binned.view(), &guide, coarser, Some(&report_coarse))?;
         let coarse = coarse.mapv_into(normalize);
-        columns = super::columns::ColumnMeans::estimate(
-            binned.view(),
-            coarse.view(),
-            &noise,
-            span,
-            adaptation.binned_levels,
-            config.detail,
-        );
-        (config.detail < 1.0).then(|| Recomposer::new(coarse, depth, config.detail))
+        let estimate = |fine| {
+            super::columns::ColumnMeans::estimate(
+                binned.view(),
+                coarse.view(),
+                &noise,
+                span,
+                adaptation.binned_levels,
+                fine,
+            )
+        };
+        columns = estimate(config.detail == 1.0);
+        if mixed {
+            fine_columns = estimate(true);
+        }
+        (config.detail < 1.0).then(|| Recomposer::new(coarse, depth))
     } else {
         None
     };
 
-    noise.apply_detail(config.detail);
-    let hard_pairs = PairCorrelation::for_profile(&noise, &adapted.hard);
-    let wiener_pairs = PairCorrelation::for_profile(&noise, &adapted.wiener);
+    if config.detail == 1.0 {
+        noise = noise.fine_profile(&adapted);
+    }
+    let mut primary = FinePass::new(shape, adapted, adaptation, noise)?;
     let mut completed = coarse_count.get();
     let total = total + completed;
     if completed == 0 {
         report_progress(progress, 0, total)?;
     }
-    let mut pilot = RollingPilot::new(rows, cols, depth, slab_depth, wiener.halo);
     for output in slabs(depth, slab_depth) {
-        let support = wiener.support(&output);
+        let slab = primary.run(
+            &output,
+            &mut read_normalized,
+            &mut completed,
+            total,
+            progress,
+        )?;
+        let ready = match recomposer.as_mut() {
+            Some(recomposer) => recomposer.push(slab),
+            None => Some((output, slab)),
+        };
+        if let Some((planes, slab)) = ready {
+            // The recomposer delays a few planes. Run the fine filter on exactly the ready range.
+            let fine = if let Some(filter) = &mut extra {
+                let other = filter.run(
+                    &planes,
+                    &mut read_normalized,
+                    &mut completed,
+                    total,
+                    progress,
+                )?;
+                Some(match fine_columns.as_mut() {
+                    Some(columns) => columns.apply(planes.start, other, planes.end == depth),
+                    None => (planes.start, other),
+                })
+            } else {
+                None
+            };
+            let (start, slab) = match columns.as_mut() {
+                Some(columns) => columns.apply(planes.start, slab, planes.end == depth),
+                None => (planes.start, slab),
+            };
+            if slab.is_empty() {
+                continue;
+            }
+            let planes = start..start + slab.dim().0;
+            let mut result = slab.mapv_into(|value| value * span + origin);
+            if let Some((fine_start, other)) = fine {
+                debug_assert_eq!(start, fine_start);
+                let fine = other.mapv_into(|value| value * span + origin);
+                super::reference::blend(&mut result, &fine, config.detail);
+            }
+            write(planes, finite_estimate(result)?)?;
+        }
+    }
+    report_progress(progress, total, total)
+}
+
+fn slabs(depth: usize, slab_depth: usize) -> impl Iterator<Item = Range<usize>> {
+    (0..depth)
+        .step_by(slab_depth)
+        .map(move |start| start..start.saturating_add(slab_depth).min(depth))
+}
+
+struct FinePass<F: Bm3dFloat> {
+    adapted: Bm4dConfig<F>,
+    adaptation: Bm4dAdaptation,
+    noise: NoiseProfile<F>,
+    hard: Geometry,
+    wiener: Geometry,
+    pilot: RollingPilot<F>,
+    hard_pairs: Option<PairCorrelation<F>>,
+    wiener_pairs: Option<PairCorrelation<F>>,
+}
+
+impl<F: Bm3dFloat> FinePass<F> {
+    fn new(
+        shape: (usize, usize, usize),
+        adapted: Bm4dConfig<F>,
+        adaptation: Bm4dAdaptation,
+        noise: NoiseProfile<F>,
+    ) -> Result<Self, String> {
+        let (depth, rows, cols) = shape;
+        let hard = Geometry::new(shape, &adapted.hard)?;
+        let wiener = Geometry::new(shape, &adapted.wiener)?;
+        let pilot = RollingPilot::new(
+            rows,
+            cols,
+            depth,
+            adapted.slab_depth.min(depth),
+            wiener.halo,
+        );
+        let hard_pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, &adapted.hard);
+        let wiener_pairs =
+            PairCorrelation::for_stage(noise.colored, &noise.autocorr, &adapted.wiener);
+        Ok(Self {
+            adapted,
+            adaptation,
+            noise,
+            hard,
+            wiener,
+            pilot,
+            hard_pairs,
+            wiener_pairs,
+        })
+    }
+
+    fn run(
+        &mut self,
+        output: &Range<usize>,
+        read_normalized: &mut impl FnMut(Range<usize>) -> Result<Array3<F>, String>,
+        completed: &mut usize,
+        total: usize,
+        progress: Option<&ProgressCallback<'_>>,
+    ) -> Result<Array3<F>, String> {
+        let Self {
+            adapted,
+            adaptation,
+            noise,
+            hard,
+            wiener,
+            pilot,
+            hard_pairs,
+            wiener_pairs,
+        } = self;
+        let depth = hard.depth;
+        let slab_depth = adapted.slab_depth.min(depth);
+        let adapt_hard = adaptation.adapt_hard_match_threshold;
+        let adapt_wiener = adaptation.adapt_wiener_match_threshold;
+        let support = wiener.support(output);
         pilot.advance(&support, depth, slab_depth, |basic| {
             let input = hard.support(&basic);
             let noisy = read_normalized(input.clone())?;
@@ -243,7 +391,7 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
                 &adapted.hard,
                 adapted.threshold,
             );
-            hard.run(stage, &basic, input.start, &mut completed, total, progress)
+            hard.run(stage, &basic, input.start, completed, total, progress)
         })?;
         let noisy = read_normalized(support.clone())?;
         let stage = Stage::new(
@@ -262,38 +410,8 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             &adapted.wiener,
             adapted.threshold,
         );
-        let slab = wiener.run(
-            stage,
-            &output,
-            support.start,
-            &mut completed,
-            total,
-            progress,
-        )?;
-        let ready = match recomposer.as_mut() {
-            Some(recomposer) => recomposer.push(slab),
-            None => Some((output, slab)),
-        };
-        if let Some((planes, slab)) = ready {
-            let (start, slab) = match columns.as_mut() {
-                Some(columns) => columns.apply(planes.start, slab, planes.end == depth),
-                None => (planes.start, slab),
-            };
-            if slab.is_empty() {
-                continue;
-            }
-            let planes = start..start + slab.dim().0;
-            let slab = finite_estimate(slab.mapv_into(|value| value * span + origin))?;
-            write(planes, slab)?;
-        }
+        wiener.run(stage, output, support.start, completed, total, progress)
     }
-    report_progress(progress, total, total)
-}
-
-fn slabs(depth: usize, slab_depth: usize) -> impl Iterator<Item = Range<usize>> {
-    (0..depth)
-        .step_by(slab_depth)
-        .map(move |start| start..start.saturating_add(slab_depth).min(depth))
 }
 
 struct Geometry {

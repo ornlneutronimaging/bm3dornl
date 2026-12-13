@@ -23,7 +23,8 @@ Check low-contrast structures for excessive smoothing.
    * - ``detail``
      - 0.0
      - Increase toward 1 to keep finer features and more grain. Try 0.5
-       first. The setting affects both estimated and supplied noise levels.
+       first. Intermediate settings combine both outputs with weight
+       ``detail**2`` on the finer result and take longer to compute.
    * - ``sigma``
      - ``None``
      - Estimate noise, as for zero. A positive value specifies white noise
@@ -36,9 +37,9 @@ Check low-contrast structures for excessive smoothing.
        positive span starts at zero.
    * - ``cube_size``, ``step_size``
      - ``None``, 3
-     - Normal starts with edge 4 in both stages. For correlated noise the
-       second edge grows to 5 if it fits and normalized SD times
-       (1 − detail) reaches 0.14. An explicit power of two sets both.
+     - Normal starts with edge 4 in both stages. For correlated noise in
+       the smoother filter, the second edge grows to 5 if it fits and
+       normalized SD reaches 0.14. An explicit power of two sets both.
        Step cannot exceed the smaller edge.
    * - ``search_window``
      - ``None``

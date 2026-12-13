@@ -93,16 +93,18 @@ and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
 this requires an input width of at least 128 voxels for the first step
 and 256 voxels in the original volume to reach the 4× binned plane.
 
-**Detail.** The default (``detail=0``) uses the full noise model.
-As detail increases, the fine filter moves toward a flat noise spectrum
-and a uniform spatial noise level, keeping the relative strengths of
-individual planes and noisy columns. At ``detail=1``, the two stages
-use 90% of the estimated or supplied noise SD. The weight of the coarse
-correction falls linearly to zero. The binned guide still helps identify
-noisy columns. At detail 0.5 and above, quiet patches around those
-columns use the same correction strength for small and large deviations
-at each location. Smoothing stays strongest at the detected columns.
-Grain and differences in noise between slices can become more apparent.
+**Detail.** The default (``detail=0``) uses the full noise model. At
+``detail=1``, the filter uses a flat spectrum and 90% of estimated or
+supplied noise SD. It keeps relative plane levels and column protection
+but omits coarse recomposition. The binned guide still helps identify
+noisy columns. Grain and differences in noise between slices can be
+more apparent.
+
+Intermediate values combine the two results at each voxel, with weight
+``detail**2`` on the finer result. This keeps smaller changes near the
+smoother end and avoids selecting a third set of matching cubes. The
+filters share a guide and stream slabs together. Running both takes more
+time and holds two sets of pilot planes in memory.
 
 **RAM and disk space.** The coarse arrays kept in RAM during streaming
 account for only part of peak memory use. In the example below, the default

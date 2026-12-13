@@ -324,7 +324,7 @@ fn bm4d_denoise_phase2<F: Bm3dFloat>(
         None,
         &|noisy, pilot, mode, noise, adaptive, params, threshold, progress| {
             let psd = noise.psd(mode == Bm3dMode::Wiener);
-            let pairs = PairCorrelation::for_profile(noise, params);
+            let pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, params);
             let mut stage = Stage::new(
                 noisy,
                 pilot,

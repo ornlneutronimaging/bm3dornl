@@ -22,6 +22,7 @@ def test_detail_retains_small_features(precision):
         bm4d_denoise(noisy, precision=precision, detail=d) for d in (0.0, 0.5, 1.0)
     ]
     assert outputs[0].tobytes() == bm4d_denoise(noisy, precision=precision).tobytes()
+    np.testing.assert_array_equal(outputs[1], 0.75 * outputs[0] + 0.25 * outputs[2])
     contrast = [out[~pore].mean() - out[pore].mean() for out in outputs]
     assert 0 < contrast[0] < contrast[1] < contrast[2]
 

@@ -72,8 +72,8 @@ def bm4d_denoise(
     cube_size : int or None
         Power-of-two edge for both stages. None selects 4 and 5 for modified,
         or 4 and 4 for normal. Normal raises the second edge to 5 for
-        correlated noise when (1 − detail) times the estimated SD is
-        at least 0.14 of the working span.
+        correlated noise with SD ≥ 0.14 of the working span in the
+        smoother filter.
     step_size : int
         Reference cube spacing, from 1 through the smallest stage cube size.
     search_window : int or None
@@ -108,8 +108,8 @@ def bm4d_denoise(
         updates. Return true to stop.
     detail : float
         From 0 (default smoothing) to 1 (more fine detail and more grain).
-        Higher values reduce the filtering strength for both estimated
-        and supplied sigma. At 1, the coarse correction is omitted.
+        Intermediate settings run both filters and weight the finer
+        output by detail squared. They need more time and slab memory.
 
     Returns
     -------

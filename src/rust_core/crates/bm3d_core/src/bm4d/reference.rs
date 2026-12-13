@@ -68,6 +68,29 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
     stage: &StageFn<'_, F>,
 ) -> Result<Array3<F>, String> {
     config.validate()?;
+    if config.detail > 0.0 && config.detail < 1.0 {
+        let first_count = std::cell::Cell::new(0);
+        let first = |done, total: usize| {
+            first_count.set(total);
+            report_progress(progress, done, total * 2)
+        };
+        let second = |done, total| {
+            let offset = first_count.get();
+            report_progress(progress, offset + done, offset + total)
+        };
+        let smooth = Bm4dConfig {
+            detail: 0.0,
+            ..*config
+        };
+        let fine = Bm4dConfig {
+            detail: 1.0,
+            ..*config
+        };
+        let mut result = denoise_with(volume, &smooth, adaptation, Some(&first), stage)?;
+        let other = denoise_with(volume, &fine, adaptation, Some(&second), stage)?;
+        blend(&mut result, &other, config.detail);
+        return finite_estimate(result);
+    }
     let hard_grid = reference_grid(volume, &config.hard)?;
     let wiener_grid = reference_grid(volume, &config.wiener)?;
     let hard_count = reference_count(&hard_grid);
@@ -137,7 +160,6 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         let waiting = |_: usize, _: usize| report_progress(progress, 0, total);
         let binned = bin2(noisy.view()).mapv_into(|value| value * range + origin);
         let coarser = adaptation.for_binned_level();
-        // Column detection requires the fully smoothed guide even without recomposition.
         let guide = Bm4dConfig {
             detail: 0.0,
             ..*config
@@ -150,14 +172,16 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
             &noise,
             range,
             adaptation.binned_levels,
-            config.detail,
+            config.detail == 1.0,
         );
-        (config.detail < 1.0).then_some(coarse)
+        (config.detail == 0.0).then_some(coarse)
     } else {
         None
     };
 
-    noise.apply_detail(config.detail);
+    if config.detail == 1.0 {
+        noise = noise.fine_profile(&adapted);
+    }
     // With a coarse level the last count waits for the recomposition.
     let pending = usize::from(coarse.is_some());
     let hard_progress = |completed, _| report_progress(progress, completed, total);
@@ -189,9 +213,6 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
     let mut estimate = match coarse {
         Some(mut correction) => {
             correction -= &bin2(estimate.view());
-            if config.detail > 0.0 {
-                correction.mapv_inplace(|v| v * F::from_f64_c(1.0 - config.detail));
-            }
             estimate + upsample2(correction.view(), 0..depth, rows, cols)
         }
         None => estimate,
@@ -204,6 +225,15 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         report_progress(progress, total, total)?;
     }
     Ok(estimate)
+}
+
+// A fixed convex mixture cannot introduce matches unique to an intermediate setting.
+// Squaring the slider value keeps more range available near the quieter endpoint.
+pub(super) fn blend<F: Bm3dFloat>(smooth: &mut Array3<F>, fine: &Array3<F>, detail: f64) {
+    let weight = F::from_f64_c(detail * detail);
+    Zip::from(smooth).and(fine).for_each(|a, &b| {
+        *a = (F::one() - weight) * *a + weight * b;
+    });
 }
 
 fn robust_normalization<F: Bm3dFloat>(volume: ArrayView3<F>, min: F, max: F) -> (F, F) {
@@ -349,7 +379,7 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
         colored: noise.colored,
         adaptive_threshold,
     };
-    let pairs = PairCorrelation::for_profile(noise, params);
+    let pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, params);
 
     let mut numerator = Array3::<F>::zeros(noisy.dim());
     let mut denominator = Array3::<F>::zeros(noisy.dim());
@@ -585,17 +615,6 @@ pub(super) struct PairCorrelation<F: Bm3dFloat> {
 }
 
 impl<F: Bm3dFloat> PairCorrelation<F> {
-    pub fn for_profile(noise: &NoiseProfile<F>, params: &Bm4dStageParams<F>) -> Option<Self> {
-        let mut pairs = Self::for_stage(noise.colored, &noise.autocorr, params)?;
-        // Even white noise correlates overlapping cubes. Fade that term toward independent groups.
-        if noise.pair_weight != F::one() {
-            for rho in &mut pairs.values[pairs.modes..] {
-                *rho *= noise.pair_weight;
-            }
-        }
-        Some(pairs)
-    }
-
     /// Table for the groups of one stage in noise with autocorrelation `autocorr`.
     ///
     /// `None` for white noise, for groups of one cube and where the table would exceed
@@ -1887,11 +1906,6 @@ mod tests {
 
         let mut gains = Vec::new();
         let white_pairs = PairCorrelation::for_stage(true, &white, &params).unwrap();
-        let mut noise = NoiseProfile::white(8, 1., 4, 4);
-        noise.colored = true;
-        noise.apply_detail(0.5);
-        let half = PairCorrelation::for_profile(&noise, &params).unwrap();
-        assert!((half.between(origin, [8, 8, 9]).unwrap()[0] - 0.375_f64).abs() < 1e-12);
         // No table without correlation to describe, and none beyond the size limit.
         assert!(PairCorrelation::for_stage(false, &white, &params).is_none());
         let mut single = params;

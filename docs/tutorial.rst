@@ -108,8 +108,8 @@ If a pore or crack disappears into the removed signal, try increasing
 
    One slice of a noisy synthetic volume with spheres of increasing radius.
    Higher detail retains more contrast in small features and leaves more
-   visible grain. Contrast can fluctuate for an individual spot as the
-   matched cubes change. Check neighboring slices before interpreting it.
+   visible grain. The middle setting uses 75% of the smoother result and
+   25% of the finer one. Check neighboring slices before interpreting a spot.
 
 Generic vs Streak Mode
 ----------------------
