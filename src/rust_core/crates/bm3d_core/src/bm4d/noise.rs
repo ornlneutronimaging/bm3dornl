@@ -821,7 +821,7 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     if has_flat {
         let adjacent = [samples == z_blocks, stride_y == 1, stride_x == 1];
         let impulses = support.impulse_sigma([samples, gy, gx], adjacent);
-        if impulses == Some(0.0) {
+        if impulses == Some(0.0) && !support.two_sided_steps() {
             return Ok(DctSpectrum::White {
                 sigma: 0.,
                 background: None,

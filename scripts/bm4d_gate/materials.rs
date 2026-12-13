@@ -298,6 +298,7 @@ pub(super) fn grouped(row: &impl Fn(&str, &V, &V, f64)) {
 }
 
 pub(super) fn cases(row: &impl Fn(&str, &V, &V, f64)) {
+    super::super::super::beads::boundary_cases(row);
     compact_clusters(row);
     grouped(row);
     let binary = [0., 1.];

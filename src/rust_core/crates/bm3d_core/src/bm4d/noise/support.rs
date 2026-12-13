@@ -6,6 +6,7 @@ pub(super) struct NoiseSamples {
     transition: Vec<bool>,
     excursion_norm: f64,
     labels: Vec<u8>,
+    impulse_levels: Vec<f64>,
     levels: Vec<(f64, usize, usize)>,
     face_pairs: usize,
     face_norm: [f64; 2],
@@ -109,13 +110,20 @@ fn excursions(cube: &[f64], gap: f64) -> f64 {
     let mut variation = 0.0;
     let mut net = 0.0;
     let mut axes = 0;
+    let mut counts = [0; 3];
+    let mut previous = [0.0; 3];
+    let mut distinct = false;
     for stride in [1, 4, 16] {
         let mut signed = 0.0;
         let mut varies = false;
         for i in (0..64).filter(|&i| i / stride % 4 != 0) {
             let d = cube[i] - cube[i - stride];
-            varies |= d != 0.0;
-            if d.abs() < gap {
+            if d != 0.0 && d.abs() < gap {
+                varies = true;
+                let k = i / stride % 4 - 1;
+                distinct |= counts[k] > 0 && previous[k] != d;
+                previous[k] = d;
+                counts[k] += 1;
                 signed += d;
                 variation += d.abs();
                 norm = norm.hypot(d);
@@ -124,8 +132,8 @@ fn excursions(cube: &[f64], gap: f64) -> f64 {
         net += signed.abs();
         axes += usize::from(varies);
     }
-    // Parallel copies of one line describe layers, even when the line reverses.
-    if axes < 2 || net >= 0.4 * variation {
+    // A layer repeats each signed step on parallel lines. A lone step can be sparse noise.
+    if (axes < 2 && !distinct && !counts.contains(&1)) || net >= 0.4 * variation {
         return 0.0;
     }
     // 144 adjacent pairs per cube, each with variance twice the voxel variance.
@@ -273,10 +281,19 @@ impl NoiseSamples {
         self.levels.len() <= 8 && self.levels.iter().all(|&(_, n, flat)| 8 * flat >= n)
     }
 
+    // Two transverse brackets remain observable on a face outside the window interiors.
+    pub(super) fn two_sided_steps(&self) -> bool {
+        self.flat.iter().flatten().any(|c| {
+            c.steps.iter().all(|&(_, n)| n >= 2)
+                && c.steps.iter().any(|&(d, _)| d > 0.)
+                && c.steps.iter().any(|&(d, _)| d < 0.)
+        })
+    }
+
     // Overlap adjacent samples by two so their interiors cover cube seams.
     // Never join cubes across an unsampled gap.
     pub(super) fn impulse_sigma(
-        &self,
+        &mut self,
         [nz, ny, nx]: [usize; 3],
         adjacent: [bool; 3],
     ) -> Option<f64> {
@@ -289,6 +306,7 @@ impl NoiseSamples {
         };
         let [dz, dy, dx] = adjacent.map(|touching| if touching { 2 } else { 4 });
         let mut norm = 0.0_f64;
+        let mut hits = [0; 8];
         for z in (0..4 * nz - 3).step_by(dz) {
             for y in (0..4 * ny - 3).step_by(dy) {
                 for x in (0..4 * nx - 3).step_by(dx) {
@@ -301,7 +319,9 @@ impl NoiseSamples {
                     let inner = [21, 22, 25, 26, 37, 38, 41, 42].map(at);
                     let changes = inner.iter().filter(|&&v| v != level).count();
                     if changes > 0 && enclosed_or_linear(at, level, changes) {
-                        for v in inner {
+                        for v in inner.into_iter().filter(|&v| v != level) {
+                            hits[v as usize] += 1;
+                            hits[level as usize] += 1;
                             norm = norm
                                 .hypot(self.levels[v as usize].0 - self.levels[level as usize].0);
                         }
@@ -309,6 +329,13 @@ impl NoiseSamples {
                 }
             }
         }
+        // Either endpoint of a label flip can supply evidence for that material.
+        self.impulse_levels = self
+            .levels
+            .iter()
+            .zip(hits)
+            .filter_map(|(&(v, ..), n)| (n >= 2).then_some(v))
+            .collect();
         Some(norm / (self.labels.len() as f64).sqrt())
     }
 
@@ -553,12 +580,15 @@ impl NoiseSamples {
             groups.push(&small);
         }
         let guarded = Self::jump_estimate(&groups, 2)?;
+        if !transition_dominated && self.has_plateaus() {
+            // An isolated flip cannot establish a jump rate at unrelated boundaries.
+            groups.retain(|group| group.iter().all(|c| self.impulse_levels.contains(&c.level)));
+            return Ok(Self::jump_estimate(&groups, 0)?.or(guarded));
+        }
         // Pool all jumps when the spatial screen confirms at least half their power.
-        // Scattered impulses between established levels can have the full material contrast.
         if !transition_dominated
             && let Some(all) = Self::jump_estimate(&groups, 0)?
-            && (self.has_plateaus()
-                || self.two_bands()
+            && (self.two_bands()
                 || guarded
                     .as_ref()
                     .is_some_and(|g| all.sigma <= std::f64::consts::SQRT_2 * g.sigma))

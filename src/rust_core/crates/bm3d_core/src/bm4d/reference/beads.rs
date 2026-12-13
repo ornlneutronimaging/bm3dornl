@@ -2,6 +2,40 @@ use ndarray::Array3;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use rand_distr::{Distribution, StandardNormal};
 
+pub(super) fn boundary_cases(row: &impl Fn(&str, &Array3<f64>, &Array3<f64>, f64)) {
+    let bands = Array3::from_shape_fn(
+        (8, 16, 8),
+        |(_, y, x)| {
+            if x < 4 { 1. } else { (y / 4 % 2 * 2) as f64 }
+        },
+    );
+    for (name, face) in [("outer_face", 0), ("inner_face", 1)] {
+        let mut noisy = bands.clone();
+        for z in (0..8).step_by(4) {
+            for y in (0..16).step_by(4) {
+                noisy[[z + 1, y + 1, face]] = 0.;
+                noisy[[z + 2, y + 2, face]] = 2.;
+            }
+        }
+        row(name, &bands, &noisy, 2.);
+    }
+    let layer = Array3::from_shape_fn((68, 4, 12), |(z, _, x)| match x / 4 {
+        0 => 10.,
+        2 if z % 4 < 3 => [100., 101., 100., 100.][x % 4],
+        _ => 200.,
+    });
+    row("layer_with_gap", &layer, &layer, 200.);
+    let blocks = Array3::from_shape_fn((68, 4, 12), |(z, _, x)| match (z % 4, x) {
+        (0, 4) => 0.,
+        (0, 7) => 2.,
+        _ => (x / 4) as f64,
+    });
+    row("coherent_blocks", &blocks, &blocks, 2.);
+    let mut noisy = blocks.clone();
+    noisy[[1, 1, 1]] = 1.;
+    row("blocks_one_flip", &blocks, &noisy, 2.);
+}
+
 pub(super) fn other_level(rng: &mut StdRng, levels: &[f64], v: f64) -> f64 {
     let i = rng.gen_range(0..levels.len());
     if levels[i] == v {

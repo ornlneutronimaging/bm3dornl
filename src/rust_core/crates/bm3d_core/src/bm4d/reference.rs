@@ -1237,6 +1237,19 @@ mod tests {
     }
 
     #[test]
+    fn material_boundary_evidence() {
+        super::beads::boundary_cases(&|name, _, input, _| {
+            let sigma = match name {
+                "outer_face" | "inner_face" => (2.0_f64 / 64.).sqrt(),
+                "blocks_one_flip" => (1.0_f64 / (16. * 4. * 4. * 12.)).sqrt(),
+                "layer_with_gap" | "coherent_blocks" => 0.,
+                _ => unreachable!(),
+            };
+            check_estimates(input, [sigma; 2], 1e-7);
+        });
+    }
+
+    #[test]
     fn noise_on_nested_materials() {
         for levels in 3..=5 {
             let v = Array3::from_shape_fn((32, 32, 32), |(z, y, x)| {
