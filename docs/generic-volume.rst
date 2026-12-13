@@ -99,8 +99,10 @@ and a uniform spatial noise level, keeping the relative strengths of
 individual planes and noisy columns. At ``detail=1``, the two stages
 use 90% of the estimated or supplied noise SD. The weight of the coarse
 correction falls linearly to zero. The binned guide still helps identify
-noisy columns. Grain and differences in noise between slices can become
-more apparent.
+noisy columns. At detail 0.5 and above, quiet patches around those
+columns use the same correction strength for small and large deviations
+at each location. Smoothing stays strongest at the detected columns.
+Grain and differences in noise between slices can become more apparent.
 
 **RAM and disk space.** The coarse arrays kept in RAM during streaming
 account for only part of peak memory use. In the example below, the default

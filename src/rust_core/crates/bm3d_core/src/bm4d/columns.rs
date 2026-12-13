@@ -22,7 +22,8 @@ pub(super) struct ColumnMeans<F> {
     axial: Vec<AxialWeight<F>>,
     held: Option<Array3<F>>,
     sigma: F,
-    detail: F,
+    uniform_weight: F,
+    retention: Array2<F>,
 }
 
 struct AxialWeight<F> {
@@ -50,6 +51,7 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
             return None;
         }
         let mut support = Array2::<f64>::zeros((ny, nx));
+        let mut retention = Array2::ones((ny, nx));
         let mut flagged = Vec::new();
         for y in 0..ny {
             for x in 0..nx {
@@ -72,6 +74,9 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
                         let distance = (j.abs_diff(y) as f64).hypot(i.abs_diff(x) as f64);
                         let taper = ((SUPPORT as f64 - distance) / XY_RADIUS as f64).clamp(0., 1.);
                         support[[j, i]] = support[[j, i]].max(taper);
+                        // Restore texture over one patch radius outside a detected column.
+                        let r = (distance / XY_RADIUS as f64).min(1.);
+                        retention[[j, i]] = f64::min(retention[[j, i]], r * r);
                     }
                 }
             }
@@ -146,7 +151,8 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
             held: None,
             axial: axial_weights(&axial, 2 * rows, 2 * cols),
             sigma: noise.sigma_global,
-            detail: F::from_f64_c(detail),
+            uniform_weight: F::from_f64_c((2.0 * detail).min(1.0)),
+            retention: retention.mapv(|r| F::from_f64_c(0.5 * detail * r)),
         })
     }
 
@@ -230,8 +236,18 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
                             let residual = change.abs() / (weight * self.sigma);
                             let gain = (F::from_f64_c(2.) * (F::one() - residual))
                                 .clamp(F::zero(), F::one());
-                            // Uniform attenuation avoids isolating outliers in otherwise flat patches.
-                            let gain = gain + self.detail * (F::from_f64_c(0.5) - gain);
+                            // Fade out amplitude selection before restoring texture at full strength.
+                            let gain = if self.uniform_weight > F::zero() {
+                                let mut keep = F::zero();
+                                for (j, wy) in ys {
+                                    for (i, wx) in xs {
+                                        keep += wy * wx * self.retention[[j, i]];
+                                    }
+                                }
+                                gain + self.uniform_weight * (F::one() - gain) - keep
+                            } else {
+                                gain
+                            };
                             *value += gain * change;
                         }
                     }
@@ -359,18 +375,23 @@ mod tests {
 
     #[test]
     fn full_detail_attenuates_small_and_large_residuals_equally() {
-        let columns = ColumnMeans {
+        let mut columns = ColumnMeans {
             cells: Array3::from_elem((2, 2, 2), (1.0, 0.0)),
             axial: Vec::new(),
             held: None,
             sigma: 1.0,
-            detail: 1.0,
+            uniform_weight: 1.0,
+            retention: Array2::from_elem((2, 2), 0.5),
         };
         for residual in [-2., -0.25, 0.25, 2.] {
             let mut slab = Array3::from_elem((4, 4, 4), residual);
             columns.apply_spatial(0, &mut slab);
             assert!(slab.iter().all(|&v| v == 0.5 * residual));
         }
+        columns.retention.fill(0.0);
+        let mut slab = Array3::from_elem((4, 4, 4), 2.0);
+        columns.apply_spatial(0, &mut slab);
+        assert!(slab.iter().all(|&v| v == 0.0));
     }
 
     fn check_columns<F: Bm3dFloat>() {
