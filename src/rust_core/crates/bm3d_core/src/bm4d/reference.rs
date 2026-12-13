@@ -1356,6 +1356,20 @@ mod tests {
     }
 
     #[test]
+    fn noise_on_adjacent_counts_uses_the_spectrum() {
+        for (width, expected) in [(1, 0.1875), (2, 0.131724)] {
+            let v = Array3::from_shape_fn((8, 8, 8), |(z, y, x)| {
+                if z % 4 == 1 && y % 4 == 1 && (1..=width).contains(&(x % 4)) {
+                    1.0 + (z / 4) as f64
+                } else {
+                    0.0
+                }
+            });
+            check_estimates(&v, [expected; 2], 1e-6);
+        }
+    }
+
+    #[test]
     fn noise_free_step_crossing_cube_boundaries() {
         let sphere = Array3::from_shape_fn((16, 16, 16), |(z, y, x)| {
             let r2 = [z, y, x]

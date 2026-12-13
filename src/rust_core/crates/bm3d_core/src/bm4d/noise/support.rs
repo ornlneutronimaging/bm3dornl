@@ -294,11 +294,7 @@ impl NoiseSamples {
         if small.iter().filter(|c| c.steps.len() <= 8).count() >= MIN_DCT_CUBES {
             groups.push(&small);
         }
-        if groups.is_empty() {
-            return Ok(None);
-        }
-        let mut sigma = 0.0_f64;
-        let mut background = None;
+        let mut best = None;
         for group in groups {
             let residuals = || group.iter().flat_map(|c| c.steps.iter().copied());
             // An edge can dominate one sign at a given level. Use the smaller typical jump.
@@ -320,13 +316,13 @@ impl NoiseSamples {
             // For rare one-level jumps, p times the squared step approximates the variance.
             let jumps = residuals().filter(|(d, _)| d.abs() <= 1.5 * step).count();
             let local = step * (jumps as f64 / (64 * group.len()) as f64).sqrt();
-            if local > sigma {
-                sigma = local;
+            if best.is_none_or(|(sigma, _)| local > sigma) {
                 // Only two-sided noise supports the quantization level as a prior mean.
-                background = (two_sided && group.iter().all(|c| c.level == group[0].level))
+                let background = (two_sided && group.iter().all(|c| c.level == group[0].level))
                     .then_some(group[0].level);
+                best = Some((local, background));
             }
         }
-        Ok(Some(DctSpectrum::White { sigma, background }))
+        Ok(best.map(|(sigma, background)| DctSpectrum::White { sigma, background }))
     }
 }
