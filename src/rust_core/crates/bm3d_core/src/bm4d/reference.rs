@@ -1814,6 +1814,17 @@ mod tests {
         let plain = crate::bm4d::bm4d_denoise_with_adaptation(volume.view(), &config, single, None)
             .unwrap();
         assert_ne!(fast, plain);
+
+        config.detail = 0.5;
+        let mixed =
+            crate::bm4d::bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
+        let oracle = bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
+        assert!(
+            mixed
+                .iter()
+                .zip(&oracle)
+                .all(|(a, b)| (a - b).abs() < 1e-10)
+        );
     }
 
     #[test]

@@ -23,14 +23,18 @@ Check low-contrast structures for excessive smoothing.
    * - ``detail``
      - 0.0
      - Increase toward 1 to keep finer features and more grain. Try 0.5
-       first. Intermediate settings combine both outputs with weight
-       ``detail**2`` on the finer result and take longer to compute.
+       first. The finer result gets weight ``detail**2``, or 25% at 0.5.
+       Expect most of the change above 0.5. Even strong features can fade
+       inside a detected noisy column. Intermediate settings run both filters.
+       On six test volumes, 0.5 took about 1.5 to 1.8 times as long as the
+       default.
    * - ``sigma``
      - ``None``
      - Estimate noise, as for zero. A positive value specifies white noise
        standard deviation in input units and skips automatic binning and
-       column detection. Below 88 planes on axis 0, even automatic estimates
-       omit column detection. BM4D still runs.
+       column detection. The finer filter uses 90% of this value.
+       Below 88 planes on axis 0, even automatic estimates omit column
+       detection. BM4D still runs.
    * - ``signal_range``
      - ``None``
      - Use percentiles 1 and 99, with full-range fallback. An explicit

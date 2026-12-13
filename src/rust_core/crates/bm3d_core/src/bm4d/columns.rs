@@ -486,6 +486,16 @@ mod tests {
             ColumnMeans::estimate(diffuse.view(), half.view(), &profile, F::one(), 2, false)
                 .unwrap();
         let (_, smooth) = broad.apply(0, fine.clone(), true);
+        let protected =
+            ColumnMeans::estimate(diffuse.view(), half.view(), &profile, F::one(), 2, true)
+                .unwrap();
+        let keep = protected.retention.unwrap();
+        assert_eq!(keep[[9, 11]], F::zero());
+        assert_eq!(keep[[0, 0]], F::from_f64_c(0.5));
+        assert!(
+            keep.iter()
+                .any(|&k| k > F::zero() && k < F::from_f64_c(0.5))
+        );
         for z in 0..97 {
             assert!((smooth[[z, 36, 43]].to_f64().unwrap() - 0.25).abs() < 0.003);
         }

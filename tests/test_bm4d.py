@@ -27,6 +27,85 @@ def test_detail_retains_small_features(precision):
     assert 0 < contrast[0] < contrast[1] < contrast[2]
 
 
+def _correlated_noise(shape):
+    white = np.random.default_rng(48).normal(0, 0.17, shape).astype(np.float32)
+    return white + 0.36 * np.roll(white, 1, axis=2)
+
+
+def test_detail_is_continuous_across_different_wiener_grids():
+    noisy = _correlated_noise((26, 26, 26))
+    options = dict(signal_range=1.0, search_window=3, max_matches=2)
+    totals = []
+
+    def run(detail):
+        return bm4d_denoise(
+            noisy, detail=detail, progress=lambda _, n: totals.append(n), **options
+        )
+
+    def rms(a):
+        return np.sqrt(np.mean(a**2, dtype=np.float64))
+
+    smooth = run(0.0)
+    smooth_count = totals[-1]
+    fine = run(1.0)
+    assert smooth_count != totals[-1]
+    span = rms(fine - smooth)
+    previous = smooth
+    for d in sorted([i / 100 for i in range(1, 100)] + [0.335, 1.0]):
+        current = run(d)
+        # Squared weights change by at most 0.0199 for a 0.01 slider step.
+        assert rms(current - previous) <= 0.02 * span
+        assert rms(current) >= rms(previous)
+        assert rms(noisy - current) <= rms(noisy - previous)
+        previous = current
+
+
+def test_intermediate_progress_and_cancellation():
+    noisy = _correlated_noise((12, 12, 12))
+    updates = []
+    options = dict(
+        sigma=0.17,
+        search_window=1,
+        detail=0.5,
+        slab_depth=3,
+        progress=lambda done, total: updates.append((done, total)),
+    )
+    bm4d_denoise(noisy, **options)
+    total = 4 * 4**3
+    assert updates[-1] == (total, total)
+    assert all(n == total for _, n in updates)
+    assert updates == sorted(set(updates))
+
+    updates.clear()
+    with pytest.raises(CancelledError):
+        bm4d_denoise(
+            noisy,
+            cancel=lambda: bool(updates) and updates[-1][0] >= total // 2,
+            **options,
+        )
+    assert total // 2 <= updates[-1][0] < total
+
+
+def test_detail_blends_strong_deviation_in_a_detected_column():
+    noisy = _correlated_noise((88, 128, 128))
+    z = np.arange(88)[:, None, None]
+    # Broad offsets survive binning. The narrow column alternates every plane.
+    noisy[:, 48:80, 48:80] += 0.13 * (1 - 2 * ((z // 2) % 2))
+    noisy[:, 60:68, 60:68] += 0.20 * (1 - 2 * (z % 2))
+    centre = (44, 64, 64)
+    noisy[centre] = 5.0
+    options = dict(signal_range=1.0, search_window=3, max_matches=2)
+    # At 87 planes the detector has only 63 differences and must stay off.
+    control = bm4d_denoise(noisy[:-1], detail=1.0, **options)
+    assert control[centre] > 1.0
+    smooth, mid, fine = [
+        bm4d_denoise(noisy, detail=d, **options) for d in (0.0, 0.5, 1.0)
+    ]
+    assert smooth[centre] > 1.0
+    assert abs(fine[centre]) < 0.01
+    np.testing.assert_array_equal(mid, 0.75 * smooth + 0.25 * fine)
+
+
 @pytest.mark.parametrize("detail", [-0.1, 1.00000001, math.inf, math.nan])
 def test_invalid_detail(detail):
     with pytest.raises(ValueError, match="detail"):

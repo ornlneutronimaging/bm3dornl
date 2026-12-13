@@ -39,7 +39,7 @@ pub(super) fn show(
             .labelled_by(label.id);
         ui.label("More detail");
     });
-    ui.small("Higher detail keeps finer features and more grain. Intermediate settings run both filters.");
+    ui.small("Higher detail keeps finer features and more grain. Intermediate settings took up to about 1.8× as long as the default in tests.");
     ui.label("Unchecked values use profile defaults.");
     let (base, _) = Bm4dOptions {
         profile: options.profile,
