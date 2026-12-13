@@ -172,8 +172,6 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
     let total = hard.count + wiener.count;
     let adapt_hard = adaptation.adapt_hard_match_threshold;
     let adapt_wiener = adaptation.adapt_wiener_match_threshold;
-    let hard_pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, &adapted.hard);
-    let wiener_pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, &adapted.wiener);
 
     // The estimate of the 2x binned volume is held in memory: one eighth of the voxels.
     let coarse_count = std::cell::Cell::new(0);
@@ -195,8 +193,12 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             report_progress(progress, done, total + count)
         };
         let coarser = adaptation.for_binned_level();
+        let guide = Bm4dConfig {
+            detail: 0.0,
+            ..*config
+        };
         let coarse =
-            bm4d_denoise_with_adaptation(binned.view(), config, coarser, Some(&report_coarse))?;
+            bm4d_denoise_with_adaptation(binned.view(), &guide, coarser, Some(&report_coarse))?;
         let coarse = coarse.mapv_into(normalize);
         columns = super::columns::ColumnMeans::estimate(
             binned.view(),
@@ -204,12 +206,16 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             &noise,
             span,
             adaptation.binned_levels,
+            config.detail,
         );
-        Some(Recomposer::new(coarse, depth))
+        (config.detail < 1.0).then(|| Recomposer::new(coarse, depth, config.detail))
     } else {
         None
     };
 
+    noise.apply_detail(config.detail);
+    let hard_pairs = PairCorrelation::for_profile(&noise, &adapted.hard);
+    let wiener_pairs = PairCorrelation::for_profile(&noise, &adapted.wiener);
     let mut completed = coarse_count.get();
     let total = total + completed;
     if completed == 0 {

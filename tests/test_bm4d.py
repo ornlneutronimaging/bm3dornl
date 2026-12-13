@@ -11,6 +11,27 @@ import pytest
 from bm3dornl import bm4d_denoise, bm3d_rust
 
 
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_detail_retains_small_features(precision):
+    z, y, x = np.indices((24, 24, 24)) % 12 - 6
+    pore = x**2 + y**2 + z**2 <= 4
+    noisy = np.random.default_rng(117).normal(1.0, 0.1, pore.shape)
+    noisy[pore] -= 0.2
+    noisy = noisy.astype(precision)
+    outputs = [
+        bm4d_denoise(noisy, precision=precision, detail=d) for d in (0.0, 0.5, 1.0)
+    ]
+    assert outputs[0].tobytes() == bm4d_denoise(noisy, precision=precision).tobytes()
+    contrast = [out[~pore].mean() - out[pore].mean() for out in outputs]
+    assert 0 < contrast[0] < contrast[1] < contrast[2]
+
+
+@pytest.mark.parametrize("detail", [-0.1, 1.00000001, math.inf, math.nan])
+def test_invalid_detail(detail):
+    with pytest.raises(ValueError, match="detail"):
+        bm4d_denoise(np.zeros((8, 8, 8)), detail=detail)
+
+
 def _estimate(volume):
     if volume.dtype == np.float32:
         return bm3d_rust.estimate_noise_sigma_3d_rust(volume)

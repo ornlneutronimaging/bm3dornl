@@ -92,12 +92,21 @@ mod tests {
 
     #[test]
     fn streamed_volume_matches_oracle_in_storage_order() {
+        for detail in [0.0, 0.5, 1.0] {
+            check_streamed_volume(detail);
+        }
+    }
+
+    fn check_streamed_volume(detail: f64) {
         let data = Array3::from_shape_fn((8, 6, 7), |(z, y, x)| {
             ((31 * z + 23 * y + 11 * x) % 37) as f32
         });
         let expected = bm4d_denoise_reference_with_adaptation(
             data.view(),
-            &Bm4dConfig::default(),
+            &Bm4dConfig {
+                detail,
+                ..Default::default()
+            },
             Bm4dAdaptation::normal_defaults(),
             None,
         )
@@ -105,6 +114,7 @@ mod tests {
         let input = Volume3D::from_input(data);
         let (tx, rx) = std::sync::mpsc::channel();
         let options = Bm4dOptions {
+            detail,
             slab_depth: Some(2),
             ..Default::default()
         };

@@ -7,6 +7,7 @@ use crate::Bm3dFloat;
 
 use super::transforms::{dct, spatial_cube};
 
+mod detail;
 mod support;
 use support::NoiseSamples;
 
@@ -123,6 +124,7 @@ impl ColumnMap {
 }
 
 /// Local over volume noise variance of the 16 in-plane 4x4 DCT modes, per cell.
+#[derive(Clone)]
 struct InplaneSpectrum {
     dims: [usize; 2],
     ratio: Vec<f64>,
@@ -321,6 +323,7 @@ pub(super) struct NoiseProfile<F: Bm3dFloat> {
     pub psd_wiener: Vec<F>,
     pub autocorr: [[[F; 5]; 5]; 5],
     pub colored: bool,
+    pub pair_weight: F,
 }
 
 /// Mean noise SD across the planes covered by each cube along axis 0.
@@ -367,6 +370,7 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
             psd_wiener: vec![F::one(); wiener_size.pow(3)],
             autocorr,
             colored: false,
+            pair_weight: F::one(),
         }
     }
 
@@ -585,6 +589,7 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
             psd_wiener,
             autocorr,
             colored,
+            pair_weight: F::one(),
         })
     }
 }

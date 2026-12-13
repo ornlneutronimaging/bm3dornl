@@ -95,6 +95,7 @@ pub(super) fn upsample2<F: Bm3dFloat>(
 pub(super) struct Recomposer<F> {
     // Coarse estimate; planes below `done` hold the estimate minus the binned fine estimate.
     correction: Array3<F>,
+    weight: F,
     done: usize,
     held: Option<Array3<F>>,
     held_start: usize,
@@ -102,9 +103,10 @@ pub(super) struct Recomposer<F> {
 }
 
 impl<F: Bm3dFloat> Recomposer<F> {
-    pub fn new(coarse: Array3<F>, depth: usize) -> Self {
+    pub fn new(coarse: Array3<F>, depth: usize, detail: f64) -> Self {
         Self {
             correction: coarse,
+            weight: F::from_f64_c(1.0 - detail),
             done: 0,
             held: None,
             held_start: 0,
@@ -127,6 +129,9 @@ impl<F: Bm3dFloat> Recomposer<F> {
             let binned = bin2(held.slice(s![first..first + 2, .., ..]));
             let mut plane = self.correction.index_axis_mut(Axis(0), self.done);
             plane -= &binned.index_axis(Axis(0), 0);
+            if self.weight != F::one() {
+                plane.mapv_inplace(|v| v * self.weight);
+            }
             self.done += 1;
         }
         let ready = (self.held_start..end)
@@ -174,10 +179,10 @@ mod tests {
     fn slab_recomposition_matches_the_whole_volume() {
         let fine = Array3::from_shape_fn((11, 6, 8), |(z, y, x)| ((7 * z + 3 * y + x) % 5) as f64);
         let coarse = Array3::from_shape_fn((5, 3, 4), |(z, y, x)| (z + 2 * y + 3 * x) as f64);
-        let mut whole = fine.clone();
-        whole += &upsample2((&coarse - &bin2(fine.view())).view(), 0..11, 6, 8);
-        for slab_depth in [1, 2, 3, 11] {
-            let mut recomposer = Recomposer::new(coarse.clone(), 11);
+        for (slab_depth, detail) in [(1, 0.), (2, 0.), (3, 0.), (11, 0.), (3, 0.5)] {
+            let correction = (&coarse - &bin2(fine.view())) * (1.0 - detail);
+            let whole = &fine + &upsample2(correction.view(), 0..11, 6, 8);
+            let mut recomposer = Recomposer::new(coarse.clone(), 11, detail);
             let mut next = 0;
             for start in (0..11).step_by(slab_depth) {
                 let stop = (start + slab_depth).min(11);

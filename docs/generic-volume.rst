@@ -93,6 +93,15 @@ and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
 this requires an input width of at least 128 voxels for the first step
 and 256 voxels in the original volume to reach the 4× binned plane.
 
+**Detail.** The default (``detail=0``) uses the full noise model.
+As detail increases, the fine filter moves toward a flat noise spectrum
+and a uniform spatial noise level, keeping the relative strengths of
+individual planes and noisy columns. At ``detail=1``, the two stages
+use 90% of the estimated or supplied noise SD. The weight of the coarse
+correction falls linearly to zero. The binned guide still helps identify
+noisy columns. Grain and differences in noise between slices can become
+more apparent.
+
 **RAM and disk space.** The coarse arrays kept in RAM during streaming
 account for only part of peak memory use. In the example below, the default
 run peaked at about **121% of the input size**.
@@ -121,8 +130,7 @@ for float64, in addition to the source. Without a mapped destination the
 full output is allocated in RAM. The GUI also uses temporary files for
 input and processing results. See :doc:`gui` for disk requirements.
 
-A level that takes
-its coarse scales from a binned level searches 7 voxels wide unless
+A level with a binned guide searches 7 voxels wide unless
 ``search_window`` is given. The output defaults to float32. Automatic intensity
 normalization uses the 1st and 99th percentiles. If they coincide or the
 volume has 100 voxels or fewer, normalization subtracts the volume minimum

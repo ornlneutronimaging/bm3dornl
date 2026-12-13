@@ -46,6 +46,7 @@ def bm4d_denoise(
     *,
     out=None,
     cancel=None,
+    detail=0.0,
 ):
     """Denoise a 3D volume by matching and filtering cubes with CPU BM4D.
 
@@ -71,7 +72,8 @@ def bm4d_denoise(
     cube_size : int or None
         Power-of-two edge for both stages. None selects 4 and 5 for modified,
         or 4 and 4 for normal. Normal raises the second edge to 5 for
-        correlated noise with SD ≥ 0.14 of the working span.
+        correlated noise when (1 − detail) times the estimated SD is
+        at least 0.14 of the working span.
     step_size : int
         Reference cube spacing, from 1 through the smallest stage cube size.
     search_window : int or None
@@ -104,6 +106,10 @@ def bm4d_denoise(
     cancel : callable or None
         Zero-argument predicate checked at slab reads, writes and progress
         updates. Return true to stop.
+    detail : float
+        From 0 (default smoothing) to 1 (more fine detail and more grain).
+        Higher values reduce the filtering strength for both estimated
+        and supplied sigma. At 1, the coarse correction is omitted.
 
     Returns
     -------
@@ -238,6 +244,7 @@ def bm4d_denoise(
             if progress is not False or cancel is not None
             else None,
             slab_io=(read_slab, write_slab),
+            detail=detail,
             **geometry,
         )
         return out

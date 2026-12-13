@@ -269,6 +269,7 @@ def test_bm4d_denoise_defaults():
         "progress": False,
         "out": None,
         "cancel": None,
+        "detail": 0.0,
     }
     for name in ("bm4d_denoise_3d", "bm4d_denoise_3d_f64"):
         binding = getattr(bm3d_module.bm3d_rust, name)

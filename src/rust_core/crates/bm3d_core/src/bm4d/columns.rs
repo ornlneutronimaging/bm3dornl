@@ -22,6 +22,7 @@ pub(super) struct ColumnMeans<F> {
     axial: Vec<AxialWeight<F>>,
     held: Option<Array3<F>>,
     sigma: F,
+    detail: F,
 }
 
 struct AxialWeight<F> {
@@ -38,6 +39,7 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
         noise: &NoiseProfile<F>,
         span: F,
         levels: u8,
+        detail: f64,
     ) -> Option<Self> {
         if levels < 2 || !noise.colored || noise.sigma_global < F::from_f64_c(MEDIUM_NOISE) {
             return None;
@@ -144,6 +146,7 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
             held: None,
             axial: axial_weights(&axial, 2 * rows, 2 * cols),
             sigma: noise.sigma_global,
+            detail: F::from_f64_c(detail),
         })
     }
 
@@ -227,6 +230,8 @@ impl<F: Bm3dFloat> ColumnMeans<F> {
                             let residual = change.abs() / (weight * self.sigma);
                             let gain = (F::from_f64_c(2.) * (F::one() - residual))
                                 .clamp(F::zero(), F::one());
+                            // Uniform attenuation avoids isolating outliers in otherwise flat patches.
+                            let gain = gain + self.detail * (F::from_f64_c(0.5) - gain);
                             *value += gain * change;
                         }
                     }
@@ -352,6 +357,22 @@ mod tests {
     use rand::{SeedableRng, rngs::StdRng};
     use rand_distr::{Distribution, StandardNormal};
 
+    #[test]
+    fn full_detail_attenuates_small_and_large_residuals_equally() {
+        let columns = ColumnMeans {
+            cells: Array3::from_elem((2, 2, 2), (1.0, 0.0)),
+            axial: Vec::new(),
+            held: None,
+            sigma: 1.0,
+            detail: 1.0,
+        };
+        for residual in [-2., -0.25, 0.25, 2.] {
+            let mut slab = Array3::from_elem((4, 4, 4), residual);
+            columns.apply_spatial(0, &mut slab);
+            assert!(slab.iter().all(|&v| v == 0.5 * residual));
+        }
+    }
+
     fn check_columns<F: Bm3dFloat>() {
         let mut rng = StdRng::seed_from_u64(31);
         let mut raw = Array3::from_shape_simple_fn((97, 81, 83), || {
@@ -376,7 +397,7 @@ mod tests {
         fine[[48, 36, 44]] = F::one();
         let half = bin2(fine.view());
         let estimate = |p: &NoiseProfile<F>, levels| {
-            ColumnMeans::estimate(noisy.view(), half.view(), p, F::one(), levels)
+            ColumnMeans::estimate(noisy.view(), half.view(), p, F::one(), levels, 0.0)
         };
         assert!(estimate(&profile, 1).is_none());
         let mut columns = estimate(&profile, 2).expect("excess in the offset column");
@@ -390,7 +411,7 @@ mod tests {
                 .mapv_inplace(|v| v + F::from_f64_c(0.2 * contrast));
             let coarse = bin2(boxes.view());
             let mut means =
-                ColumnMeans::estimate(noisy.view(), coarse.view(), &profile, F::one(), 2)
+                ColumnMeans::estimate(noisy.view(), coarse.view(), &profile, F::one(), 2, 0.0)
                     .expect("noisy column");
             let before = boxes.slice(region).to_owned();
             let (_, boxes) = means.apply(0, boxes, true);
@@ -444,13 +465,15 @@ mod tests {
                 .mapv_inplace(|v| v + step);
         }
         let mut broad =
-            ColumnMeans::estimate(diffuse.view(), half.view(), &profile, F::one(), 2).unwrap();
+            ColumnMeans::estimate(diffuse.view(), half.view(), &profile, F::one(), 2, 0.0).unwrap();
         let (_, smooth) = broad.apply(0, fine.clone(), true);
         for z in 0..97 {
             assert!((smooth[[z, 36, 43]].to_f64().unwrap() - 0.25).abs() < 0.003);
         }
         let padded = Array3::zeros(noisy.dim());
-        assert!(ColumnMeans::estimate(padded.view(), half.view(), &profile, F::one(), 2).is_none());
+        assert!(
+            ColumnMeans::estimate(padded.view(), half.view(), &profile, F::one(), 2, 0.0).is_none()
+        );
         profile.sigma_global = F::from_f64_c(0.05);
         assert!(estimate(&profile, 2).is_none());
         profile.sigma_global = F::from_f64_c(0.20);
