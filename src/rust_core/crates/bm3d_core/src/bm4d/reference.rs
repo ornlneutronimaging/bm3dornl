@@ -1020,6 +1020,8 @@ pub(super) fn wiener_filter_colored<F: Bm3dFloat>(
 }
 
 #[cfg(test)]
+mod beads;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::bm4d::estimate_noise_sigma_3d;
@@ -1256,6 +1258,14 @@ mod tests {
     }
 
     #[test]
+    fn noise_on_coated_beads() {
+        let (clean, _) = super::beads::random_beads(1007);
+        check_estimates(&clean, [0.0; 2], 0.0);
+        let (_, noisy) = super::beads::random_beads(1035);
+        check_estimates(&noisy, [0.092; 2], 0.005);
+    }
+
+    #[test]
     fn noise_confined_to_one_material() {
         let mut rng = StdRng::seed_from_u64(21);
         let noise = Array3::from_shape_simple_fn((64, 64, 64), || {
@@ -1332,6 +1342,23 @@ mod tests {
             check_estimates(&v.mapv(f64::round), [0.0; 2], 0.2);
             check_estimates(&(v + &noise).mapv(f64::round), [0.2; 2], 0.15);
         }
+    }
+
+    #[test]
+    fn noise_on_superposed_harmonics() {
+        let v = Array3::from_shape_fn((12, 32, 32), |(z, y, x)| {
+            let t = std::f64::consts::TAU * (x + 2 * y + 3 * z) as f64 / (57.0 * 14.0_f64.sqrt());
+            0.5 + 0.2 * t.sin() + 0.1 * (2.0 * t).sin()
+        });
+        check_estimates(&v, [0.0; 2], 2e-5);
+        let blob = Array3::from_shape_fn((32, 32, 32), |(z, y, x)| {
+            let r2 = [z, y, x]
+                .map(|i| (i as f64 - 15.5).powi(2))
+                .iter()
+                .sum::<f64>();
+            (-r2 / 800.).exp()
+        });
+        check_estimates(&blob, [0.0; 2], 2e-5);
     }
 
     #[test]

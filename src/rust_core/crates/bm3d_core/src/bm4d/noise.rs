@@ -760,6 +760,7 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
                 }
                 let is_active = octant_lo.iter().zip(&octant_hi).all(|(lo, hi)| hi > lo);
                 if size == 4 {
+                    support.record_levels(&cube, octant_lo, octant_hi);
                     support.push(&cube);
                     let lo = octant_lo.into_iter().fold(f64::INFINITY, f64::min);
                     let hi = octant_hi.into_iter().fold(f64::NEG_INFINITY, f64::max);
@@ -811,7 +812,14 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
         && active_indices.len() >= MIN_DCT_CUBES
         && edges.iter().any(|&n| 4 * n >= active_indices.len());
     let mut residual = 0.0;
+    let mut local = 0.0;
     if has_flat {
+        if support.piecewise_constant() {
+            return Ok(DctSpectrum::White {
+                sigma: 0.,
+                background: None,
+            });
+        }
         let thin = interior.len() < MIN_DCT_CUBES;
         if contaminated && !thin {
             active_indices = interior;
@@ -832,21 +840,19 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
                 background: None,
             });
         }
+        local = support.residual();
         if let Some(f) = flat {
-            if f.residual == 0.0 {
+            // Within-band variation can disprove a noiseless fit. It samples boundary
+            // cubes preferentially, so it cannot supersede a measured plateau variance.
+            if f.sigma > 0.0 || local == 0.0 {
                 return Ok(DctSpectrum::White {
                     sigma: f.sigma,
                     background: f.background,
                 });
             }
-            residual = f.residual;
+            residual = local;
         }
     }
-    let local = if has_flat {
-        support.residual(0.0)?
-    } else {
-        0.0
-    };
     let white = |sigma: f64| DctSpectrum::White {
         sigma: if sigma == 0.0 {
             local

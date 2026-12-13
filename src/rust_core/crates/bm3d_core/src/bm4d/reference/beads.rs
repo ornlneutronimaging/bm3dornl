@@ -1,0 +1,73 @@
+use ndarray::Array3;
+use rand::{Rng, SeedableRng, rngs::StdRng};
+use rand_distr::{Distribution, StandardNormal};
+
+pub(super) fn beads(
+    n: usize,
+    rc: f64,
+    t: f64,
+    seed: u64,
+    lv: [f64; 3],
+    count: usize,
+) -> Array3<f64> {
+    let mut r = StdRng::seed_from_u64(seed);
+    let mut v = Array3::from_elem((n, n, n), lv[0]);
+    let cs: Vec<[f64; 3]> = (0..count)
+        .map(|_| {
+            [
+                r.gen_range(rc + t..n as f64 - rc - t),
+                r.gen_range(rc + t..n as f64 - rc - t),
+                r.gen_range(rc + t..n as f64 - rc - t),
+            ]
+        })
+        .collect();
+    for ((z, y, x), a) in v.indexed_iter_mut() {
+        for c in &cs {
+            let d =
+                ((z as f64 - c[0]).powi(2) + (y as f64 - c[1]).powi(2) + (x as f64 - c[2]).powi(2))
+                    .sqrt();
+            if d < rc {
+                *a = lv[2];
+            } else if d < rc + t && *a != lv[2] {
+                *a = lv[1];
+            }
+        }
+    }
+    v
+}
+
+pub(super) fn random_beads(seed: u64) -> (Array3<f64>, Array3<f64>) {
+    let mut r = StdRng::seed_from_u64(seed);
+    let n = r.gen_range(3..=5usize);
+    let mut levels: Vec<f64> = (0..n)
+        .map(|_| (r.gen_range(0..40) as f64) * 6.0 + 8.0)
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup();
+    let k = r.gen_range(0..levels.len());
+    levels.swap(0, k);
+    let clean = beads(
+        64,
+        r.gen_range(2.0..10.0),
+        r.gen_range(1.0..5.0),
+        seed,
+        [levels[0], levels[1], *levels.last().unwrap()],
+        r.gen_range(6..16usize),
+    );
+    let center = [0; 3].map(|_| r.gen_range(12.0..52.0));
+    let mut noise = StdRng::seed_from_u64(seed + 5);
+    let noisy = Array3::from_shape_fn(clean.dim(), |p @ (z, y, x)| {
+        let sample: f64 = StandardNormal.sample(&mut noise);
+        let r2 = [z, y, x]
+            .into_iter()
+            .zip(center)
+            .map(|(x, c)| (x as f64 - c).powi(2))
+            .sum::<f64>();
+        if r2 < 64.0 {
+            (clean[p] + sample * 0.5).round()
+        } else {
+            clean[p]
+        }
+    });
+    (clean, noisy)
+}

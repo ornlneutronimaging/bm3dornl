@@ -142,7 +142,7 @@ def sha(a):
     return hashlib.sha256(np.ascontiguousarray(a).tobytes()).hexdigest()
 
 
-def identities(folder):
+def identities(folder, *, extended=False):
     rng = np.random.default_rng(71)
     clean = phantom()
     noisy = clean + rng.normal(0, 0.05, clean.shape)
@@ -188,6 +188,26 @@ def identities(folder):
     big = phantom((96, 128, 128)) + rng.normal(0, 0.1, (96, 128, 128))
     run("large", big.astype("f"), 0.1)
     run("large", mapped_input(big), 0.1, True)
+    if extended:
+        from bm4d_gate.fixtures import GREY, LARGE, quantize, rng_for, waves
+        from bm4d_gate.fixtures import phantom as rounded_phantom
+
+        clean = rounded_phantom()
+        noisy = clean + rng_for("5b").normal(0, 0.05, clean.shape)
+        w = waves()[0] + rng_for("5bwave").normal(0, 0.01, clean.shape)
+        grey = rounded_phantom(levels=GREY)
+        run("5b_quantized", quantize(grey, 0.2, ("5b8",)).astype("f"), 0.22)
+        big = rounded_phantom(LARGE) + rng_for("5blarge").normal(0, 0.1, LARGE)
+        for dtype in ("float32", "float64"):
+            v = noisy.astype(dtype)
+            run("5b_in_memory", v, 0.05)
+            run("5b_modified", v, 0.05, profile="modified")
+            run("5b_unit", v, 0.05, signal_range=1.0)
+            run("5b_mapped", mapped_input(v), 0.05, True)
+            run("5b_mapped_out", v, 0.05, True)
+            run("5b_wave", w.astype(dtype), 0.01)
+            run("5b_large", big.astype(dtype), 0.1)
+            run("5b_large_out", big.astype(dtype), 0.1, True)
 
     rng = np.random.default_rng(20261212)
     rows, cols = 128, 160
@@ -200,7 +220,23 @@ def identities(folder):
     streak = np.zeros(cols)
     idx = rng.choice(cols, 12, replace=False)
     streak[idx] = rng.normal(0, 0.06, 12)
+    if extended:
+        rng_recheck = np.random.default_rng(20261212)
+        second = np.zeros(cols)
+        second[rng_recheck.choice(cols, 12, replace=False)] = rng_recheck.normal(
+            0, 0.06, 12
+        )
+        other = img + second[None, :] + rng_recheck.normal(0, 0.02, img.shape)
+        results.update(
+            {"5c_" + key: value for key, value in bm3d_identities(other).items()}
+        )
     img = img + streak[None, :] + rng.normal(0, 0.02, img.shape)
+    results.update(bm3d_identities(img))
+    return results
+
+
+def bm3d_identities(img):
+    results = {}
     i32 = img.astype(np.float32)
     stack = np.stack([i32, i32[::-1], np.roll(i32, 5, axis=1)])
     results.update(
@@ -246,11 +282,10 @@ def identities(folder):
     return results
 
 
-def mixed_results():
+def mixed_volumes():
     rng = np.random.default_rng(60412)
     shape = (32, 32, 32)
     coords = np.indices(shape) - 15.5
-    results = {}
     for count in range(2, 6):
         for layout in ("slabs", "shells", "cells"):
             if layout == "slabs":
@@ -275,21 +310,32 @@ def mixed_results():
                     noisy = clean + noise
                     if rounded:
                         noisy = np.rint(noisy)
-                    for precision in ("float32", "float64"):
-                        name = f"{layout}_{count}_{sd}_{rounded}_{precision}"
-                        v = noisy.astype(precision)
-                        out = bm4d_denoise(v, precision=precision)
-                        estimate = (
-                            bm3d_rust.estimate_noise_sigma_3d_rust
-                            if precision == "float32"
-                            else bm3d_rust.estimate_noise_sigma_3d_rust_f64
-                        )
-                        results[name] = [
-                            float(mask.mean()),
-                            float(estimate(v)),
-                            float(np.mean((v - clean) ** 2)),
-                            float(np.mean((out - clean) ** 2)),
-                        ]
+                    yield (
+                        f"{layout}_{count}_{sd}_{rounded}",
+                        clean,
+                        noisy,
+                        float(mask.mean()),
+                    )
+
+
+def mixed_results():
+    results = {}
+    for key, clean, noisy, occupancy in mixed_volumes():
+        for precision in ("float32", "float64"):
+            name = f"{key}_{precision}"
+            v = noisy.astype(precision)
+            out = bm4d_denoise(v, precision=precision)
+            estimate = (
+                bm3d_rust.estimate_noise_sigma_3d_rust
+                if precision == "float32"
+                else bm3d_rust.estimate_noise_sigma_3d_rust_f64
+            )
+            results[name] = [
+                occupancy,
+                float(estimate(v)),
+                float(np.mean((v - clean) ** 2)),
+                float(np.mean((out - clean) ** 2)),
+            ]
     return results
 
 

@@ -4,7 +4,8 @@ use super::{GAUSSIAN_MAD_SCALE, MIN_DCT_CUBES, mad_f64, median_f64};
 pub(super) struct NoiseSamples {
     flat: Vec<Option<FlatCube>>,
     transition: Vec<bool>,
-    excursions: Vec<f64>,
+    excursion_norm: f64,
+    levels: Vec<(f64, usize, usize)>,
     face_pairs: usize,
     face_norm: [f64; 2],
     differences: [Vec<[f64; 4]>; 3],
@@ -14,7 +15,6 @@ pub(super) struct NoiseSamples {
 pub(super) struct FlatEstimate {
     pub sigma: f64,
     pub background: Option<f64>,
-    pub residual: f64,
 }
 
 struct FlatCube {
@@ -99,31 +99,19 @@ fn monotone(cube: &[f64]) -> bool {
     net > 0.8 * total
 }
 
-// Monotone lines keep their total variation as endpoint displacement.
-fn excursions(cube: &[f64], gap: f64, narrow: bool) -> f64 {
+// A coating can form peaks on several axes. Only compare neighbors within a material.
+fn excursions(cube: &[f64], gap: f64) -> f64 {
     let mut norm = 0.0_f64;
     let mut variation = 0.0;
     let mut net = 0.0;
     for stride in [1, 4, 16] {
         let mut signed = 0.0;
-        for i in (0..64).filter(|&i| i / stride % 4 == 0) {
-            let line = [0, 1, 2, 3].map(|j| cube[i + j * stride]);
-            let mut displacement = 0.0;
-            for pair in line.windows(2) {
-                let d = pair[1] - pair[0];
-                if d.abs() < gap {
-                    if narrow {
-                        norm = norm.hypot(d);
-                    }
-                    variation += d.abs();
-                    displacement += d;
-                }
-            }
-            // Within well-separated bands even short segments can be pooled by direction.
-            if narrow {
-                signed += displacement;
-            } else {
-                net += displacement.abs();
+        for i in (0..64).filter(|&i| i / stride % 4 != 0) {
+            let d = cube[i] - cube[i - stride];
+            if d.abs() < gap {
+                signed += d;
+                variation += d.abs();
+                norm = norm.hypot(d);
             }
         }
         net += signed.abs();
@@ -131,25 +119,36 @@ fn excursions(cube: &[f64], gap: f64, narrow: bool) -> f64 {
     if net >= 0.4 * variation {
         return 0.0;
     }
-    if narrow {
-        // 144 adjacent pairs per cube, each with variance twice the voxel variance.
-        return norm / 288.0_f64.sqrt();
+    // 144 adjacent pairs per cube, each with variance twice the voxel variance.
+    norm / 288.0_f64.sqrt()
+}
+
+// Two plane waves span at most two directions in the three first-order DCT bands.
+// A separable envelope instead has rank-one DCT slices, excluding the offset mode.
+fn smooth_geometry(indices: &[usize], coeffs: &[f64], scale: f64) -> bool {
+    let mut power = [0.0; 3];
+    let mut dot = [0.0; 3];
+    let mut error = 0.;
+    let mut total = 0.;
+    for &i in indices {
+        let c = |k: usize| coeffs[64 * i + k] / scale;
+        for (j, (x, y)) in [(1, 4), (4, 16), (16, 1)].into_iter().enumerate() {
+            power[j] += c(x).powi(2);
+            dot[j] += c(x) * c(y);
+            let a = c(x) * c(2 * x + y);
+            let b = c(2 * x) * c(x + y);
+            error += (a - b).abs();
+            total += a.abs() + b.abs();
+        }
     }
-    // Without a clear band, require a local peak or valley along two axes.
-    for (i, &v) in cube.iter().enumerate() {
-        let mut heights = [1, 4, 16].map(|stride| {
-            if !matches!(i / stride % 4, 1 | 2) {
-                return 0.0;
-            }
-            let a = cube[i - stride];
-            let b = cube[i + stride];
-            let h = v - v.clamp(a.min(b), a.max(b));
-            if h.abs() < gap { h } else { 0.0 }
-        });
-        heights.sort_unstable_by(f64::total_cmp);
-        norm = norm.hypot(heights[1]);
+    if error < 1e-4 * total {
+        return true;
     }
-    norm / 8.0
+    let [x, y, z] = power;
+    let [a, b, c] = dot;
+    // Compare the Gram determinant to the product of the squared norms.
+    let volume = x * y * z;
+    volume + 2.0 * a * b * c - z * a * a - x * b * b - y * c * c < 1e-8 * volume
 }
 
 impl NoiseSamples {
@@ -157,14 +156,12 @@ impl NoiseSamples {
     pub(super) fn edge_axes(&mut self, cube: &[f64], lo: f64, hi: f64) -> [bool; 3] {
         let mid = 0.5 * lo + 0.5 * hi;
         let (mut lower, mut upper) = (lo, hi);
-        let mut population = 0;
         let mut band = (hi, lo);
         for &v in cube {
             if lo < v && v < hi {
                 band = (band.0.min(v), band.1.max(v));
             }
             if v < mid {
-                population += 1;
                 lower = lower.max(v);
             } else {
                 upper = upper.min(v);
@@ -174,14 +171,16 @@ impl NoiseSamples {
         let separated = upper - lower > spread;
         // Within a narrow band, neither endpoint jump belongs to the noise sample.
         let inner_gap = (band.0 - lo).min(hi - band.1);
-        let (gap, narrow) = if band.1 > band.0 && inner_gap > 8.0 * (band.1 - band.0) {
-            (inner_gap, true)
-        } else if separated && ((8..=56).contains(&population) || spread > 0.0) {
-            (upper - lower, upper - lower > 8.0 * spread)
+        let gap = if band.1 > band.0 && inner_gap > 8.0 * (band.1 - band.0) {
+            inner_gap
+        } else if upper - lower > 8.0 * spread {
+            upper - lower
         } else {
-            (f64::INFINITY, false)
+            0.0
         };
-        self.excursions.push(excursions(cube, gap, narrow));
+        if gap > 0.0 {
+            self.excursion_norm = self.excursion_norm.hypot(excursions(cube, gap));
+        }
         if !separated {
             return [false; 3];
         }
@@ -223,6 +222,49 @@ impl NoiseSamples {
 
     pub(super) fn has_flat_support(&self) -> bool {
         self.flat.iter().flatten().nth(MIN_DCT_CUBES - 1).is_some()
+    }
+
+    // With only two well-separated bands, neither plateau has two different neighbors.
+    fn two_bands(&self) -> bool {
+        let mut plateaus = self.levels.iter().filter(|&&(_, n, flat)| 8 * flat >= n);
+        let (Some(&(a, ..)), Some(&(b, ..))) = (plateaus.next(), plateaus.next()) else {
+            return false;
+        };
+        self.levels.len() <= 8
+            && plateaus.next().is_none()
+            && self
+                .levels
+                .iter()
+                .all(|&(v, ..)| 8.0 * (v - a).abs().min((v - b).abs()) < (a - b).abs())
+    }
+
+    // A level needs an interior: at least one eighth of its voxels in constant octants.
+    pub(super) fn piecewise_constant(&self) -> bool {
+        self.levels.len() <= 8 && self.levels.iter().all(|&(_, n, flat)| 8 * flat >= n)
+    }
+
+    pub(super) fn record_levels(&mut self, cube: &[f64], lo: [f64; 8], hi: [f64; 8]) {
+        // Stop tracking a palette once there are more levels than octants per cube.
+        if self.levels.len() > lo.len() {
+            return;
+        }
+        for &v in cube {
+            if let Some(entry) = self.levels.iter_mut().find(|e| e.0 == v) {
+                entry.1 += 1;
+            } else {
+                self.levels.push((v, 1, 0));
+                if self.levels.len() > lo.len() {
+                    return;
+                }
+            }
+        }
+        for (min, max) in lo.into_iter().zip(hi) {
+            if min == max
+                && let Some(entry) = self.levels.iter_mut().find(|e| e.0 == min)
+            {
+                entry.2 += lo.len();
+            }
+        }
     }
 
     pub(super) fn push(&mut self, cube: &[f64]) {
@@ -276,14 +318,21 @@ impl NoiseSamples {
             let mut cross = 0.0;
             let mut slopes = 0.0;
             let mut thirds = 0.0;
+            let mut rising = false;
+            let mut falling = false;
             for &i in indices {
                 let slope = coeffs[64 * i + [1, 4, 16][axis]] / max_ac;
+                rising |= slope > 0.0;
+                falling |= slope < 0.0;
                 let third = self.differences[axis][i].iter().sum::<f64>() / largest;
                 cross += slope * third;
                 slopes += slope * slope;
                 thirds += third * third;
             }
-            if cross > 0.99 * slopes.sqrt() * thirds.sqrt() {
+            // A monotone edge can also have a rank-deficient gradient.
+            if cross > 0.99 * slopes.sqrt() * thirds.sqrt()
+                || rising && falling && smooth_geometry(indices, coeffs, max_ac)
+            {
                 return Ok(Some(median_f64(&mut joint)?));
             }
         }
@@ -424,12 +473,13 @@ impl NoiseSamples {
         if small.iter().filter(|c| c.steps.len() <= 8).count() >= MIN_DCT_CUBES {
             groups.push(&small);
         }
-        let mut best = materials.then_some((0.0, None, 0.0));
+        let brackets = if self.two_bands() { 0 } else { 2 };
+        let mut best = materials.then_some((0.0, None));
         for group in groups {
             let residuals = || group.iter().flat_map(|c| c.steps.iter().copied());
             // Bracketing on two axes admits adjacent pairs but excludes a monotone surface.
             let (mut up, mut down): (Vec<_>, Vec<_>) = residuals()
-                .filter_map(|(d, n)| (n >= 2).then_some(d))
+                .filter_map(|(d, n)| (n >= brackets).then_some(d))
                 .partition(|&d| d > 0.0);
             let two_sided = !up.is_empty() && !down.is_empty();
             let step = if two_sided {
@@ -447,37 +497,18 @@ impl NoiseSamples {
             // For rare one-level jumps, p times the squared step approximates the variance.
             let jumps = residuals().filter(|(d, _)| d.abs() <= 1.5 * step).count();
             let local = step * (jumps as f64 / (64 * group.len()) as f64).sqrt();
-            if best.is_none_or(|(sigma, _, _)| local > sigma) {
+            if best.is_none_or(|(sigma, _)| local > sigma) {
                 // Only two-sided noise supports the quantization level as a prior mean.
                 let background = (two_sided && group.iter().all(|c| c.level == group[0].level))
                     .then_some(group[0].level);
-                best = Some((local, background, step));
+                best = Some((local, background));
             }
         }
-        let Some((sigma, background, step)) = best else {
-            return Ok(None);
-        };
-        // Eight isolated one-step jumps affect at most 8 * 6 of 144 pairs.
-        let limit = (2.0 * sigma).max(step / 6.0_f64.sqrt());
-        let residual = self.residual(limit)?;
-        Ok(Some(FlatEstimate {
-            sigma,
-            background,
-            residual,
-        }))
+        Ok(best.map(|(sigma, background)| FlatEstimate { sigma, background }))
     }
 
-    pub(super) fn residual(&self, limit: f64) -> Result<f64, String> {
-        let mut residuals: Vec<_> = self
-            .excursions
-            .iter()
-            .copied()
-            .filter(|&v| v > limit)
-            .collect();
-        if residuals.is_empty() {
-            Ok(0.0)
-        } else {
-            median_f64(&mut residuals)
-        }
+    // Boundary residuals occupy only part of the sampled volume.
+    pub(super) fn residual(&self) -> f64 {
+        self.excursion_norm / (self.flat.len() as f64).sqrt()
     }
 }
