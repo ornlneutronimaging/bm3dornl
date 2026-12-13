@@ -2,6 +2,21 @@ use ndarray::Array3;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use rand_distr::{Distribution, StandardNormal};
 
+pub(super) fn flips(clean: &Array3<f64>, levels: &[f64], rate: f64) -> Array3<f64> {
+    let mut rng = StdRng::seed_from_u64(801);
+    clean.mapv(|v| {
+        if rng.r#gen::<f64>() >= rate {
+            return v;
+        }
+        let i = rng.gen_range(0..levels.len());
+        if levels[i] == v {
+            levels[(i + 1) % levels.len()]
+        } else {
+            levels[i]
+        }
+    })
+}
+
 pub(super) fn beads(
     n: usize,
     rc: f64,

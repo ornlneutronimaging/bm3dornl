@@ -2,7 +2,7 @@ use super::{Array3, Bm3dFloat, NoiseProfile, estimates};
 use crate::bm4d::{Bm4dOptions, bm4d_denoise_with_adaptation, estimate_noise_sigma_3d};
 use ndarray::s;
 use std::io::{BufRead, Write};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 mod controls;
 mod materials;
 
@@ -90,10 +90,12 @@ fn volume_suite() {
     let output = Mutex::new(std::fs::File::create(std::env::var("RESULTS").unwrap()).unwrap());
     let workers: usize = std::env::var("WORKERS").unwrap().parse().unwrap();
     let (tx, rx) = mpsc::sync_channel::<Case>(workers);
-    let rx = Mutex::new(rx);
+    let rx = Arc::new(Mutex::new(rx));
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| {
+            let rx = Arc::clone(&rx);
+            let output = &output;
+            scope.spawn(move || {
                 let pool = rayon::ThreadPoolBuilder::new()
                     .num_threads(1)
                     .use_current_thread()
@@ -108,6 +110,7 @@ fn volume_suite() {
                 }
             });
         }
+        drop(rx);
         let row = |name: &str, truth: &Volume, input: &Volume, peak: f64| {
             tx.send((name.to_string(), truth.clone(), input.clone(), peak))
                 .unwrap()

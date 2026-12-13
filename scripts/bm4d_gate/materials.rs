@@ -1,4 +1,4 @@
-use super::super::super::beads::beads;
+use super::super::super::beads::{beads, flips};
 use ndarray::Array3;
 use rand::{SeedableRng, rngs::StdRng};
 use rand_distr::{Distribution, StandardNormal};
@@ -196,6 +196,30 @@ fn layout(kind: u32) -> V {
     })
 }
 pub(super) fn cases(row: &impl Fn(&str, &V, &V, f64)) {
+    let binary = [0., 1.];
+    let grey = [10., 150.];
+    let three = [10., 100., 200.];
+    let five = [10., 70., 130., 190., 250.];
+    for (name, clean, levels) in [
+        ("binary", nested(N, &binary, &[26.], [0.; 3]), &binary[..]),
+        ("grey", nested(N, &grey, &[26.], [0.; 3]), &grey),
+        ("nested", nested(N, &three, &[26., 18.], [0.; 3]), &three),
+        ("beads", beads(N, 6., 3., 3, three, 12), &three),
+        (
+            "stairs",
+            stairs(N, &five, &[13.; 5], [1., 0.6, 0.3], 0.),
+            &five,
+        ),
+    ] {
+        for rate in [0.0005, 0.002, 0.005, 0.01, 0.02, 0.05, 0.075, 0.1] {
+            row(
+                &format!("flips_{name}_{rate}"),
+                &clean,
+                &flips(&clean, levels, rate),
+                *levels.last().unwrap(),
+            );
+        }
+    }
     {
         let fx: Vec<(&str, V)> = vec![
             ("phantom10/100/200/40", phantom(N, [10., 100., 200., 40.])),

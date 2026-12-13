@@ -1258,6 +1258,20 @@ mod tests {
     }
 
     #[test]
+    fn isolated_label_changes_on_a_sphere() {
+        let sphere = Array3::from_shape_fn((64, 64, 64), |(z, y, x)| {
+            let r2 = [z, y, x]
+                .map(|i| (i as f64 - 31.5).powi(2))
+                .iter()
+                .sum::<f64>();
+            f64::from(r2 < 26.0_f64.powi(2))
+        });
+        check_estimates(&sphere, [0.0; 2], 0.0);
+        let noisy = super::beads::flips(&sphere, &[0., 1.], 0.02);
+        check_estimates(&noisy, [0.225; 2], 0.001);
+    }
+
+    #[test]
     fn noise_on_coated_beads() {
         let (clean, _) = super::beads::random_beads(1007);
         check_estimates(&clean, [0.0; 2], 0.0);
@@ -1294,6 +1308,16 @@ mod tests {
             });
             check_estimates(&v, [expected; 2], 0.1 * expected);
         }
+    }
+
+    #[test]
+    fn uniform_layers_have_no_noise() {
+        let levels = [
+            10., 10., 10., 10., 200., 200., 200., 200., 100., 101., 100., 200., 200., 200., 200.,
+            200.,
+        ];
+        let v = Array3::from_shape_fn((68, 16, 16), |(_, _, x)| levels[x]);
+        check_estimates(&v, [0.0; 2], 0.0);
     }
 
     #[test]

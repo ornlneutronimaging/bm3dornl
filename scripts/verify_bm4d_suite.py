@@ -1,7 +1,7 @@
 """Compare the public and internal estimators and automatic denoising on fixed volumes.
 
 Run with Pixi on one machine. Pass --source for a reference checkout and --baseline for the saved table.
-Identity checks use the installed extension. --inherited lists unchanged failures from a prior run.
+Identity checks use the installed extension. A PSNR loss or increased absolute sigma error fails the comparison.
 """
 
 import argparse
@@ -132,8 +132,15 @@ def read(path):
     return result
 
 
-def compare(base, head, output, inherited=None):
-    previous = read(inherited) if inherited else {}
+def overlaps(path, other):
+    return path.resolve() == other.resolve() or (
+        path.exists() and other.exists() and path.samefile(other)
+    )
+
+
+def compare(base, head, output):
+    if overlaps(output, base) or overlaps(output, head):
+        raise ValueError("the comparison report would overwrite a result table")
     old, new = read(base), read(head)
     assert old.keys() == new.keys(), old.keys() ^ new.keys()
     failed = 0
@@ -151,6 +158,9 @@ def compare(base, head, output, inherited=None):
                 "input_db",
                 "base_db",
                 "head_db",
+                "delta_db",
+                "delta_public_error",
+                "delta_internal_error",
                 "status",
             ]
         )
@@ -158,7 +168,7 @@ def compare(base, head, output, inherited=None):
             a, b = old[key], new[key]
             if a == ["invalid"]:
                 assert a == b
-                writer.writerow([*key, *[""] * 8, "invalid"])
+                writer.writerow([*key, *[""] * 11, "invalid"])
                 continue
             assert a[0] == b[0] and a[4:6] == b[4:6], key
             if key[0].startswith("scan_"):
@@ -172,9 +182,7 @@ def compare(base, head, output, inherited=None):
                         b[1],
                         a[2],
                         b[2],
-                        "",
-                        "",
-                        "",
+                        *[""] * 6,
                         "unchanged" if same else "changed",
                     ]
                 )
@@ -187,15 +195,15 @@ def compare(base, head, output, inherited=None):
                 return 10 * math.log10(peak**2 / mse) if mse else math.inf
 
             before, after = db(a[6]), db(b[6])
+            delta_db = after - before if before != after else 0.0
+            errors = [abs(float(b[i]) - sd) - abs(float(a[i]) - sd) for i in (1, 2)]
             issues = []
-            if after < before:
+            if float(b[6]) > float(a[6]):
                 issues.append("PSNR")
-            if any(abs(float(b[i]) - sd) > abs(float(a[i]) - sd) for i in (1, 2)):
-                issues.append("sigma")
-            if issues and previous.get(key) == b:
-                issues.insert(0, "inherited")
-            else:
-                failed += bool(issues)
+            for label, delta in zip(("public", "internal"), errors):
+                if delta > 0:
+                    issues.append(label)
+            failed += bool(issues)
             writer.writerow(
                 [
                     *key,
@@ -207,6 +215,8 @@ def compare(base, head, output, inherited=None):
                     db(a[5]),
                     before,
                     after,
+                    delta_db,
+                    *errors,
                     "+".join(issues) or "pass",
                 ]
             )
@@ -236,11 +246,6 @@ if __name__ == "__main__":
     parser.add_argument(
         "--baseline", type=Path, help="reference file to compare against"
     )
-    parser.add_argument(
-        "--inherited",
-        type=Path,
-        help="report exact repeats of these TSV rows as inherited",
-    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--compare-only",
@@ -258,11 +263,9 @@ if __name__ == "__main__":
         help="hash automatic outputs at the current Rayon thread count",
     )
     args = parser.parse_args()
-    if any(
-        path and path.resolve() == args.output.resolve()
-        for path in (args.baseline, args.inherited)
-    ):
+    if args.baseline and overlaps(args.baseline, args.output):
         parser.error("choose a separate output for each build")
+    report = args.output.with_suffix(".comparison.csv")
     if args.compare_only and not args.baseline:
         parser.error("--compare-only requires --baseline")
     if args.workers < 1:
@@ -282,13 +285,4 @@ if __name__ == "__main__":
             with TemporaryDirectory() as tmp:
                 run(args.source, args.output, args.workers, Path(tmp), args.scans)
         if args.baseline:
-            raise SystemExit(
-                bool(
-                    compare(
-                        args.baseline,
-                        args.output,
-                        args.output.with_suffix(".comparison.csv"),
-                        args.inherited,
-                    )
-                )
-            )
+            raise SystemExit(bool(compare(args.baseline, args.output, report)))

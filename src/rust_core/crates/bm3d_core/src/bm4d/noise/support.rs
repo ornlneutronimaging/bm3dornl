@@ -12,9 +12,12 @@ pub(super) struct NoiseSamples {
     paired: [Vec<[f64; 4]>; 3],
 }
 
-pub(super) struct FlatEstimate {
+#[derive(Clone, Copy, Default)]
+pub(super) struct WhiteEstimate {
     pub sigma: f64,
     pub background: Option<f64>,
+    /// Below this scale the general estimator resolves the signal directly.
+    pub resolution: f64,
 }
 
 struct FlatCube {
@@ -104,10 +107,13 @@ fn excursions(cube: &[f64], gap: f64) -> f64 {
     let mut norm = 0.0_f64;
     let mut variation = 0.0;
     let mut net = 0.0;
+    let mut axes = 0;
     for stride in [1, 4, 16] {
         let mut signed = 0.0;
+        let mut varies = false;
         for i in (0..64).filter(|&i| i / stride % 4 != 0) {
             let d = cube[i] - cube[i - stride];
+            varies |= d != 0.0;
             if d.abs() < gap {
                 signed += d;
                 variation += d.abs();
@@ -115,8 +121,10 @@ fn excursions(cube: &[f64], gap: f64) -> f64 {
             }
         }
         net += signed.abs();
+        axes += usize::from(varies);
     }
-    if net >= 0.4 * variation {
+    // Parallel copies of one line describe layers, even when the line reverses.
+    if axes < 2 || net >= 0.4 * variation {
         return 0.0;
     }
     // 144 adjacent pairs per cube, each with variance twice the voxel variance.
@@ -239,8 +247,18 @@ impl NoiseSamples {
     }
 
     // A level needs an interior: at least one eighth of its voxels in constant octants.
-    pub(super) fn piecewise_constant(&self) -> bool {
+    fn has_plateaus(&self) -> bool {
         self.levels.len() <= 8 && self.levels.iter().all(|&(_, n, flat)| 8 * flat >= n)
+    }
+
+    pub(super) fn piecewise_constant(&self) -> bool {
+        // A surface can clip a corner of a cube, but cannot leave a lone interior voxel.
+        self.has_plateaus()
+            && !self
+                .flat
+                .iter()
+                .flatten()
+                .any(|c| matches!(c.steps.as_slice(), [(_, 3)]))
     }
 
     pub(super) fn record_levels(&mut self, cube: &[f64], lo: [f64; 8], hi: [f64; 8]) {
@@ -291,7 +309,7 @@ impl NoiseSamples {
         roundoff: f64,
         max_ac: f64,
         coeffs: &[f64],
-    ) -> Result<Option<f64>, String> {
+    ) -> Result<(Option<f64>, Option<f64>), String> {
         let mut band = Vec::with_capacity(4 * indices.len());
         let mut scale = |samples: &[[f64; 4]]| -> Result<f64, String> {
             band.clear();
@@ -310,8 +328,9 @@ impl NoiseSamples {
         }
         if largest <= roundoff {
             // Sparse counts can give zero MAD on four-voxel lines but vary across planes.
-            return Ok(joint.iter().all(|&s| s <= roundoff).then_some(0.0));
+            return Ok((joint.iter().all(|&s| s <= roundoff).then_some(0.0), None));
         }
+        let mut smooth = None;
         if largest < max_ac / 64.0 && joint.iter().all(|&s| s < largest / 16.0) {
             // For a sinusoid the third difference is proportional to the slope at the same midpoint.
             let axis = axial.iter().position(|&s| s == largest).unwrap();
@@ -333,7 +352,8 @@ impl NoiseSamples {
             if cross > 0.99 * slopes.sqrt() * thirds.sqrt()
                 || rising && falling && smooth_geometry(indices, coeffs, max_ac)
             {
-                return Ok(Some(median_f64(&mut joint)?));
+                let mut scales = joint;
+                smooth = Some(median_f64(&mut scales)?);
             }
         }
         // For separable covariance, SD(D_i D_j) = SD(D_i) SD(D_j) / sigma.
@@ -346,10 +366,12 @@ impl NoiseSamples {
             }
         }
         // Axial differences alone can attenuate noise correlated along all three axes.
-        if estimates.len() < 2 {
-            return Ok(None);
-        }
-        Ok(Some(largest.max(median_f64(&mut estimates)?)))
+        let ordinary = if estimates.len() < 2 {
+            None
+        } else {
+            Some(largest.max(median_f64(&mut estimates)?))
+        };
+        Ok((ordinary, smooth))
     }
 
     fn exterior(&self, dims: [usize; 3]) -> Vec<bool> {
@@ -415,7 +437,7 @@ impl NoiseSamples {
         dims: [usize; 3],
         active: &[usize],
         contiguous: bool,
-    ) -> Result<Option<FlatEstimate>, String> {
+    ) -> Result<Option<WhiteEstimate>, String> {
         // Active cubes can concentrate at transitions between flat materials.
         let transitions = active.iter().filter(|&&i| self.transition[i]).count();
         let nonflat = active.iter().filter(|&&i| self.flat[i].is_none()).count();
@@ -466,15 +488,44 @@ impl NoiseSamples {
         }
 
         let materials = groups.len() >= 2;
-        if !materials && (active_mostly_nonflat || 2 * sparse < interior) {
+        let transition_dominated = active_mostly_nonflat || 2 * sparse < interior;
+        if !materials && transition_dominated {
             return Ok(None);
         }
         // Short plateaus can resolve a common rounding scale together.
         if small.iter().filter(|c| c.steps.len() <= 8).count() >= MIN_DCT_CUBES {
             groups.push(&small);
         }
-        let brackets = if self.two_bands() { 0 } else { 2 };
-        let mut best = materials.then_some((0.0, None));
+        let guarded = Self::jump_estimate(&groups, 2)?;
+        // Pool all jumps when the spatial screen confirms at least half their power.
+        // Scattered impulses between established levels can have the full material contrast.
+        if !transition_dominated
+            && let Some(all) = Self::jump_estimate(&groups, 0)?
+            && (self.has_plateaus()
+                || self.two_bands()
+                || guarded
+                    .as_ref()
+                    .is_some_and(|g| all.sigma <= std::f64::consts::SQRT_2 * g.sigma))
+        {
+            return Ok(Some(all));
+        }
+        let mut estimate = guarded.or_else(|| materials.then(WhiteEstimate::default));
+        if transition_dominated && let Some(f) = &mut estimate {
+            f.resolution = levels
+                .iter()
+                .flat_map(|c| &c.steps)
+                .map(|(d, _)| d.abs())
+                .reduce(f64::min)
+                .unwrap_or(0.0);
+        }
+        Ok(estimate)
+    }
+
+    fn jump_estimate(
+        groups: &[&[&FlatCube]],
+        brackets: usize,
+    ) -> Result<Option<WhiteEstimate>, String> {
+        let mut best = None;
         for group in groups {
             let residuals = || group.iter().flat_map(|c| c.steps.iter().copied());
             // Bracketing on two axes admits adjacent pairs but excludes a monotone surface.
@@ -504,7 +555,11 @@ impl NoiseSamples {
                 best = Some((local, background));
             }
         }
-        Ok(best.map(|(sigma, background)| FlatEstimate { sigma, background }))
+        Ok(best.map(|(sigma, background)| WhiteEstimate {
+            sigma,
+            background,
+            resolution: 0.0,
+        }))
     }
 
     // Boundary residuals occupy only part of the sampled volume.

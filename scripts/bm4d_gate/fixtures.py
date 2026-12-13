@@ -552,6 +552,19 @@ def curved(row):
                 row(key + "_rounded", clean, np.rint(noisy), 255.0)
 
 
+def layers(row):
+    line = np.repeat([10, 200, 100, 101, 100, 200], [4, 4, 1, 1, 1, 5])
+    layer = np.broadcast_to(line, (68, 16, 16))
+    row("repeated_layer", layer, layer, 255.0)
+    wide = np.broadcast_to(np.tile(line, 4), CUBE)
+    for contrast in (1, 2, 5, 10):
+        clean = np.where(wide == 101, 100 + contrast, wide)
+        row(f"repeated_layer_x_{contrast}", clean, clean, 255.0)
+    along_z = np.moveaxis(wide, 2, 0)
+    row("repeated_layer_z", along_z, along_z, 255.0)
+    row("repeated_layer_noisy", wide, quantize(wide, 0.2, ("layer", 0.2)), 255.0)
+
+
 def sparse(row):
     from scipy.stats import poisson
 
@@ -880,6 +893,7 @@ def verification(row):
 
 
 def cases(row):
+    layers(row)
     quantized(row)
     verification(row)
     for fn in (curved, sparse, controls, f1, f2, f3, s5a, s5d, corr, smooth, probes):
