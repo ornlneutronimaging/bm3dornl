@@ -78,7 +78,13 @@ a white-noise model.
 On quantized volumes the estimator looks for jumps within flat regions.
 Rounding confined to material boundaries can give a zero estimate and
 leave the input unchanged. A small noisy region in a mostly flat volume
-can also go undetected. Supply ``sigma`` if the noise level is known.
+can also go undetected.
+
+Compact clusters of about five or more voxels at an intensity already
+present in the volume can look like real material inclusions. Automatic
+estimation can then return zero and leave the clusters unfiltered.
+To bypass estimation, supply a positive ``sigma`` in the input's intensity
+units.
 
 With estimated sigma, the normal profile can smooth weak detail in
 low-contrast regions near noisy columns. For correlated noise with SD

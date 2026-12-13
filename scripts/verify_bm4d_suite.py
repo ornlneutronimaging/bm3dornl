@@ -1,7 +1,8 @@
 """Compare the public and internal estimators and automatic denoising on fixed volumes.
 
-Run with Pixi on one machine. Pass --source for a reference checkout and --baseline for the saved table.
-Identity checks use the installed extension. A PSNR loss or increased absolute sigma error fails the comparison.
+Run with Pixi on one machine. Use --source for a checkout, --baseline for saved results.
+Identity checks use the installed extension. Compact clusters require recorded values.
+Elsewhere, lower PSNR or higher absolute sigma error fails comparison.
 """
 
 import argparse
@@ -19,6 +20,13 @@ from bm4d_gate.fixtures import cases, verification
 from verify_bm4d_estimator import identities, sha
 
 from bm3dornl import bm4d_denoise
+
+# MSE in squared input units for unfiltered clusters at existing material levels.
+CLUSTER_LIMIT_MSE = {
+    "cluster_plus5": 231.01234436035156,
+    "cluster_plate3x3": 207.1582794189453,
+    "cluster_cube3": 298.3928680419922,
+}
 
 
 def determinism():
@@ -148,6 +156,7 @@ def compare(base, head, output):
     old, new = read(base), read(head)
     assert old.keys() == new.keys(), old.keys() ^ new.keys()
     failed = 0
+    limits = 0
     with output.open("w") as f:
         writer = csv.writer(f)
         writer.writerow(
@@ -209,7 +218,18 @@ def compare(base, head, output):
             for label, delta in zip(("public", "internal"), errors):
                 if delta > 0:
                     issues.append(label)
-            failed += bool(issues)
+            status = "+".join(issues) or "pass"
+            if key[0] in CLUSTER_LIMIT_MSE:
+                recorded = (
+                    b[1:4] == ["0", "0", "false"]
+                    and peak == 200
+                    and float(b[5]) == float(b[6]) == CLUSTER_LIMIT_MSE[key[0]]
+                )
+                status = "known limit" if recorded else "changed limit"
+                limits += recorded
+                failed += not recorded
+            else:
+                failed += bool(issues)
             writer.writerow(
                 [
                     *key,
@@ -223,10 +243,10 @@ def compare(base, head, output):
                     after,
                     delta_db,
                     *errors,
-                    "+".join(issues) or "pass",
+                    status,
                 ]
             )
-    print(f"{len(old)} rows, {failed} regressions")
+    print(f"{len(old)} rows, {failed} failures, {limits} known limits")
     return failed
 
 

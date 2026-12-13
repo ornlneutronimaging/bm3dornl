@@ -1,6 +1,6 @@
 use super::super::super::beads::{beads, flips, grouped_flips, other_level};
 use ndarray::Array3;
-use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
+use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
 use rand_distr::{Distribution, StandardNormal};
 
 type V = Array3<f64>;
@@ -195,6 +195,35 @@ fn layout(kind: u32) -> V {
         }
     })
 }
+
+pub(super) fn compact_clusters(row: &impl Fn(&str, &V, &V, f64)) {
+    let levels = [10., 100., 200.];
+    let clean = nested(N, &levels, &[26., 16.], [0.; 3]);
+    let plus = [[0, 1, 1], [0, 0, 1], [0, 2, 1], [0, 1, 0], [0, 1, 2]];
+    let cube: Vec<_> = (0..27).map(|i| [i / 9, i / 3 % 3, i % 3]).collect();
+    for (name, offsets, seed, rate) in [
+        ("cluster_plus5", &plus[..], 1501, 0.004),
+        ("cluster_plate3x3", &cube[9..18], 1701, 0.002),
+        ("cluster_cube3", &cube[..], 1701, 0.001),
+    ] {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut input = clean.clone();
+        for z in 1..N - 6 {
+            for y in 1..N - 6 {
+                for x in 1..N - 6 {
+                    if rng.r#gen::<f64>() < rate {
+                        let v = other_level(&mut rng, &levels, clean[[z, y, x]]);
+                        for [dz, dy, dx] in offsets {
+                            input[[z + dz, y + dy, x + dx]] = v;
+                        }
+                    }
+                }
+            }
+        }
+        row(name, &clean, &input, 200.);
+    }
+}
+
 pub(super) fn grouped(row: &impl Fn(&str, &V, &V, f64)) {
     let block: Vec<_> = (0..8).map(|i| [i / 4, i / 2 % 2, i % 2]).collect();
     for levels in [&[0., 100.][..], &[10., 100., 200.]] {
@@ -269,6 +298,7 @@ pub(super) fn grouped(row: &impl Fn(&str, &V, &V, f64)) {
 }
 
 pub(super) fn cases(row: &impl Fn(&str, &V, &V, f64)) {
+    compact_clusters(row);
     grouped(row);
     let binary = [0., 1.];
     let grey = [10., 150.];

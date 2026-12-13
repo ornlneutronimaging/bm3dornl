@@ -600,6 +600,10 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
 /// For flat regions, sigma is the largest supported post-rounding standard deviation
 /// across intensity levels, in input units.
 /// Returns zero below two samples per axis and NaN for nonfinite coefficients.
+///
+/// Compact clusters of about five or more voxels at an existing intensity can
+/// look like real inclusions. A zero estimate leaves them unfiltered. Supply
+/// a positive sigma in input units when denoising such volumes.
 pub fn estimate_noise_sigma_3d<F: Bm3dFloat>(volume: ArrayView3<F>) -> F {
     let (depth, rows, cols) = volume.dim();
     if depth < 2 || rows < 2 || cols < 2 {
