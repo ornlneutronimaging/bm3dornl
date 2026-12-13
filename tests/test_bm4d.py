@@ -1,12 +1,198 @@
 """Tests for volumetric BM4D through the Python API."""
 
+import math
 import mmap
+import random
 from concurrent.futures import CancelledError
 
 import numpy as np
 import pytest
 
 from bm3dornl import bm4d_denoise, bm3d_rust
+
+
+def _estimate(volume):
+    if volume.dtype == np.float32:
+        return bm3d_rust.estimate_noise_sigma_3d_rust(volume)
+    return bm3d_rust.estimate_noise_sigma_3d_rust_f64(volume)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize("fixture", ["wave", "quantized", "sphere"])
+def test_bm4d_preserves_psnr(precision, fixture):
+    rng = np.random.default_rng(8162)
+    shape = (24, 24, 24)
+    if fixture == "wave":
+        z, y, x = np.indices(shape)
+        phase = (x + 2 * y + 3 * z) / (57 * np.sqrt(14))
+        truth = 0.5 + 0.5 * np.sin(2 * np.pi * phase)
+        noisy = truth + rng.normal(0, 0.01, shape)
+    elif fixture == "sphere":
+        radius = np.linalg.norm(np.indices(shape) - 12, axis=0)
+        truth = np.where(radius < 8, 200.0, 40.0)
+        noisy = np.rint(truth + rng.normal(0, 0.2, shape))
+    else:
+        truth = np.full(shape, 32.0)
+        truth[4:20, 4:20, 4:20] = 100
+        truth[8:16, 8:16, 8:16] = rng.choice([10, 230], size=(8, 8, 8))
+        noisy = np.rint(truth + rng.normal(0, 0.2, shape))
+    noisy = noisy.astype(precision)
+    sigma = _estimate(noisy)
+    assert sigma == pytest.approx((noisy - truth).std(), rel=0.2)
+    for supplied in (None, sigma):
+        out = bm4d_denoise(noisy, precision=precision, sigma=supplied)
+        assert np.mean((out - truth) ** 2) <= np.mean((noisy - truth) ** 2)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize(
+    "period, direction, correlated",
+    [
+        (20, (1, -1, 0), False),
+        (40, (1, 1, 1), False),
+        (40, (1, 2, 3), False),
+        (80, (1, 2, 6), False),
+        (40, (1, 2, 3), True),
+    ],
+)
+def test_bm4d_oblique_wave(precision, period, direction, correlated):
+    from scipy.ndimage import gaussian_filter
+
+    shape = (12, 64, 64)
+    phase = np.einsum("i,i...->...", direction, np.indices(shape))
+    truth = 0.5 + 0.5 * np.sin(2 * np.pi * phase / (period * np.linalg.norm(direction)))
+    noise = np.random.default_rng(919).normal(size=shape)
+    if correlated:
+        noise = gaussian_filter(noise, 0.8, mode="wrap")
+    noise *= 0.01 / noise.std()
+    noisy = (truth + noise).astype(precision)
+    assert _estimate(noisy) == pytest.approx(noise.std(), rel=0.1)
+    out = bm4d_denoise(noisy, precision=precision)
+    assert np.mean((out - truth) ** 2) <= np.mean((noisy - truth) ** 2)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize("rate, side", [(0.02, 24), (0.05, 24), (0.15, 16)])
+def test_bm4d_filters_sparse_counts(precision, rate, side):
+    counts = np.random.default_rng(112).poisson(rate, (side,) * 3).astype(precision)
+    assert _estimate(counts) == pytest.approx(counts.std(), rel=0.1)
+    out = bm4d_denoise(counts, precision=precision)
+    assert np.mean((out - rate) ** 2) < np.mean((counts - rate) ** 2)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize("repeat", [1, 2])
+def test_bm4d_rounded_neighbors(precision, repeat):
+    rng = random.Random(919)
+    samples = [rng.gauss(0, 0.2) for _ in range(32**3 // repeat)]
+    rounded = 32 + np.rint(samples).reshape(32, 32, -1).repeat(repeat, axis=2)
+    assert _estimate(rounded.astype(precision)) == pytest.approx(
+        rounded.std(), rel=0.05
+    )
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_bm4d_counts_near_flat_cube_limit(precision):
+    rng = random.Random(112)
+
+    def poisson():
+        n = 0
+        p = rng.random()
+        while p > math.exp(-0.1):
+            n += 1
+            p *= rng.random()
+        return n
+
+    counts = np.array([poisson() for _ in range(24**3)], dtype=precision).reshape(
+        (24,) * 3
+    )
+    assert _estimate(counts) == pytest.approx(counts.std(), rel=0.05)
+    out = bm4d_denoise(counts, precision=precision)
+    assert np.mean((out - 0.1) ** 2) < np.mean((counts - 0.1) ** 2)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize(
+    "seed, plateau, width, mse_limit",
+    [
+        (112, 1, 4, 0.000792),
+        (112, 1, 12, 0.000742),
+        (112, 1, 20, 0.001138),
+        (112, 1, 28, 0.001258),
+        (112, 0, 4, 0.013501),
+        (112, 0, 12, 0.022842),
+        (112, 0, 20, 0.012346),
+        (112, 0, 28, 0.001977),
+        (919, 0, 28, 0.000535),
+        (112, 2, 12, 0.0261),
+        (112, 4, 4, 0.0144),
+    ],
+)
+def test_bm4d_noisy_quantized_object(precision, seed, plateau, width, mse_limit):
+    _, y, x = np.indices((16, 32, 40))
+    inside = x < width
+    truth = np.where(inside, 100 + y // plateau if plateau else 100, 32)
+    # Rounding gives an object SD near 0.35 and a background SD near 0.11.
+    noise = np.random.default_rng(seed).normal(size=x.shape)
+    noisy = np.rint(truth + noise * np.where(inside, 0.325, 0.2)).astype(precision)
+    sigma = (noisy - truth)[inside].std()
+    assert _estimate(noisy) == pytest.approx(sigma, rel=0.1)
+    out = bm4d_denoise(noisy, precision=precision)
+    assert np.mean((out - truth) ** 2) <= mse_limit
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize(
+    "shape, fill, object_mse_limit",
+    [
+        ((24, 48, 48), 0.2, 0.003),
+        ((32, 64, 64), 0.1, 0.003),
+        ((24, 48, 48), 0.5, 0.0021),
+    ],
+)
+def test_bm4d_quantized_box(precision, shape, fill, object_mse_limit):
+    coords = np.indices(shape)
+    inside = np.ones(shape, dtype=bool)
+    for axis, size in zip(coords, shape):
+        width = int(size * fill ** (1 / 3))
+        start = (size - width) // 2
+        inside &= (axis >= start) & (axis < start + width)
+    truth = np.where(inside, 100 + coords[1], 32)
+    noise = np.random.default_rng(112).normal(size=shape)
+    noisy = np.rint(truth + noise * np.where(inside, 0.325, 0.2)).astype(precision)
+    sigma = (noisy - truth)[inside].std()
+    assert _estimate(noisy) == pytest.approx(sigma, rel=0.1)
+    out = bm4d_denoise(noisy, precision=precision)
+    assert np.mean((out - truth)[inside] ** 2) < object_mse_limit
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize("start", [21, 22])
+def test_bm4d_thin_ramp_between_cube_origins(precision, start):
+    _, y, x = np.indices((24, 48, 48))
+    inside = (x >= start) & (x < 26)
+    noise = np.random.default_rng(112).normal(size=x.shape)
+    noisy = np.rint(np.where(inside, 100 + y + 0.325 * noise, 32 + 0.2 * noise))
+    assert _estimate(noisy.astype(precision)) == pytest.approx(0.35, rel=0.1)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_bm4d_uniform_rounding_noise_across_a_sphere(precision):
+    z, y, x = np.indices((64,) * 3) - 32
+    truth = np.where(x**2 + y**2 + z**2 < 21**2, 200, 40)
+    noise = np.rint(np.random.default_rng(8162).normal(0, 0.2, truth.shape))
+    assert _estimate((truth + noise).astype(precision)) == pytest.approx(
+        noise.std(), rel=0.1
+    )
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_bm4d_noise_on_curved_ramp(precision):
+    x = np.arange(32)
+    noise = np.random.default_rng(919).normal(size=(32,) * 3)
+    for amplitude in (0, 40):
+        noisy = 2 * x + amplitude * np.cos(np.pi * (x - 1.5) / 4) + noise
+        assert _estimate(noisy.astype(precision)) == pytest.approx(noise.std(), rel=0.1)
 
 
 def test_bm4d_precision_parity_and_slabs():

@@ -1207,6 +1207,230 @@ mod tests {
         }
     }
 
+    fn estimates<F: Bm3dFloat>(input: &Array3<f64>) -> ([f64; 2], NoiseProfile<F>) {
+        let v = input.mapv(F::from_f64_c);
+        let min = v.iter().copied().fold(F::infinity(), F::min);
+        let max = v.iter().copied().fold(F::neg_infinity(), F::max);
+        let (origin, span) = robust_normalization(v.view(), min, max);
+        let profile = NoiseProfile::estimate_streaming(v.dim(), 8, 4, 4, &mut |zs| {
+            Ok(v.slice(s![zs, .., ..]).mapv(|a| (a - origin) / span))
+        })
+        .unwrap();
+        let sigmas = [
+            estimate_noise_sigma_3d(v.view()),
+            profile.sigma_global * span,
+        ];
+        (sigmas.map(|s| s.to_f64().unwrap()), profile)
+    }
+
+    fn check_estimates(input: &Array3<f64>, expected: [f64; 2], tolerance: f64) {
+        for actual in [estimates::<f32>(input).0, estimates::<f64>(input).0] {
+            for (s, target) in actual.into_iter().zip(expected) {
+                assert!(
+                    (s - target).abs() <= tolerance,
+                    "{actual:?} vs {expected:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn noise_free_polynomials() {
+        for degree in 1..=3 {
+            let volume = Array3::from_shape_fn((12, 64, 64), |(z, y, x)| {
+                let [a, b, c] = [z, y, x].map(|v| v as f64 / 32.0 - 1.0);
+                a.powi(degree) + b.powi(degree) + c.powi(degree)
+            });
+            check_estimates(&volume, [0.0; 2], 1e-6);
+        }
+    }
+
+    #[test]
+    fn unresolved_mixed_modes_use_the_third_difference_scale() {
+        let mut v = white_noise(16, 1e-5);
+        for ((_, _, x), a) in v.indexed_iter_mut() {
+            *a += if (x + x / 4) % 2 == 0 { 1.0 } else { -1.0 };
+        }
+        let sigma = 8.0 / (20.0_f64.sqrt() * 0.6745);
+        check_estimates(&v, [sigma; 2], 1e-3);
+    }
+
+    #[test]
+    fn noise_on_smooth_wave() {
+        let mut v = white_noise(64, 0.01).slice_move(s![..12, .., ..]);
+        for ((z, y, x), a) in v.indexed_iter_mut() {
+            *a += 0.5
+                + 0.5
+                    * (std::f64::consts::TAU * (x + 2 * y + 3 * z) as f64
+                        / (57.0 * 14.0_f64.sqrt()))
+                    .sin();
+        }
+        check_estimates(&v, [0.01; 2], 0.001);
+    }
+
+    #[test]
+    fn noise_on_flat_interior_with_texture() {
+        let mut v = Array3::from_elem((24, 24, 24), 0.0);
+        v.slice_mut(s![4..20, 4..20, 4..20]).fill(100.0);
+        let raw = white_noise(24, 0.2);
+        v.slice_mut(s![8..16, 8..16, 8..16]).assign(
+            &raw.slice(s![8..16, 8..16, 8..16])
+                .mapv(|x| 100.0 + 90.0 * x.signum()),
+        );
+        check_estimates(&v, [0.0; 2], 0.0);
+        v += &raw.mapv(f64::round);
+        check_estimates(&v, [0.11; 2], 0.03);
+    }
+
+    #[test]
+    fn noise_on_offset_gradient() {
+        let mut v = white_noise(24, 0.01);
+        for ((z, y, x), a) in v.indexed_iter_mut() {
+            *a += 100_000.0 + 0.25 * (z + y + x) as f64;
+        }
+        for [public, internal] in [estimates::<f32>(&v).0, estimates::<f64>(&v).0] {
+            assert!((public - 0.01).abs() < 0.001);
+            assert!((public - internal).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn noise_on_all_three_axes_keeps_correlations() {
+        fn check<F: Bm3dFloat>(v: &Array3<f64>) {
+            let (sigmas, profile) = estimates::<F>(v);
+            let measured = v.std(0.0);
+            for sigma in sigmas {
+                assert!(
+                    (sigma / measured - 1.0).abs() < 0.10,
+                    "{sigma} vs {measured}"
+                );
+            }
+            assert!(profile.colored);
+            let rho = profile.autocorr;
+            for lag in [rho[1][0][0], rho[0][1][0], rho[0][0][1]] {
+                assert!(lag > F::from_f64_c(0.3), "{lag:?}");
+            }
+        }
+        fn smooth(v: &mut Array3<f64>) {
+            for axis in 0..3 {
+                let before = v.clone();
+                for (idx, a) in v.indexed_iter_mut() {
+                    let mut i = [idx.0, idx.1, idx.2];
+                    let center = i[axis];
+                    i[axis] = (center + 31) % 32;
+                    let left = before[i];
+                    i[axis] = (center + 1) % 32;
+                    *a = (left + 2.0 * *a + before[i]) / 6.0_f64.sqrt();
+                }
+            }
+        }
+        let mut v = white_noise(32, 0.01);
+        smooth(&mut v);
+        check::<f32>(&v);
+        check::<f64>(&v);
+
+        let mut strong = v.clone();
+        for _ in 0..4 {
+            smooth(&mut strong);
+        }
+        check::<f32>(&strong);
+        check::<f64>(&strong);
+
+        let sigma = v.std(0.0);
+        for ((z, y, x), a) in v.indexed_iter_mut() {
+            let phase = (x + y + z) as f64 / (40.0 * 3.0_f64.sqrt());
+            *a += 0.5 * (std::f64::consts::TAU * phase).sin();
+        }
+        check_estimates(&v, [sigma; 2], 0.1 * sigma);
+    }
+
+    #[test]
+    fn noise_on_sparse_counts() {
+        let mut rng = StdRng::seed_from_u64(64);
+        for rate in [0.02, 0.05] {
+            let counts = rand_distr::Poisson::new(rate).unwrap();
+            let v = Array3::from_shape_simple_fn((24, 24, 24), || counts.sample(&mut rng));
+            let measured = v.std(0.0);
+            check_estimates(&v, [measured; 2], 0.1 * measured);
+        }
+    }
+
+    #[test]
+    fn noise_on_adjacent_counts_uses_the_spectrum() {
+        for (width, expected) in [(1, 0.1875), (2, 0.131724)] {
+            let v = Array3::from_shape_fn((8, 8, 8), |(z, y, x)| {
+                if z % 4 == 1 && y % 4 == 1 && (1..=width).contains(&(x % 4)) {
+                    1.0 + (z / 4) as f64
+                } else {
+                    0.0
+                }
+            });
+            check_estimates(&v, [expected; 2], 1e-6);
+        }
+    }
+
+    #[test]
+    fn noise_free_step_crossing_cube_boundaries() {
+        let sphere = Array3::from_shape_fn((16, 16, 16), |(z, y, x)| {
+            let r2 = [z, y, x]
+                .map(|v| (v as f64 - 8.0).powi(2))
+                .iter()
+                .sum::<f64>();
+            if r2 < 25.0 { 200.0 } else { 40.0 }
+        });
+        check_estimates(&sphere, [0.0; 2], 0.0);
+    }
+
+    #[test]
+    fn noise_at_a_plateau_boundary() {
+        let v = Array3::from_shape_fn((8, 8, 8), |(z, y, x)| {
+            let level = if x % 4 < 2 { 0.0 } else { 1.0 };
+            if (z % 4, y % 4, x % 4) == (1, 1, 2) {
+                level + 1.0
+            } else {
+                level
+            }
+        });
+        check_estimates(&v, [0.125; 2], 1e-6);
+    }
+
+    #[test]
+    fn noise_inside_a_shell_between_sampled_slabs() {
+        let mut v = Array3::zeros((80, 28, 28));
+        v.slice_mut(s![36..76, 4..24, 4..24]).fill(50.0);
+        v.slice_mut(s![40..72, 8..20, 8..20]).fill(0.0);
+        for z in [41, 49, 61] {
+            for y in [9, 17] {
+                v[[z, y, 9]] = 1.0;
+                v[[z, y, 17]] = -1.0;
+            }
+        }
+        for values in [estimates::<f32>(&v).0, estimates::<f64>(&v).0] {
+            assert!(values.into_iter().all(|s| s > 0.0 && s < 0.1));
+        }
+    }
+
+    #[test]
+    fn noise_on_correlated_ct() {
+        let raw = white_noise(66, 1.0);
+        for (rho, scale, expected) in [
+            (0.186_f64, 0.65, [0.713505, 0.690011]),
+            (0.533, 0.20, [0.218336, 0.217565]),
+        ] {
+            let c = (1.0 - (1.0 - 2.0 * rho * rho).sqrt()) / (2.0 * rho);
+            let v = Array3::from_shape_fn((12, 64, 64), |(z, y, x)| {
+                let line = |j| raw[[z, j, x + 1]] + c * (raw[[z, j, x]] + raw[[z, j, x + 2]]);
+                let noise = (line(y + 1) + c * (line(y) + line(y + 2))) / (1.0 + 2.0 * c * c);
+                if (12..52).contains(&x) && (12..52).contains(&y) {
+                    0.8 + 1.22 * scale * noise
+                } else {
+                    scale * noise
+                }
+            });
+            check_estimates(&v, expected, 0.01 * scale);
+        }
+    }
+
     #[test]
     fn sigma_estimator_is_within_ten_percent_even_with_circular_zero_padding() {
         let sigma = 0.3;
