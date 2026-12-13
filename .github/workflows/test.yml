@@ -17,6 +17,8 @@ jobs:
   rust-test:
     name: Rust Tests
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -33,11 +35,9 @@ jobs:
       - name: Check core dependencies
         run: python3 scripts/check_core_deps.py
 
-      - name: Run Rust tests (excluding GUI)
+      - name: Run core, GUI and IO tests
         working-directory: src/rust_core
-        run: |
-          # Test bm3d_core only (GUI requires HDF5, Python bindings require Python)
-          cargo test -p bm3d_core --release
+        run: cargo test --locked -p bm3d_core -p bm3d_gui_egui -p bm3d_io
 
   rust-lint:
     name: Rust Lint (${{ matrix.os }})
@@ -95,10 +95,10 @@ jobs:
       - name: Install dependencies (skip local package)
         run: pixi install --frozen --skip bm3dornl
 
-      - name: Install local package
-        run: pixi run pip install --no-deps -e .
+      - name: Install local package and tqdm
+        run: pixi run pip install --no-deps -e . tqdm
 
       - name: Build and test
         run: |
           pixi run build
-          pixi run test-python
+          pixi run test-python -v

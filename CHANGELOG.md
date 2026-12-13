@@ -6,6 +6,8 @@
 
 - BM4D denoises reconstructed volumes across all three axes in Python and the
   GUI, with automatic noise estimation, slab processing, progress and cancellation.
+  Column-noise detection requires at least 88 planes along axis 0. BM4D still
+  denoises shorter volumes without that detection.
 
 ### Changed
 
