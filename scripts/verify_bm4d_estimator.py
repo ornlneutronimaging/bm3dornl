@@ -1,6 +1,7 @@
 """Check volumetric estimates and compare supplied-sigma and BM3D outputs across local builds.
 
 Use --save-baseline with the reference build, then --baseline with the candidate on the same machine.
+Add --mixed to both commands to compare PSNR for spatially confined noise.
 """
 
 import argparse
@@ -245,20 +246,87 @@ def identities(folder):
     return results
 
 
+def mixed_results():
+    rng = np.random.default_rng(60412)
+    shape = (32, 32, 32)
+    coords = np.indices(shape) - 15.5
+    results = {}
+    for count in range(2, 6):
+        for layout in ("slabs", "shells", "cells"):
+            if layout == "slabs":
+                field = np.einsum("i,i...->...", rng.normal(size=3), coords)
+            elif layout == "shells":
+                offset = rng.uniform(-2, 2, (3, 1, 1, 1))
+                field = np.linalg.norm(coords - offset, axis=0)
+            else:
+                seeds = rng.uniform(-14, 14, (count, 3, 1, 1, 1))
+                field = np.linalg.norm(coords - seeds, axis=1).argmin(axis=0)
+            if layout == "cells":
+                labels = field
+            else:
+                cuts = rng.dirichlet(np.full(count, 2.0)).cumsum()[:-1]
+                labels = np.digitize(field, np.quantile(field, cuts))
+            clean = rng.permutation(np.linspace(10, 190, count))[labels]
+            for sd in (0, 0.001, 0.05, 0.2, 0.35, 0.5):
+                fraction = rng.integers(1, count)
+                mask = rng.permutation(count)[labels] < fraction
+                noise = rng.normal(size=shape) * mask * sd
+                for rounded in [False, True] if sd >= 0.2 else [False]:
+                    noisy = clean + noise
+                    if rounded:
+                        noisy = np.rint(noisy)
+                    for precision in ("float32", "float64"):
+                        name = f"{layout}_{count}_{sd}_{rounded}_{precision}"
+                        v = noisy.astype(precision)
+                        out = bm4d_denoise(v, precision=precision)
+                        estimate = (
+                            bm3d_rust.estimate_noise_sigma_3d_rust
+                            if precision == "float32"
+                            else bm3d_rust.estimate_noise_sigma_3d_rust_f64
+                        )
+                        results[name] = [
+                            float(mask.mean()),
+                            float(estimate(v)),
+                            float(np.mean((v - clean) ** 2)),
+                            float(np.mean((out - clean) ** 2)),
+                        ]
+    return results
+
+
+def compare_mixed(expected, actual):
+    assert expected.keys() == actual.keys()
+    for name, (fraction, sigma, mse_in, mse_out) in actual.items():
+        other_fraction, _, other_input, other_output = expected[name]
+        assert (fraction, mse_in) == (other_fraction, other_input), name
+        if mse_in > 0:
+            assert sigma > 0, name
+        # For the same peak, lower MSE is equivalent to higher PSNR.
+        assert mse_out <= other_output, (name, mse_out, other_output)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--baseline", type=Path)
     target.add_argument("--save-baseline", type=Path)
+    parser.add_argument("--mixed", action="store_true")
     args = parser.parse_args()
     if args.baseline or args.save_baseline:
-        with TemporaryDirectory() as directory:
-            actual = identities(Path(directory))
+        if args.mixed:
+            actual = mixed_results()
+        else:
+            with TemporaryDirectory() as directory:
+                actual = identities(Path(directory))
         if args.save_baseline:
             args.save_baseline.write_text(json.dumps(actual, indent=2))
         else:
             expected = json.loads(args.baseline.read_text())
-            assert actual == expected, actual.items() ^ expected.items()
+            if args.mixed:
+                compare_mixed(expected, actual)
+            else:
+                assert actual == expected, actual.items() ^ expected.items()
+    elif args.mixed:
+        parser.error("--mixed requires --baseline or --save-baseline")
     else:
         materials()
         waves()

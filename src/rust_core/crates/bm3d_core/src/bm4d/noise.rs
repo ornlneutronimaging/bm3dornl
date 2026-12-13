@@ -810,6 +810,7 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     let contaminated = has_flat
         && active_indices.len() >= MIN_DCT_CUBES
         && edges.iter().any(|&n| 4 * n >= active_indices.len());
+    let mut residual = 0.0;
     if has_flat {
         let thin = interior.len() < MIN_DCT_CUBES;
         if contaminated && !thin {
@@ -822,16 +823,40 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
         // unless the face contrast shows at least twice the noise power.
         if thin
             && let Some(sigma) = support.face_sigma()
-            && !matches!(flat, Some(DctSpectrum::White { sigma: s, .. }) if sigma < std::f64::consts::SQRT_2 * s)
+            && flat
+                .as_ref()
+                .is_none_or(|f| sigma >= std::f64::consts::SQRT_2 * f.sigma)
         {
             return Ok(DctSpectrum::White {
                 sigma,
                 background: None,
             });
         }
-        if let Some(estimate) = flat {
-            return Ok(estimate);
+        if let Some(f) = flat {
+            if f.residual == 0.0 {
+                return Ok(DctSpectrum::White {
+                    sigma: f.sigma,
+                    background: f.background,
+                });
+            }
+            residual = f.residual;
         }
+    }
+    let local = if has_flat {
+        support.residual(0.0)?
+    } else {
+        0.0
+    };
+    let white = |sigma: f64| DctSpectrum::White {
+        sigma: if sigma == 0.0 {
+            local
+        } else {
+            sigma.max(residual)
+        },
+        background: None,
+    };
+    if active_indices.len() < MIN_DCT_CUBES && residual > 0.0 {
+        return Ok(white(residual));
     }
     let median_active = median_usize(&mut plane_active_counts);
     let all_indices: Vec<usize>;
@@ -860,7 +885,11 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     }
     let max_ac = sigmas[1..].iter().copied().fold(0.0_f64, f64::max);
     if max_ac <= 0.0 {
-        return Ok(DctSpectrum::TooFewCubes);
+        return Ok(if local > 0.0 {
+            white(local)
+        } else {
+            DctSpectrum::TooFewCubes
+        });
     }
 
     // Separable low-frequency extrapolation for the 3D DC variance, scaled by max_ac.
@@ -890,7 +919,7 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
         } else {
             selected
         };
-        if let Some(scale) = support.detrended_sigma(active, roundoff, max_ac)? {
+        if let Some(scale) = support.detrended_sigma(active, roundoff, max_ac, &coeffs_flat)? {
             // A constant slope shifts the subband medians without increasing their MAD.
             let modes = [1, 4, 16, 2, 8, 32];
             let mut center = [0.0; 6];
@@ -910,19 +939,13 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
             }
             // Parseval gives a total noise RMS of sqrt(64) * sigma in a 4-cube.
             if unsupported || scale == 0.0 || median_f64(&mut band)? > 8.0 * scale {
-                return Ok(DctSpectrum::White {
-                    sigma: scale,
-                    background: None,
-                });
+                return Ok(white(scale));
             }
         }
     }
     if unsupported {
         // Larger cubes supply correlations only. Unresolved power gives no evidence for color.
-        return Ok(DctSpectrum::White {
-            sigma: median_f64(&mut sigmas[1..])?,
-            background: None,
-        });
+        return Ok(white(median_f64(&mut sigmas[1..])?));
     }
     let dc_var = (s1 * s1 / s2).max(v100).max(v010).max(v001);
     sigmas[0] = max_ac * dc_var.sqrt();
@@ -945,12 +968,9 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     if !sigma.is_finite() {
         return Err("normalized sigma must be finite and nonnegative".into());
     }
-    if contaminated {
+    if contaminated || sigma < residual {
         // Boundary cubes bias the larger grids used to infer correlations.
-        return Ok(DctSpectrum::White {
-            sigma,
-            background: None,
-        });
+        return Ok(white(sigma));
     }
     let raw_psd_var: Vec<f64> = sigmas
         .iter()
