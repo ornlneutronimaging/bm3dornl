@@ -1062,6 +1062,8 @@ pub(super) fn wiener_filter_colored<F: Bm3dFloat>(
 }
 
 #[cfg(test)]
+mod beads;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::bm4d::estimate_noise_sigma_3d;
@@ -1312,6 +1314,209 @@ mod tests {
     }
 
     #[test]
+    fn material_boundary_evidence() {
+        super::beads::boundary_cases(&|name, _, input, _| {
+            let sigma = match name {
+                "outer_face" | "inner_face" => (2.0_f64 / 64.).sqrt(),
+                "blocks_one_flip" => (1.0_f64 / (16. * 4. * 4. * 12.)).sqrt(),
+                "layer_with_gap" | "coherent_blocks" => 0.,
+                _ => unreachable!(),
+            };
+            check_estimates(input, [sigma; 2], 1e-7);
+        });
+    }
+
+    #[test]
+    fn noise_on_nested_materials() {
+        for levels in 3..=5 {
+            let v = Array3::from_shape_fn((32, 32, 32), |(z, y, x)| {
+                let radius = [z, y, x]
+                    .map(|i| (i as f64 - 15.5).powi(2))
+                    .iter()
+                    .sum::<f64>()
+                    .sqrt();
+                10.0 + 40.0
+                    * (0..levels - 1)
+                        .filter(|&k| radius < 14.0 - 3.0 * k as f64)
+                        .count() as f64
+            });
+            check_estimates(&v, [0.0; 2], 0.0);
+            check_estimates(&v.mapv(|a| a / 255.0), [0.0; 2], 0.0);
+            let noise = white_noise(32, 0.2).mapv(f64::round);
+            check_estimates(&(&v + &noise), [noise.std(0.0); 2], 0.04);
+        }
+    }
+
+    #[test]
+    fn isolated_label_changes_on_a_sphere() {
+        let sphere = Array3::from_shape_fn((64, 64, 64), |(z, y, x)| {
+            let r2 = [z, y, x]
+                .map(|i| (i as f64 - 31.5).powi(2))
+                .iter()
+                .sum::<f64>();
+            f64::from(r2 < 26.0_f64.powi(2))
+        });
+        check_estimates(&sphere, [0.0; 2], 0.0);
+        let noisy = super::beads::flips(&sphere, &[0., 1.], 0.02);
+        check_estimates(&noisy, [0.225; 2], 0.001);
+    }
+
+    #[test]
+    fn paired_label_changes_on_spheres() {
+        for (levels, direction, expected) in [
+            (&[0., 100.][..], [1, 1, 0], 20.3554),
+            (&[10., 100., 200.][..], [0, 0, 1], 24.0164),
+        ] {
+            let (_, input) = super::beads::grouped_flips(levels, &[[0; 3], direction], 0.005);
+            check_estimates(&input, [expected; 2], 0.001);
+        }
+    }
+
+    #[test]
+    fn run_on_cube_seams() {
+        let mut v = Array3::from_shape_fn((32, 32, 32), |(z, _, _)| f64::from(z >= 16));
+        check_estimates(&v, [0.0; 2], 0.0);
+        v.slice_mut(s![8, 8, 12..20]).fill(1.0);
+        check_estimates(&v, [(8.0 / v.len() as f64).sqrt(); 2], 1e-6);
+    }
+
+    #[test]
+    fn noise_on_coated_beads() {
+        for (radius, coat) in [(10., 3.), (6., 5.)] {
+            let packed = super::beads::beads(64, radius, coat, 3, [10., 100., 200.], 12);
+            check_estimates(&packed, [0.0; 2], 0.0);
+        }
+        let (clean, _) = super::beads::random_beads(1007);
+        check_estimates(&clean, [0.0; 2], 0.0);
+        let (_, noisy) = super::beads::random_beads(1035);
+        check_estimates(&noisy, [0.092; 2], 0.005);
+    }
+
+    #[test]
+    fn noise_confined_to_one_material() {
+        let mut rng = StdRng::seed_from_u64(21);
+        let noise = Array3::from_shape_simple_fn((64, 64, 64), || {
+            let x: f64 = StandardNormal.sample(&mut rng);
+            x
+        });
+        for (sd, expected) in [(0.001, 0.0012), (0.5, 0.663)] {
+            let v = Array3::from_shape_fn(noise.dim(), |p @ (z, y, x)| {
+                let r2 = [x, y, z]
+                    .map(|i| (i as f64 - 31.5).powi(2))
+                    .iter()
+                    .sum::<f64>();
+                let level = if r2 < 18.0_f64.powi(2) {
+                    200.0
+                } else if r2 < 26.0_f64.powi(2) {
+                    100.0
+                } else {
+                    10.0
+                };
+                let n = if level == 100.0 { sd * noise[p] } else { 0.0 };
+                if sd < 0.5 {
+                    level / 255.0 + n
+                } else {
+                    (level + n).round()
+                }
+            });
+            check_estimates(&v, [expected; 2], 0.1 * expected);
+        }
+    }
+
+    #[test]
+    fn uniform_layers_have_no_noise() {
+        let levels = [
+            10., 10., 10., 10., 200., 200., 200., 200., 100., 101., 100., 200., 200., 200., 200.,
+            200.,
+        ];
+        let v = Array3::from_shape_fn((68, 16, 16), |(_, _, x)| levels[x]);
+        check_estimates(&v, [0.0; 2], 0.0);
+    }
+
+    #[test]
+    fn noise_in_less_than_one_cube() {
+        let mut v = Array3::zeros((24, 24, 24));
+        v.slice_mut(s![12.., .., ..]).fill(100.0);
+        for ((z, y, x), a) in v.slice_mut(s![9..11, 9..11, 9..11]).indexed_iter_mut() {
+            *a = 50.0 + if (x + y + z) % 2 == 0 { 0.1 } else { -0.1 };
+        }
+        for values in [estimates::<f32>(&v).0, estimates::<f64>(&v).0] {
+            assert!(values.into_iter().all(|s| s > 0.0 && s < 0.1), "{values:?}");
+        }
+    }
+
+    #[test]
+    fn noise_on_rounded_blurred_interfaces() {
+        let noise = white_noise(40, 0.2);
+        for width in [0.6, 1.0] {
+            let mut v = Array3::from_shape_fn((40, 40, 40), |(z, y, x)| {
+                let r2 = [x, y, z]
+                    .map(|i| (i as f64 - 19.5).powi(2))
+                    .iter()
+                    .sum::<f64>();
+                if r2 < 16.5_f64.powi(2) { 100.0 } else { 10.0 }
+            });
+            let kernel = (-4..=4)
+                .map(|k| (-0.5 * (k as f64 / width).powi(2)).exp())
+                .collect::<Vec<_>>();
+            let mass = kernel.iter().sum::<f64>();
+            for axis in 0..3 {
+                let source = v.clone();
+                for ((z, y, x), a) in v.indexed_iter_mut() {
+                    let mut i = [z, y, x];
+                    let center = i[axis];
+                    *a = kernel
+                        .iter()
+                        .enumerate()
+                        .map(|(k, w)| {
+                            i[axis] = (center + k).saturating_sub(4).min(39);
+                            w * source[i]
+                        })
+                        .sum::<f64>()
+                        / mass;
+                }
+            }
+            check_estimates(&v.mapv(f64::round), [0.0; 2], 0.2);
+            check_estimates(&(v + &noise).mapv(f64::round), [0.2; 2], 0.15);
+        }
+    }
+
+    #[test]
+    fn noise_on_superposed_harmonics() {
+        let v = Array3::from_shape_fn((12, 32, 32), |(z, y, x)| {
+            let t = std::f64::consts::TAU * (x + 2 * y + 3 * z) as f64 / (57.0 * 14.0_f64.sqrt());
+            0.5 + 0.2 * t.sin() + 0.1 * (2.0 * t).sin()
+        });
+        check_estimates(&v, [0.0; 2], 2e-5);
+        let blob = Array3::from_shape_fn((32, 32, 32), |(z, y, x)| {
+            let r2 = [z, y, x]
+                .map(|i| (i as f64 - 15.5).powi(2))
+                .iter()
+                .sum::<f64>();
+            (-r2 / 800.).exp()
+        });
+        check_estimates(&blob, [0.0; 2], 2e-5);
+    }
+
+    #[test]
+    fn noise_on_smooth_sinusoids() {
+        for oblique in [false, true] {
+            let v = Array3::from_shape_fn((12, 32, 32), |(z, y, x)| {
+                let [a, b, c] = [x, y, z].map(|i| std::f64::consts::TAU * i as f64 / 57.0);
+                if oblique {
+                    0.5 + 0.45 * ((a + 2.0 * b + 3.0 * c) / 14.0_f64.sqrt()).sin()
+                } else {
+                    0.5 + 0.15 * (a.sin() + (b + 1.0).sin() + (c + 2.0).sin())
+                }
+            });
+            check_estimates(&v, [0.0; 2], 2e-5);
+            check_estimates(&v.mapv(|a| a as f32 as f64), [0.0; 2], 2e-5);
+            let noise = white_noise(32, 1e-8);
+            check_estimates(&(v + noise.slice(s![..12, .., ..])), [1e-8; 2], 2e-5);
+        }
+    }
+
+    #[test]
     fn noise_free_polynomials() {
         for degree in 1..=3 {
             let volume = Array3::from_shape_fn((12, 64, 64), |(z, y, x)| {
@@ -1389,14 +1594,16 @@ mod tests {
             }
         }
         fn smooth(v: &mut Array3<f64>) {
+            let shape = v.dim();
             for axis in 0..3 {
+                let n = [shape.0, shape.1, shape.2][axis];
                 let before = v.clone();
                 for (idx, a) in v.indexed_iter_mut() {
                     let mut i = [idx.0, idx.1, idx.2];
                     let center = i[axis];
-                    i[axis] = (center + 31) % 32;
+                    i[axis] = (center + n - 1) % n;
                     let left = before[i];
-                    i[axis] = (center + 1) % 32;
+                    i[axis] = (center + 1) % n;
                     *a = (left + 2.0 * *a + before[i]) / 6.0_f64.sqrt();
                 }
             }
@@ -1412,6 +1619,18 @@ mod tests {
         }
         check::<f32>(&strong);
         check::<f64>(&strong);
+
+        let mut rng = StdRng::seed_from_u64(779);
+        let mut field = Array3::from_shape_simple_fn((32, 64, 64), || {
+            let x: f64 = StandardNormal.sample(&mut rng);
+            x * 0.01
+        });
+        for _ in 0..9 {
+            smooth(&mut field);
+        }
+        check_estimates(&field, [189.59454, 184.83825], 0.01);
+        assert!(estimates::<f64>(&field).1.colored);
+        assert!(estimates::<f32>(&field).1.colored);
 
         let sigma = v.std(0.0);
         for ((z, y, x), a) in v.indexed_iter_mut() {

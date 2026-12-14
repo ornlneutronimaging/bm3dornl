@@ -601,6 +601,10 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
 /// For flat regions, sigma is the largest supported post-rounding standard deviation
 /// across intensity levels, in input units.
 /// Returns zero below two samples per axis and NaN for nonfinite coefficients.
+///
+/// Compact clusters of about five or more voxels at an existing intensity can
+/// look like real inclusions. A zero estimate leaves them unfiltered. Supply
+/// a positive sigma in input units when denoising such volumes.
 pub fn estimate_noise_sigma_3d<F: Bm3dFloat>(volume: ArrayView3<F>) -> F {
     let (depth, rows, cols) = volume.dim();
     if depth < 2 || rows < 2 || cols < 2 {
@@ -761,6 +765,7 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
                 }
                 let is_active = octant_lo.iter().zip(&octant_hi).all(|(lo, hi)| hi > lo);
                 if size == 4 {
+                    support.record_levels(&cube, octant_lo, octant_hi);
                     support.push(&cube);
                     let lo = octant_lo.into_iter().fold(f64::INFINITY, f64::min);
                     let hi = octant_hi.into_iter().fold(f64::NEG_INFINITY, f64::max);
@@ -811,28 +816,76 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     let contaminated = has_flat
         && active_indices.len() >= MIN_DCT_CUBES
         && edges.iter().any(|&n| 4 * n >= active_indices.len());
+    let mut correction = None;
+    let mut residual = 0.0;
+    let mut local = 0.0;
     if has_flat {
+        let adjacent = [samples == z_blocks, stride_y == 1, stride_x == 1];
+        let impulses = support.impulse_sigma([samples, gy, gx], adjacent);
+        if impulses == Some(0.0) && !support.two_sided_steps() {
+            return Ok(DctSpectrum::White {
+                sigma: 0.,
+                background: None,
+            });
+        }
         let thin = interior.len() < MIN_DCT_CUBES;
         if contaminated && !thin {
             active_indices = interior;
             quiet_indices.clear();
         }
-        let contiguous = samples == z_blocks && stride_y == 1 && stride_x == 1;
+        let contiguous = adjacent.into_iter().all(|a| a);
         let flat = support.flat_estimate([samples, gy, gx], &active_indices, contiguous)?;
-        // A thin object can straddle every cube. Prefer the larger flat sample
-        // unless the face contrast shows at least twice the noise power.
+        // For thin objects prefer a sub-step face contrast, or one that reveals
+        // at least twice the noise power measured on the plateaus.
         if thin
             && let Some(sigma) = support.face_sigma()
-            && !matches!(flat, Some(DctSpectrum::White { sigma: s, .. }) if sigma < std::f64::consts::SQRT_2 * s)
+            && flat.as_ref().is_none_or(|f| {
+                sigma <= f.resolution || sigma >= std::f64::consts::SQRT_2 * f.sigma
+            })
         {
             return Ok(DctSpectrum::White {
                 sigma,
                 background: None,
             });
         }
-        if let Some(estimate) = flat {
-            return Ok(estimate);
+        local = support.residual().max(impulses.unwrap_or_default());
+        if let Some(f) = flat {
+            // Within-band variation can disprove a noiseless fit. It samples boundary
+            // cubes preferentially, so it cannot supersede a measured plateau variance.
+            if f.sigma > 0.0 || local == 0.0 {
+                if f.resolution == 0.0 {
+                    return Ok(DctSpectrum::White {
+                        sigma: f.sigma,
+                        background: f.background,
+                    });
+                }
+                // On a broad transition the spectrum can resolve noise below one quantization step.
+                correction = Some(f);
+            } else {
+                residual = local;
+            }
         }
+    }
+    let white = |sigma: f64, correction: Option<support::WhiteEstimate>| {
+        if let Some(f) = correction
+            && sigma > f.resolution
+        {
+            return DctSpectrum::White {
+                sigma: f.sigma,
+                background: f.background,
+            };
+        }
+        DctSpectrum::White {
+            sigma: if sigma == 0.0 {
+                local
+            } else {
+                sigma.max(residual)
+            },
+            background: None,
+        }
+    };
+    if active_indices.len() < MIN_DCT_CUBES && residual > 0.0 {
+        return Ok(white(residual, correction));
     }
     let median_active = median_usize(&mut plane_active_counts);
     let all_indices: Vec<usize>;
@@ -861,7 +914,11 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     }
     let max_ac = sigmas[1..].iter().copied().fold(0.0_f64, f64::max);
     if max_ac <= 0.0 {
-        return Ok(DctSpectrum::TooFewCubes);
+        return Ok(if local > 0.0 {
+            white(local, correction)
+        } else {
+            DctSpectrum::TooFewCubes
+        });
     }
 
     // Separable low-frequency extrapolation for the 3D DC variance, scaled by max_ac.
@@ -891,7 +948,8 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
         } else {
             selected
         };
-        if let Some(scale) = support.detrended_sigma(active, roundoff)? {
+        let (ordinary, smooth) = support.detrended_sigma(active, roundoff, max_ac, &coeffs_flat)?;
+        if ordinary.is_some() || smooth.is_some() {
             // A constant slope shifts the subband medians without increasing their MAD.
             let modes = [1, 4, 16, 2, 8, 32];
             let mut center = [0.0; 6];
@@ -910,20 +968,32 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
                 band.push(energy);
             }
             // Parseval gives a total noise RMS of sqrt(64) * sigma in a 4-cube.
-            if unsupported || scale == 0.0 || median_f64(&mut band)? > 8.0 * scale {
-                return Ok(DctSpectrum::White {
-                    sigma: scale,
+            let contrast = median_f64(&mut band)?;
+            let supported = |s| unsupported || s == 0.0 || contrast > 8.0 * s;
+            if let Some(sigma) = smooth
+                && supported(sigma)
+                && correction.is_none()
+            {
+                // A 4³ transform sums 64 samples. DC coefficients are eight times the cube means.
+                let means = active.iter().map(|&i| coeffs_flat[i * len] / 8.0);
+                let lo = means.clone().fold(f64::INFINITY, f64::min);
+                let hi = means.fold(f64::NEG_INFINITY, f64::max);
+                correction = Some(support::WhiteEstimate {
+                    sigma,
                     background: None,
+                    resolution: 64.0 * F::epsilon().to_f64().unwrap() * (hi - lo),
                 });
+            }
+            if let Some(scale) = ordinary
+                && supported(scale)
+            {
+                return Ok(white(scale, correction));
             }
         }
     }
     if unsupported {
         // Larger cubes supply correlations only. Unresolved power gives no evidence for color.
-        return Ok(DctSpectrum::White {
-            sigma: median_f64(&mut sigmas[1..])?,
-            background: None,
-        });
+        return Ok(white(median_f64(&mut sigmas[1..])?, correction));
     }
     let dc_var = (s1 * s1 / s2).max(v100).max(v010).max(v001);
     sigmas[0] = max_ac * dc_var.sqrt();
@@ -946,12 +1016,9 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     if !sigma.is_finite() {
         return Err("normalized sigma must be finite and nonnegative".into());
     }
-    if contaminated {
+    if contaminated || sigma < residual || correction.is_some_and(|f| sigma > f.resolution) {
         // Boundary cubes bias the larger grids used to infer correlations.
-        return Ok(DctSpectrum::White {
-            sigma,
-            background: None,
-        });
+        return Ok(white(sigma, correction));
     }
     let raw_psd_var: Vec<f64> = sigmas
         .iter()

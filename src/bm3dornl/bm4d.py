@@ -64,6 +64,10 @@ def bm4d_denoise(
         Noise SD in data units. None or zero estimates the noise level,
         spatial variation and 3D spectrum, using a scalar Haar white-noise
         estimate for short volumes. A zero estimate returns the input unchanged.
+
+        Compact clusters of about five or more voxels at an existing intensity
+        can look like real inclusions and go unfiltered. Supply a positive
+        sigma in input units to bypass estimation.
     profile : {"normal", "modified"}
         Selects the stage defaults from Table I of Maggioni et al. (2013).
         For estimated correlated noise ≥ 0.08 of the working span,

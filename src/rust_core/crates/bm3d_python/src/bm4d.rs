@@ -83,6 +83,10 @@ macro_rules! bm4d_bindings {
         }
 
         /// Estimate noise sigma in the volume's intensity units.
+        ///
+        /// Compact clusters of about five or more voxels at an existing intensity can
+        /// look like real inclusions. A zero estimate leaves them unfiltered. Supply
+        /// a positive sigma in input units when denoising such volumes.
         #[pyfunction]
         fn $estimate(py: Python<'_>, volume: PyReadonlyArray3<'_, $float>) -> $float {
             let volume = volume.as_array().to_owned();

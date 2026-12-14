@@ -635,6 +635,7 @@ mod tests {
 
     #[test]
     fn hdf5_slab_falls_back_to_f64_and_rejects_strings() {
+        let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let file = H5File::create(dir.path().join("types.h5")).unwrap();
         let values = ndarray::array![[[1.0_f64, 2.0]], [[-3.5, 4.25]]];
@@ -663,6 +664,7 @@ mod tests {
     /// slices, the layout the blocks are aligned to.
     #[test]
     fn progress_loader_matches_bulk_reader_on_chunked_file() {
+        let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
         let dir =
             std::env::temp_dir().join(format!("bm3d_loader_block_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
