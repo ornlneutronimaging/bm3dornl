@@ -69,11 +69,22 @@ A broad stripe can raise that median and escape detection. The model
 assumes the excess noise is fully correlated across affected cubes in
 one plane and independent between planes.
 
-Smooth structure with periods of about 14 to 20 voxels can raise the
-estimated noise standard deviation by up to about 20% in tests. On a smooth
-gradient with weak correlated noise, BM4D can fall back to a white-noise
-model. In those tests, filtering still reduced mean squared error relative
-to the noisy input.
+Smooth structure can raise the estimated noise standard deviation. In
+tests with sinusoidal signals of period 57 to 114 voxels and weak noise,
+the estimate reached about three times the true standard deviation.
+On a smooth gradient with weak correlated noise, BM4D can fall back to
+a white-noise model.
+
+On quantized volumes the estimator looks for jumps within flat regions.
+Rounding confined to material boundaries can give a zero estimate and
+leave the input unchanged. A small noisy region in a mostly flat volume
+can also go undetected.
+
+Compact clusters of about five or more voxels at an intensity already
+present in the volume can look like real material inclusions. Automatic
+estimation can then return zero and leave the clusters unfiltered.
+To bypass estimation, supply a positive ``sigma`` in the input's intensity
+units.
 
 With estimated sigma, the normal profile can smooth weak detail in
 low-contrast regions near noisy columns. For correlated noise with SD

@@ -69,6 +69,7 @@ fn tiny_bigtiff_round_trips_through_stack_loader() {
 
 #[test]
 fn hdf5_in_nested_group_round_trips_through_loader() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
     let data = Array3::from_shape_fn((2, 3, 4), |(z, y, x)| (z * 12 + y * 4 + x) as f32 + 0.5);
     let mut path = std::env::temp_dir();
     let unique_id = SystemTime::now()
@@ -103,6 +104,7 @@ fn difference(path: PathBuf, format: SaveFormat) -> SaveRequest {
 
 #[test]
 fn background_difference_counts_written_planes_in_both_formats() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let input = Volume3D::new(Array3::from_shape_fn((3, 4, 5), |(z, y, x)| {
         (z * 20 + y * 5 + x) as f32
@@ -187,6 +189,7 @@ fn new_export_uses_the_same_mode_as_a_regular_file() {
 #[cfg(unix)]
 #[test]
 fn replaces_write_only_file_without_truncating_it_at_selection() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let volume = Volume3D::new(Array3::from_elem((3, 4, 5), 0.25));
@@ -217,6 +220,7 @@ fn replaces_write_only_file_without_truncating_it_at_selection() {
 #[cfg(unix)]
 #[test]
 fn replacement_preserves_shared_file_mode() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shared.h5");
@@ -296,6 +300,7 @@ fn file_created_during_export_and_finished_volume_both_survive() {
 #[cfg(unix)]
 #[test]
 fn read_only_umask_applies_after_encoding() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
     const CHILD: &str = "BM3D_TEST_MASK_CHILD";
@@ -331,6 +336,7 @@ fn read_only_umask_applies_after_encoding() {
 #[cfg(unix)]
 #[test]
 fn replacement_keeps_the_selected_group() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
     use std::os::unix::fs::{MetadataExt, chown};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shared.tiff");
