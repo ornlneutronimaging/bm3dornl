@@ -5,6 +5,7 @@ pub(super) fn show(
     ui: &mut egui::Ui,
     options: &mut Bm4dOptions<f32>,
     expert: &mut bool,
+    keep_editor: bool,
     shape: Option<[usize; 3]>,
 ) {
     ui.add_space(6.0);
@@ -19,7 +20,7 @@ pub(super) fn show(
     }
     ui.add_space(6.0);
     ui.checkbox(expert, "Expert mode");
-    if !*expert {
+    if !*expert && !keep_editor {
         if *options != Bm4dOptions::default() {
             ui.label("Custom settings active");
         } else {
@@ -268,6 +269,15 @@ mod tests {
     use egui::{Event, Role, accesskit};
     use ndarray::Array3;
 
+    #[derive(Debug)]
+    enum Start {
+        Shortcut,
+        Button,
+        HideExpert,
+        HideOnLastKey,
+        SwitchMethod,
+    }
+
     #[test]
     fn processing_uses_the_last_valid_detail_edit() {
         for (text, expected) in [
@@ -277,12 +287,22 @@ mod tests {
             ("-0.1", 0.4),
             ("1.2", 0.4),
         ] {
-            check_detail_edit(text, expected, true);
-            check_detail_edit(text, expected, false);
+            check_detail_edit(text, expected, Start::Shortcut);
+            check_detail_edit(text, expected, Start::Button);
         }
     }
 
-    fn check_detail_edit(text: &str, expected: f64, shortcut: bool) {
+    #[test]
+    fn hiding_expert_controls_commits_only_valid_detail() {
+        check_detail_edit("0.75", 0.75, Start::HideExpert);
+        check_detail_edit("1.2", 0.4, Start::HideExpert);
+        check_detail_edit("0.75", 0.75, Start::HideOnLastKey);
+        check_detail_edit("1.2", 0.4, Start::HideOnLastKey);
+        check_detail_edit("0.75", 0.75, Start::SwitchMethod);
+        check_detail_edit("1.2", 0.4, Start::SwitchMethod);
+    }
+
+    fn check_detail_edit(text: &str, expected: f64, start: Start) {
         let data = Array3::from_shape_fn((8, 6, 7), |(z, y, x)| {
             ((31 * z + 23 * y + 11 * x) % 37) as f32
         });
@@ -311,7 +331,7 @@ mod tests {
             output.textures_delta.clear();
             output.platform_output.accesskit_update.unwrap()
         };
-        let tree = frame(vec![]);
+        let mut tree = frame(vec![]);
         let (slider, _) = tree
             .nodes
             .iter()
@@ -322,7 +342,7 @@ mod tests {
             .iter()
             .find(|(_, n)| n.role() == Role::SpinButton && n.labelled_by().contains(slider))
             .unwrap();
-        let action = |target_node, action| {
+        let action = move |target_node, action| {
             Event::AccessKitActionRequest(accesskit::ActionRequest {
                 action,
                 target_tree: tree.tree_id,
@@ -331,10 +351,46 @@ mod tests {
             })
         };
         frame(vec![action(*editor, accesskit::Action::Focus)]);
-        for ch in text.chars() {
+        let mut chars = text.chars();
+        let last = matches!(start, Start::HideOnLastKey).then(|| chars.next_back().unwrap());
+        for ch in chars {
             frame(vec![Event::Text(ch.to_string())]);
         }
-        let process = if shortcut {
+        let click = |tree: &accesskit::TreeUpdate, role, name: &str| {
+            let (id, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.role() == role && (n.label() == Some(name) || n.value() == Some(name))
+                })
+                .unwrap_or_else(|| panic!("Missing {role:?} {name}"));
+            action(*id, accesskit::Action::Click)
+        };
+        if matches!(start, Start::HideExpert | Start::HideOnLastKey) {
+            let mut events = Vec::new();
+            if let Some(ch) = last {
+                events.push(Event::Text(ch.to_string()));
+            }
+            events.push(click(&tree, Role::CheckBox, "Expert mode"));
+            frame(events);
+            tree = frame(vec![]);
+            assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("Detail")));
+        } else if matches!(start, Start::SwitchMethod) {
+            for (from, to) in [("BM4D", "Generic"), ("Generic", "BM4D")] {
+                if !tree.nodes.iter().any(|(_, n)| n.role() == Role::ListBox) {
+                    frame(vec![click(&tree, Role::ComboBox, from)]);
+                    tree = frame(vec![]);
+                }
+                frame(vec![click(&tree, Role::Button, to)]);
+                tree = frame(vec![]);
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(_, n)| n.role() == Role::ComboBox && n.value() == Some(to))
+                );
+            }
+        }
+        let process = if matches!(start, Start::Shortcut) {
             Event::Key {
                 key: egui::Key::Enter,
                 physical_key: None,
@@ -343,12 +399,7 @@ mod tests {
                 modifiers: egui::Modifiers::COMMAND,
             }
         } else {
-            let (button, _) = tree
-                .nodes
-                .iter()
-                .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Process"))
-                .unwrap();
-            action(*button, accesskit::Action::Click)
+            click(&tree, Role::Button, "Process")
         };
         frame(vec![process]);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -359,7 +410,7 @@ mod tests {
         let result = app.processed_volume.unwrap();
         assert!(
             result.raw_data() == reference,
-            "edit {text}, shortcut {shortcut}"
+            "edit {text}, start {start:?}"
         );
     }
 
