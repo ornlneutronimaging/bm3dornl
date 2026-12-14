@@ -20,24 +20,34 @@ Check low-contrast structures for excessive smoothing.
      - ``"normal"``
      - Adaptive two-stage filtering. ``"modified"`` uses wider match thresholds,
        cube edges 4 and 5, group caps of 32 and multiplier 2.8.
+   * - ``detail``
+     - 0.0
+     - Increase toward 1 to keep finer features and more grain. Try 0.5
+       first. The finer result gets weight ``detail**2``, or 25% at 0.5.
+       Expect most of the change above 0.5. Even strong features can fade
+       inside a detected noisy column. Intermediate settings run both filters.
+       On six test volumes, 0.5 took about 1.5 to 1.8 times as long as the
+       default.
    * - ``sigma``
      - ``None``
      - Estimate noise, as for zero. A positive value specifies white noise
        standard deviation in input units and skips automatic binning and
-       column detection. Below 88 planes on axis 0, even automatic estimates
-       omit column detection. BM4D still runs.
+       column detection. The finer filter uses 90% of this value.
+       Below 88 planes on axis 0, even automatic estimates omit column
+       detection. BM4D still runs.
    * - ``signal_range``
      - ``None``
      - Use percentiles 1 and 99, with full-range fallback. An explicit
        positive span starts at zero.
    * - ``cube_size``, ``step_size``
      - ``None``, 3
-     - Normal starts with edge 4 in both stages. At normalized correlated
-       noise SD ≥ 0.14 the second edge grows to 5 if it fits. An explicit
-       power of two sets both. Step cannot exceed the smaller edge.
+     - Normal starts with edge 4 in both stages. For correlated noise in
+       the smoother filter, the second edge grows to 5 if it fits and
+       normalized SD reaches 0.14. An explicit power of two sets both.
+       Step cannot exceed the smaller edge.
    * - ``search_window``
      - ``None``
-     - Odd edge 11, reduced to 7 on levels that receive a coarser estimate.
+     - Odd edge 11, reduced to 7 on levels with a binned guide.
    * - ``max_matches``, ``threshold``
      - Both ``None``
      - Normal starts at 16 and 32 matches and multiplier 2.7. At normalized

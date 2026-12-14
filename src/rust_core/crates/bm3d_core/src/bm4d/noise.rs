@@ -7,6 +7,7 @@ use crate::Bm3dFloat;
 
 use super::transforms::{dct, spatial_cube};
 
+mod detail;
 mod support;
 use support::NoiseSamples;
 

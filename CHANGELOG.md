@@ -8,6 +8,9 @@
   GUI, with automatic noise estimation, slab processing, progress and cancellation.
   Column-noise detection requires at least 88 planes along axis 0. BM4D still
   denoises shorter volumes without that detection.
+- BM4D’s `detail` setting in Rust, Python and GUI Expert mode trades smoothing
+  for finer structure and more grain. The default stays at zero. Intermediate
+  settings run both filters and take longer.
 
 ### Changed
 

@@ -33,6 +33,13 @@ pub(super) fn show(
         ui.selectable_value(&mut options.profile, Bm4dProfile::Modified, "Modified")
             .on_hover_text("Wider matching thresholds and a 5-voxel Wiener cube");
     });
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label("Smoother");
+        ui.add(egui::Slider::new(&mut options.detail, 0.0..=1.0).step_by(0.01))
+            .labelled_by(label.id);
+        ui.label("More detail");
+    });
+    ui.small("Higher detail keeps finer features and more grain. Intermediate settings took up to about 1.8× as long as the default in tests.");
     ui.label("Unchecked values use profile defaults.");
     let (base, _) = Bm4dOptions {
         profile: options.profile,

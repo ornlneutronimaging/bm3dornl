@@ -139,6 +139,8 @@ impl<F: Bm3dFloat> Bm4dStageParams<F> {
 pub struct Bm4dConfig<F: Bm3dFloat> {
     /// Noise standard deviation in input units. Zero selects automatic estimation.
     pub sigma: F,
+    /// Detail from 0 (full smoothing) to 1 (plain fine-scale filtering).
+    pub detail: f64,
     /// Signal range in input units, anchored at zero when supplied.
     /// Otherwise the 1st and 99th percentiles set the endpoints, with full-span fallback if equal.
     pub signal_range: Option<F>,
@@ -155,6 +157,7 @@ impl<F: Bm3dFloat> Default for Bm4dConfig<F> {
     fn default() -> Self {
         Self {
             sigma: F::zero(),
+            detail: 0.0,
             signal_range: None,
             threshold: F::from_f64_c(2.7),
             hard: Bm4dStageParams::default(),
@@ -194,6 +197,7 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
         }
         if policy.escalate_wiener_cube_size
             && colored
+            && self.detail == 0.0
             && sigma_global >= F::from_f64_c(0.14)
             && adapted.wiener.cube_size < 5
             && depth.min(rows).min(cols) >= 5
@@ -211,6 +215,9 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
 
     /// Validate both stages and the noise parameters.
     pub fn validate(&self) -> Result<(), String> {
+        if !(0.0..=1.0).contains(&self.detail) {
+            return Err("detail must be between 0 and 1".into());
+        }
         if self.slab_depth == 0 {
             return Err("slab_depth must be positive".into());
         }

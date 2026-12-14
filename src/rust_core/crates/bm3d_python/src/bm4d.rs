@@ -10,7 +10,7 @@ macro_rules! bm4d_bindings {
     ($denoise:ident, $estimate:ident, $float:ty) => {
         /// Denoise a reconstructed volume using BM4D.
         #[pyfunction]
-        #[pyo3(signature = (volume, sigma=None, profile="normal", cube_size=None, step_size=3, search_window=None, max_matches=None, threshold=None, signal_range=None, slab_depth=None, progress_callback=None, *, slab_io=None))]
+        #[pyo3(signature = (volume, sigma=None, profile="normal", cube_size=None, step_size=3, search_window=None, max_matches=None, threshold=None, signal_range=None, slab_depth=None, progress_callback=None, *, slab_io=None, detail=0.0))]
         fn $denoise<'py>(
             py: Python<'py>,
             volume: Bound<'py, PyAny>,
@@ -25,6 +25,7 @@ macro_rules! bm4d_bindings {
             slab_depth: Option<usize>,
             progress_callback: Option<Py<PyAny>>,
             slab_io: Option<(Py<PyAny>, Py<PyAny>)>,
+            detail: f64,
         ) -> PyResult<Option<Bound<'py, PyArray3<$float>>>> {
             let profile = match profile {
                 "normal" => Bm4dProfile::Normal,
@@ -32,7 +33,7 @@ macro_rules! bm4d_bindings {
                 _ => return Err(pyo3::exceptions::PyValueError::new_err("profile must be 'normal' or 'modified'")),
             };
             let (config, adaptation) = Bm4dOptions {
-                profile, sigma, threshold, signal_range, slab_depth, cube_size,
+                profile, detail, sigma, threshold, signal_range, slab_depth, cube_size,
                 step_size: Some(step_size), search_window, max_matches,
             }.resolve();
             if let Some((reader, writer)) = slab_io {

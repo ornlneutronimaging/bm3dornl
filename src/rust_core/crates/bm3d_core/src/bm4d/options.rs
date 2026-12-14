@@ -12,6 +12,7 @@ pub enum Bm4dProfile {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bm4dOptions<F: Bm3dFloat> {
     pub profile: Bm4dProfile,
+    pub detail: f64,
     pub sigma: Option<F>,
     pub signal_range: Option<F>,
     pub threshold: Option<F>,
@@ -33,6 +34,7 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
         adaptation.escalate_wiener_cube_size &= self.cube_size.is_none();
         adaptation.escalate_threshold &= self.threshold.is_none();
         adaptation.narrow_search &= self.search_window.is_none();
+        config.detail = self.detail;
         config.sigma = self.sigma.unwrap_or(config.sigma);
         config.threshold = self.threshold.unwrap_or(config.threshold);
         config.signal_range = self.signal_range;
@@ -50,6 +52,22 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detail_is_bounded_in_both_profiles() {
+        for profile in [Bm4dProfile::Normal, Bm4dProfile::Modified] {
+            for detail in [-0.01, 0., 0.5, 1., 1.01, f64::NAN, f64::INFINITY] {
+                let (config, _) = Bm4dOptions::<f32> {
+                    profile,
+                    detail,
+                    ..Default::default()
+                }
+                .resolve();
+                assert_eq!(config.validate().is_ok(), (0.0..=1.0).contains(&detail));
+                assert_eq!(config.detail.to_bits(), detail.to_bits());
+            }
+        }
+    }
 
     #[test]
     fn profiles_preserve_defaults_and_only_pin_explicit_overrides() {

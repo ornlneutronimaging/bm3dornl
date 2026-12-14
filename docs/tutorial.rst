@@ -94,6 +94,23 @@ features near noisy columns can be smoothed away. Test a representative
 crop before a long CPU run. A crop can change the noise estimate and the
 number of scales. See :doc:`api` for disk-backed output and cancellation.
 
+If a pore or crack disappears into the removed signal, try increasing
+``detail`` and compare the same crop at a fixed display range.
+
+.. code-block:: python
+
+    middle = bm4d_denoise(noisy, detail=0.5)
+    fine = bm4d_denoise(noisy, detail=1.0)
+
+.. figure:: bm4d-detail.png
+   :alt: Synthetic dark and bright spheres at detail 0, 0.5 and 1
+   :width: 720px
+
+   One slice of a noisy synthetic volume with spheres of increasing radius.
+   Higher detail retains more contrast in small features and leaves more
+   visible grain. The middle setting uses 75% of the smoother result and
+   25% of the finer one. Check neighboring slices before interpreting a spot.
+
 Generic vs Streak Mode
 ----------------------
 

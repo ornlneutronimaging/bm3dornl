@@ -104,6 +104,25 @@ and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
 this requires an input width of at least 128 voxels for the first step
 and 256 voxels in the original volume to reach the 4× binned plane.
 
+**Detail.** The default (``detail=0``) uses the full noise model. At
+``detail=1``, the filter uses a flat spectrum and omits coarse recomposition.
+It uses 90% of the estimated noise SD or, if you supply a positive
+``sigma``, 90% of that value. For example, with ``sigma=10`` the smoother
+filter uses 10 and the finer filter uses 9.
+
+With automatic estimation, both filters keep relative plane levels and
+use the binned guide to locate noisy columns. The smoother filter spares
+large deviations from the local mean in quiet patches. The finer filter
+can suppress even strong features inside a flagged column to avoid
+isolated specks. Check those regions as detail rises. Grain and differences
+in noise between slices can also become more apparent.
+
+Intermediate values combine the two results at each voxel, with weight
+``detail**2`` on the finer result. At 0.5 the finer result contributes
+25%, so expect most of the change in the upper half of the slider.
+The filters share a guide and stream slabs together. Running both takes
+more time and holds two sets of pilot planes in memory.
+
 **RAM and disk space.** The coarse arrays kept in RAM during streaming
 account for only part of peak memory use. In the example below, the default
 run peaked at about **121% of the input size**.
@@ -132,8 +151,7 @@ for float64, in addition to the source. Without a mapped destination the
 full output is allocated in RAM. The GUI also uses temporary files for
 input and processing results. See :doc:`gui` for disk requirements.
 
-A level that takes
-its coarse scales from a binned level searches 7 voxels wide unless
+A level with a binned guide searches 7 voxels wide unless
 ``search_window`` is given. The output defaults to float32. Automatic intensity
 normalization uses the 1st and 99th percentiles. If they coincide or the
 volume has 100 voxels or fewer, normalization subtracts the volume minimum
