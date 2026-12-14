@@ -5,6 +5,7 @@ pub(super) fn show(
     ui: &mut egui::Ui,
     options: &mut Bm4dOptions<f32>,
     expert: &mut bool,
+    keep_editor: bool,
     shape: Option<[usize; 3]>,
 ) {
     ui.add_space(6.0);
@@ -19,7 +20,7 @@ pub(super) fn show(
     }
     ui.add_space(6.0);
     ui.checkbox(expert, "Expert mode");
-    if !*expert {
+    if !*expert && !keep_editor {
         if *options != Bm4dOptions::default() {
             ui.label("Custom settings active");
         } else {
@@ -34,12 +35,17 @@ pub(super) fn show(
             .on_hover_text("Wider matching thresholds and a 5-voxel Wiener cube");
     });
     ui.horizontal_wrapped(|ui| {
-        let label = ui.label("Smoother");
-        ui.add(egui::Slider::new(&mut options.detail, 0.0..=1.0).step_by(0.01))
-            .labelled_by(label.id);
+        ui.label("Smoother");
+        ui.add(
+            egui::Slider::new(&mut options.detail, 0.0..=1.0)
+                .step_by(0.01)
+                .update_while_editing(false)
+                .custom_parser(|text| text.trim().parse().ok().filter(|v| (0.0..=1.0).contains(v))),
+        )
+        .accessible_name("Detail");
         ui.label("More detail");
     });
-    ui.small("Higher detail keeps finer features and more grain. Intermediate settings took up to about 1.8× as long as the default in tests.");
+    ui.small("Higher detail keeps finer features and more grain. Intermediate settings take about 2× as long as the default.");
     ui.label("Unchecked values use profile defaults.");
     let (base, _) = Bm4dOptions {
         profile: options.profile,
@@ -258,6 +264,155 @@ fn choice(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bm3d_core::bm4d::bm4d_denoise_with_adaptation;
+    use eframe::App as _;
+    use egui::{Event, Role, accesskit};
+    use ndarray::Array3;
+
+    #[derive(Debug)]
+    enum Start {
+        Shortcut,
+        Button,
+        HideExpert,
+        HideOnLastKey,
+        SwitchMethod,
+    }
+
+    #[test]
+    fn processing_uses_the_last_valid_detail_edit() {
+        for (text, expected) in [
+            ("0.75", 0.75),
+            ("nan", 0.4),
+            ("inf", 0.4),
+            ("-0.1", 0.4),
+            ("1.2", 0.4),
+        ] {
+            check_detail_edit(text, expected, Start::Shortcut);
+            check_detail_edit(text, expected, Start::Button);
+        }
+    }
+
+    #[test]
+    fn hiding_expert_controls_commits_only_valid_detail() {
+        check_detail_edit("0.75", 0.75, Start::HideExpert);
+        check_detail_edit("1.2", 0.4, Start::HideExpert);
+        check_detail_edit("0.75", 0.75, Start::HideOnLastKey);
+        check_detail_edit("1.2", 0.4, Start::HideOnLastKey);
+        check_detail_edit("0.75", 0.75, Start::SwitchMethod);
+        check_detail_edit("1.2", 0.4, Start::SwitchMethod);
+    }
+
+    fn check_detail_edit(text: &str, expected: f64, start: Start) {
+        let data = Array3::from_shape_fn((8, 6, 7), |(z, y, x)| {
+            ((31 * z + 23 * y + 11 * x) % 37) as f32
+        });
+        let mut app = crate::App::default();
+        app.setup_volume(crate::Volume3D::from_input(data.clone()));
+        app.bm3d_params.volumetric = true;
+        app.bm3d_params.expert = true;
+        app.bm3d_params.volume_options.detail = 0.4;
+        app.bm3d_params.volume_options.sigma = Some(3.0);
+        let (config, adaptation) = Bm4dOptions {
+            detail: expected,
+            ..app.bm3d_params.volume_options
+        }
+        .resolve();
+        let reference =
+            bm4d_denoise_with_adaptation(data.view(), &config, adaptation, None).unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut window = eframe::Frame::_new_kittest();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.ui(ui, &mut window));
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        let mut tree = frame(vec![]);
+        let (slider, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Slider && n.label() == Some("Detail"))
+            .unwrap();
+        let (editor, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::SpinButton && n.labelled_by().contains(slider))
+            .unwrap();
+        let action = move |target_node, action| {
+            Event::AccessKitActionRequest(accesskit::ActionRequest {
+                action,
+                target_tree: tree.tree_id,
+                target_node,
+                data: None,
+            })
+        };
+        frame(vec![action(*editor, accesskit::Action::Focus)]);
+        let mut chars = text.chars();
+        let last = matches!(start, Start::HideOnLastKey).then(|| chars.next_back().unwrap());
+        for ch in chars {
+            frame(vec![Event::Text(ch.to_string())]);
+        }
+        let click = |tree: &accesskit::TreeUpdate, role, name: &str| {
+            let (id, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.role() == role && (n.label() == Some(name) || n.value() == Some(name))
+                })
+                .unwrap_or_else(|| panic!("Missing {role:?} {name}"));
+            action(*id, accesskit::Action::Click)
+        };
+        if matches!(start, Start::HideExpert | Start::HideOnLastKey) {
+            let mut events = Vec::new();
+            if let Some(ch) = last {
+                events.push(Event::Text(ch.to_string()));
+            }
+            events.push(click(&tree, Role::CheckBox, "Expert mode"));
+            frame(events);
+            tree = frame(vec![]);
+            assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("Detail")));
+        } else if matches!(start, Start::SwitchMethod) {
+            for (from, to) in [("BM4D", "Generic"), ("Generic", "BM4D")] {
+                if !tree.nodes.iter().any(|(_, n)| n.role() == Role::ListBox) {
+                    frame(vec![click(&tree, Role::ComboBox, from)]);
+                    tree = frame(vec![]);
+                }
+                frame(vec![click(&tree, Role::Button, to)]);
+                tree = frame(vec![]);
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(_, n)| n.role() == Role::ComboBox && n.value() == Some(to))
+                );
+            }
+        }
+        let process = if matches!(start, Start::Shortcut) {
+            Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }
+        } else {
+            click(&tree, Role::Button, "Process")
+        };
+        frame(vec![process]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.processing_manager.is_processing() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            app.poll_processing();
+        }
+        let result = app.processed_volume.unwrap();
+        assert!(
+            result.raw_data() == reference,
+            "edit {text}, start {start:?}"
+        );
+    }
 
     #[test]
     fn menus_follow_stage_constraints() {

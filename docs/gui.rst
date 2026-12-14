@@ -96,14 +96,14 @@ BM4D for reconstructed volumes
    Try **Generic** for independent planes or strongly unequal voxel spacing.
    BM4D can be substantially slower. It uses all three axes.
 4. Turn on **Expert mode** and move the slider from **Smoother** (0)
-   toward **More detail** (1). Try 0.5 first. Compare small structures
+   toward **More detail** (1). Its accessible name is **Detail**.
+   Try 0.5 first. Compare small structures
    in two views. Grain and changes in noise between slices can become
    more visible. Check strong features inside detected noisy columns,
    where increasing detail can suppress them. The finer result gets the
    slider value squared as its weight, or 25% at 0.5. Most of the change
    happens in the upper half. Intermediate settings run both filters.
-   At 0.5, six test volumes took about 1.5 to 1.8 times as long to process
-   as at the default setting.
+   At 0.5, expect about twice the processing time of the default setting.
 5. Check the box beside any numerical override you want to set.
    Sigma is in input units. **Reset BM4D defaults** clears overrides.
    The cube and search menus offer powers of two and odd widths respectively.

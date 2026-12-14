@@ -1,7 +1,9 @@
 """Volumetric denoising for additive Gaussian noise."""
 
 from concurrent.futures import CancelledError
+from decimal import Decimal
 from mmap import mmap
+from numbers import Real
 from operator import index
 from os.path import samefile
 
@@ -110,7 +112,7 @@ def bm4d_denoise(
     cancel : callable or None
         Zero-argument predicate checked at slab reads, writes and progress
         updates. Return true to stop.
-    detail : float
+    detail : float or int
         From 0 (default smoothing) to 1 (more fine detail and more grain).
         Intermediate settings run both filters and weight the finer
         output by detail squared. They need more time and slab memory.
@@ -137,6 +139,15 @@ def bm4d_denoise(
     else:
         raise ValueError("precision must be 'float32' or 'float64'")
 
+    if isinstance(detail, np.ndarray) and detail.ndim == 0:
+        detail = detail[()]
+    if (
+        isinstance(detail, (bool, np.timedelta64))
+        or not isinstance(detail, (Real, Decimal))
+        or (isinstance(detail, Decimal) and not detail.is_finite())
+        or not 0 <= detail <= 1
+    ):
+        raise ValueError("detail must be a real number between 0 and 1")
     if cancel is not None and not callable(cancel):
         raise ValueError("cancel must be a callable or None")
     if not (progress is True or progress is False or callable(progress)):

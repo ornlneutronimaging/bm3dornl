@@ -526,6 +526,42 @@ mod tests {
     }
 
     #[test]
+    fn cancel_during_second_detail_pass_discards_the_volume() {
+        let mut manager = ProcessingManager::new();
+        let data = Array3::from_shape_fn((8, 8, 8), |(z, y, x)| {
+            ((31 * z + 23 * y + 11 * x) % 37) as f32
+        });
+        // With one slab and equal grids, the second filter starts halfway through.
+        let options = Bm4dOptions {
+            detail: 0.5,
+            sigma: Some(1.0),
+            slab_depth: Some(8),
+            ..Default::default()
+        };
+        let (tx, rx) = channel();
+        manager.progress_rx = Some(rx);
+        let result = bm4d::filter_with_progress(
+            &Volume3D::new(data),
+            options,
+            &manager.cancel_flag,
+            |done, total| {
+                tx.send(ProcessingProgress::Volume { done, total }).unwrap();
+                if done > total / 2 && done < total {
+                    manager.request_cancel();
+                }
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Ok(None)));
+        tx.send(bm4d::outcome(result)).unwrap();
+        manager.poll_progress();
+        assert_eq!(manager.state(), &ProcessingState::Cancelled);
+        assert!(manager.take_processed_result().is_none());
+        assert!(!manager.cancelling());
+        assert!(manager.progress_rx.is_none());
+    }
+
+    #[test]
     fn bm4d_retries_keep_the_last_good_volume_until_success() {
         let mut app = crate::App::default();
         app.bm3d_params.volumetric = true;

@@ -10,6 +10,7 @@ pub struct Bm3dParameters {
     pub volumetric: bool,
     pub volume_options: Bm4dOptions<f32>,
     expert: bool,
+    finish_expert_edit: bool,
     pub mode: RingRemovalMode,
 
     // Common parameters
@@ -92,6 +93,7 @@ impl Default for Bm3dParameters {
             volumetric: false,
             volume_options: Bm4dOptions::default(),
             expert: false,
+            finish_expert_edit: false,
             mode: RingRemovalMode::default(),
             sigma_random: bm3d_default.sigma_random,
             auto_sigma: true,
@@ -166,15 +168,27 @@ impl Bm3dParameters {
         let volume_span = volume.and_then(crate::data::Volume3D::intensity_span);
         let mut changed = false;
 
+        let had_expert_controls = self.volumetric && self.expert;
+        let keep_editor = std::mem::take(&mut self.finish_expert_edit) || had_expert_controls;
         changed |= self.show_mode_selection(ui);
-        if self.volumetric {
+        if self.volumetric || keep_editor {
             let previous = self.volume_options;
             bm4d::show(
                 ui,
                 &mut self.volume_options,
                 &mut self.expert,
+                keep_editor,
                 volume.map(|v| v.original_shape()),
             );
+            if had_expert_controls && !(self.volumetric && self.expert) {
+                // Read the last keystroke before focus loss commits the edit on the next pass.
+                if ui.ctx().text_edit_focused() {
+                    ui.memory_mut(|memory| memory.stop_text_input());
+                    self.finish_expert_edit = true;
+                }
+                ui.ctx().request_discard("Hide the BM4D expert controls");
+                ui.ctx().request_repaint();
+            }
             return changed || previous != self.volume_options;
         }
 
