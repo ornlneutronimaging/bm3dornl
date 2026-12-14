@@ -34,12 +34,17 @@ pub(super) fn show(
             .on_hover_text("Wider matching thresholds and a 5-voxel Wiener cube");
     });
     ui.horizontal_wrapped(|ui| {
-        let label = ui.label("Smoother");
-        ui.add(egui::Slider::new(&mut options.detail, 0.0..=1.0).step_by(0.01))
-            .labelled_by(label.id);
+        ui.label("Smoother");
+        ui.add(
+            egui::Slider::new(&mut options.detail, 0.0..=1.0)
+                .step_by(0.01)
+                .update_while_editing(false)
+                .custom_parser(|text| text.trim().parse().ok().filter(|v| (0.0..=1.0).contains(v))),
+        )
+        .accessible_name("Detail");
         ui.label("More detail");
     });
-    ui.small("Higher detail keeps finer features and more grain. Intermediate settings took up to about 1.8× as long as the default in tests.");
+    ui.small("Higher detail keeps finer features and more grain. Intermediate settings take about 2× as long as the default.");
     ui.label("Unchecked values use profile defaults.");
     let (base, _) = Bm4dOptions {
         profile: options.profile,
@@ -258,6 +263,53 @@ fn choice(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::{Event, Role, accesskit};
+
+    #[test]
+    fn typed_detail_keeps_the_last_valid_setting() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut expert = true;
+        let mut options = Bm4dOptions::default();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| show(ui, &mut options, &mut expert, None));
+            output.textures_delta.clear();
+            (
+                output.platform_output.accesskit_update.unwrap(),
+                options.detail,
+            )
+        };
+        let (tree, _) = frame(vec![]);
+        let node = |role| tree.nodes.iter().find(|(_, n)| n.role() == role).unwrap();
+        assert_eq!(node(Role::Slider).1.label(), Some("Detail"));
+        let focus = |role| {
+            Event::AccessKitActionRequest(accesskit::ActionRequest {
+                action: accesskit::Action::Focus,
+                target_tree: tree.tree_id,
+                target_node: node(role).0,
+                data: None,
+            })
+        };
+        for (text, expected) in [
+            ("0.4", 0.4),
+            ("nan", 0.4),
+            ("inf", 0.4),
+            ("-0.1", 0.4),
+            ("1.2", 0.4),
+            ("0.75", 0.75),
+        ] {
+            frame(vec![focus(Role::SpinButton)]);
+            for ch in text.chars() {
+                frame(vec![Event::Text(ch.to_string())]);
+            }
+            let (_, detail) = frame(vec![focus(Role::Slider)]);
+            assert_eq!(detail, expected, "{text}");
+        }
+    }
 
     #[test]
     fn menus_follow_stage_constraints() {

@@ -10,7 +10,7 @@
   denoises shorter volumes without that detection.
 - BM4D’s `detail` setting in Rust, Python and GUI Expert mode trades smoothing
   for finer structure and more grain. The default stays at zero. Intermediate
-  settings run both filters and take longer.
+  settings run both filters and take longer (#213).
 
 ### Changed
 
@@ -18,6 +18,11 @@
   scaling. Window markers and 95%, 98% and 99% display intervals help inspect
   contrast. The difference view defaults to the 95th percentile of absolute
   differences (#194).
+
+### Fixed
+
+- Hard-edged multi-level volumes and smooth signals no longer distort BM4D’s
+  automatic noise estimate (#212).
 
 ## 0.13.0 - 2026-12-07
 

@@ -4,6 +4,7 @@ import math
 import mmap
 import random
 from concurrent.futures import CancelledError
+from decimal import Decimal
 
 import numpy as np
 import pytest
@@ -106,10 +107,36 @@ def test_detail_blends_strong_deviation_in_a_detected_column():
     np.testing.assert_array_equal(mid, 0.75 * smooth + 0.25 * fine)
 
 
-@pytest.mark.parametrize("detail", [-0.1, 1.00000001, math.inf, math.nan])
+@pytest.mark.parametrize(
+    "detail",
+    [
+        -0.1,
+        1.00000001,
+        math.inf,
+        math.nan,
+        10**400,
+        Decimal("NaN"),
+        True,
+        False,
+        np.bool_(True),
+        None,
+        "0.5",
+        1j,
+        np.timedelta64(1, "D"),
+    ],
+)
 def test_invalid_detail(detail):
     with pytest.raises(ValueError, match="detail"):
         bm4d_denoise(np.zeros((8, 8, 8)), detail=detail)
+
+
+@pytest.mark.parametrize(
+    "detail", [0, 1, np.int64(1), np.float32(0.5), Decimal("0.25")]
+)
+def test_numeric_detail(detail):
+    volume = _correlated_noise((8, 8, 8))
+    result = bm4d_denoise(volume, detail=detail)
+    assert result.tobytes() == bm4d_denoise(volume, detail=float(detail)).tobytes()
 
 
 def _estimate(volume):
