@@ -21,8 +21,8 @@
 
 ### Fixed
 
-- Hard-edged multi-level volumes and smooth signals no longer distort BM4D’s
-  automatic noise estimate (#212).
+- BM4D reduces errors in automatic noise estimates for hard-edged
+  multi-level volumes and smooth signals (#212).
 
 ## 0.13.0 - 2026-12-07
 

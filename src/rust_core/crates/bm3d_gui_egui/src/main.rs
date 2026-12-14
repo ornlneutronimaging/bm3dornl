@@ -206,6 +206,7 @@ struct App {
     // Processing
     bm3d_params: Bm3dParameters,
     processing_manager: ProcessingManager,
+    process_after_edit: bool,
     view_mode: ViewMode,
     display_mode: DisplayMode,
 
@@ -242,6 +243,7 @@ impl Default for App {
             compare_histogram: CompareViewHistogram::new(),
             bm3d_params: Bm3dParameters::default(),
             processing_manager: ProcessingManager::default(),
+            process_after_edit: false,
             view_mode: ViewMode::default(),
             display_mode: DisplayMode::default(),
             save_dialog: SaveDialog::default(),
@@ -520,12 +522,10 @@ impl App {
         if self.can_start_job() && ctx.input_mut(|i| i.consume_shortcut(&SAVE_SHORTCUT)) {
             self.save_dialog.open();
         }
-        if self.processing_manager.is_processing() {
-            if ctx.input_mut(|i| i.consume_shortcut(&CANCEL_SHORTCUT)) {
-                self.processing_manager.request_cancel();
-            }
-        } else if ctx.input_mut(|i| i.consume_shortcut(&PROCESS_SHORTCUT)) {
-            self.start_processing();
+        if self.processing_manager.is_processing()
+            && ctx.input_mut(|i| i.consume_shortcut(&CANCEL_SHORTCUT))
+        {
+            self.processing_manager.request_cancel();
         }
     }
 
@@ -575,6 +575,13 @@ impl App {
                 self.processing_manager.request_cancel();
             }
         } else {
+            let pending = std::mem::take(&mut self.process_after_edit) && self.can_start_job();
+            if pending {
+                ui.memory_mut(|memory| memory.stop_text_input());
+            }
+            let shortcut =
+                self.can_start_job() && ui.input_mut(|i| i.consume_shortcut(&PROCESS_SHORTCUT));
+            let editing = ui.ctx().text_edit_focused();
             self.bm3d_params.show(ui, self.volume.as_ref());
             ui.add_space(8.0);
             match self.processing_manager.state() {
@@ -593,15 +600,22 @@ impl App {
             if let Some(message) = &error {
                 ui.label(message);
             }
-            if ui
+            let clicked = ui
                 .add_enabled(
                     error.is_none() && self.can_start_job(),
                     egui::Button::new("Process"),
                 )
                 .on_hover_text(format!("Run the selected method ({process_hint})"))
-                .clicked()
-            {
+                .clicked();
+            if (clicked || shortcut) && editing {
+                // Numeric editors commit on the pass that observes focus loss.
+                self.process_after_edit = true;
+                ui.ctx()
+                    .request_discard("Commit the active parameter before processing");
+                ui.ctx().request_repaint();
+            } else if pending || clicked || shortcut {
                 self.start_processing();
+                ui.ctx().request_repaint();
             }
         }
         ui.add_space(10.0);

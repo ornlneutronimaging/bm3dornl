@@ -263,52 +263,104 @@ fn choice(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bm3d_core::bm4d::bm4d_denoise_with_adaptation;
+    use eframe::App as _;
     use egui::{Event, Role, accesskit};
+    use ndarray::Array3;
 
     #[test]
-    fn typed_detail_keeps_the_last_valid_setting() {
+    fn processing_uses_the_last_valid_detail_edit() {
+        for (text, expected) in [
+            ("0.75", 0.75),
+            ("nan", 0.4),
+            ("inf", 0.4),
+            ("-0.1", 0.4),
+            ("1.2", 0.4),
+        ] {
+            check_detail_edit(text, expected, true);
+            check_detail_edit(text, expected, false);
+        }
+    }
+
+    fn check_detail_edit(text: &str, expected: f64, shortcut: bool) {
+        let data = Array3::from_shape_fn((8, 6, 7), |(z, y, x)| {
+            ((31 * z + 23 * y + 11 * x) % 37) as f32
+        });
+        let mut app = crate::App::default();
+        app.setup_volume(crate::Volume3D::from_input(data.clone()));
+        app.bm3d_params.volumetric = true;
+        app.bm3d_params.expert = true;
+        app.bm3d_params.volume_options.detail = 0.4;
+        app.bm3d_params.volume_options.sigma = Some(3.0);
+        let (config, adaptation) = Bm4dOptions {
+            detail: expected,
+            ..app.bm3d_params.volume_options
+        }
+        .resolve();
+        let reference =
+            bm4d_denoise_with_adaptation(data.view(), &config, adaptation, None).unwrap();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut expert = true;
-        let mut options = Bm4dOptions::default();
+        let mut window = eframe::Frame::_new_kittest();
         let mut frame = |events| {
             let input = egui::RawInput {
                 events,
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| show(ui, &mut options, &mut expert, None));
+            let mut output = ctx.run_ui(input, |ui| app.ui(ui, &mut window));
             output.textures_delta.clear();
-            (
-                output.platform_output.accesskit_update.unwrap(),
-                options.detail,
-            )
+            output.platform_output.accesskit_update.unwrap()
         };
-        let (tree, _) = frame(vec![]);
-        let node = |role| tree.nodes.iter().find(|(_, n)| n.role() == role).unwrap();
-        assert_eq!(node(Role::Slider).1.label(), Some("Detail"));
-        let focus = |role| {
+        let tree = frame(vec![]);
+        let (slider, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Slider && n.label() == Some("Detail"))
+            .unwrap();
+        let (editor, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::SpinButton && n.labelled_by().contains(slider))
+            .unwrap();
+        let action = |target_node, action| {
             Event::AccessKitActionRequest(accesskit::ActionRequest {
-                action: accesskit::Action::Focus,
+                action,
                 target_tree: tree.tree_id,
-                target_node: node(role).0,
+                target_node,
                 data: None,
             })
         };
-        for (text, expected) in [
-            ("0.4", 0.4),
-            ("nan", 0.4),
-            ("inf", 0.4),
-            ("-0.1", 0.4),
-            ("1.2", 0.4),
-            ("0.75", 0.75),
-        ] {
-            frame(vec![focus(Role::SpinButton)]);
-            for ch in text.chars() {
-                frame(vec![Event::Text(ch.to_string())]);
-            }
-            let (_, detail) = frame(vec![focus(Role::Slider)]);
-            assert_eq!(detail, expected, "{text}");
+        frame(vec![action(*editor, accesskit::Action::Focus)]);
+        for ch in text.chars() {
+            frame(vec![Event::Text(ch.to_string())]);
         }
+        let process = if shortcut {
+            Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }
+        } else {
+            let (button, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Process"))
+                .unwrap();
+            action(*button, accesskit::Action::Click)
+        };
+        frame(vec![process]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.processing_manager.is_processing() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            app.poll_processing();
+        }
+        let result = app.processed_volume.unwrap();
+        assert!(
+            result.raw_data() == reference,
+            "edit {text}, shortcut {shortcut}"
+        );
     }
 
     #[test]

@@ -25,6 +25,18 @@ pub(super) fn filter(
     cancel: &AtomicBool,
     tx: &Sender<ProcessingProgress>,
 ) -> Result<Option<Volume3D>, String> {
+    filter_with_progress(input, options, cancel, |done, total| {
+        tx.send(ProcessingProgress::Volume { done, total })
+            .map_err(|_| "Viewer closed".to_string())
+    })
+}
+
+pub(super) fn filter_with_progress(
+    input: &Volume3D,
+    options: Bm4dOptions<f32>,
+    cancel: &AtomicBool,
+    report: impl Fn(usize, usize) -> Result<(), String>,
+) -> Result<Option<Volume3D>, String> {
     let (config, adaptation) = options.resolve();
     let source = input.raw_data();
     let mut output = VolumeWriter::new().map_err(storage_error)?;
@@ -41,8 +53,7 @@ pub(super) fn filter(
     let progress = |done, total| {
         check()?;
         filtering.set(true);
-        tx.send(ProcessingProgress::Volume { done, total })
-            .map_err(|_| "Viewer closed".to_string())
+        report(done, total)
     };
     let mut scanned = 0;
     let mut written = 0;
@@ -56,11 +67,7 @@ pub(super) fn filter(
             let slab = source.slice(s![range.clone(), .., ..]).to_owned();
             if !filtering.get() {
                 scanned += range.len();
-                tx.send(ProcessingProgress::Volume {
-                    done: scanned,
-                    total: 0,
-                })
-                .map_err(|_| "Viewer closed".to_string())?;
+                report(scanned, 0)?;
             }
             Ok(slab)
         },

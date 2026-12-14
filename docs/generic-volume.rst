@@ -69,9 +69,9 @@ A broad stripe can raise that median and escape detection. The model
 assumes the excess noise is fully correlated across affected cubes in
 one plane and independent between planes.
 
-Smooth structure can raise the estimated noise standard deviation. In
-tests with sinusoidal signals of period 57 to 114 voxels and weak noise,
-the estimate reached about three times the true standard deviation.
+BM4D uses local differences to reduce the influence of smooth intensity
+changes on the noise estimate. Some periodic structures can still
+inflate the estimate.
 On a smooth gradient with weak correlated noise, BM4D can fall back to
 a white-noise model.
 

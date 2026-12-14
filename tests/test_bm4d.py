@@ -119,6 +119,10 @@ def test_detail_blends_strong_deviation_in_a_detected_column():
         True,
         False,
         np.bool_(True),
+        np.array(True),
+        np.array("0.5"),
+        np.array(0.5j),
+        np.array([0.5]),
         None,
         "0.5",
         1j,
@@ -131,7 +135,8 @@ def test_invalid_detail(detail):
 
 
 @pytest.mark.parametrize(
-    "detail", [0, 1, np.int64(1), np.float32(0.5), Decimal("0.25")]
+    "detail",
+    [0, 1, np.int64(1), np.float32(0.5), np.array(1), np.array(0.5), Decimal("0.25")],
 )
 def test_numeric_detail(detail):
     volume = _correlated_noise((8, 8, 8))

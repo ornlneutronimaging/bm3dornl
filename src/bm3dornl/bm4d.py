@@ -139,6 +139,8 @@ def bm4d_denoise(
     else:
         raise ValueError("precision must be 'float32' or 'float64'")
 
+    if isinstance(detail, np.ndarray) and detail.ndim == 0:
+        detail = detail[()]
     if (
         isinstance(detail, (bool, np.timedelta64))
         or not isinstance(detail, (Real, Decimal))
