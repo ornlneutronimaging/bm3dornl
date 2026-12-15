@@ -95,9 +95,9 @@ BM4D for reconstructed volumes
 3. Use **Compare** to check for loss of weak features near noisy columns.
    Try **Generic** for independent planes or strongly unequal voxel spacing.
    BM4D can be substantially slower. It uses all three axes.
-4. **Detail** defaults to **Smoother** (0). If fine structures look too
-   smooth, turn on **Expert mode** and move the **Detail** slider toward
-   **More detail** (1). Compare small structures in two views.
+4. The slider defaults to **Smoother** (0). If fine structures look too
+   smooth, turn on **Expert mode** and move the slider toward **More detail**
+   (1). Its accessible name is **Detail**. Compare small structures in two views.
    Grain and changes in noise between slices can become
    more visible. Check strong features inside detected noisy columns,
    where increasing detail can suppress them. The finer result gets the
@@ -111,10 +111,14 @@ BM4D for reconstructed volumes
    and choose a spacing that fits before processing. Hiding the controls
    retains overrides. See :doc:`parameters`.
 
-Allow eight bytes per voxel in the temporary folder for float32 input and
-output together. A retained BM4D result adds four more bytes per voxel
-during a retry. Slab buffers, overlapping planes and binned levels still
-need RAM. See :doc:`generic-volume` for a memory budget.
+Temporary storage and saving
+----------------------------
+
+Opening a volume for any method requires four bytes per voxel in the
+temporary folder for float32 input. BM4D needs another four bytes per voxel
+for output, plus four more if you keep a result during a retry. Slab buffers,
+overlapping planes and binned levels still need RAM. See :doc:`generic-volume`
+for a memory budget.
 
 **Save** writes in the background and counts planes. **Difference** subtracts
 one plane at a time. Allow space in the destination folder for a full new
@@ -123,6 +127,8 @@ until the new file is ready. **Cancel export** or Esc stops between planes.
 Once all planes are written, saving finishes. A pending export also blocks
 closing a minimized window. Use a regular file path for **Save** and
 ``--called-from-app``. Both reject symbolic links before writing.
+When replacing an existing file, reopen the path to read the new data.
+An open handle still refers to the old file.
 
 If another file appears at the chosen path or replaces the file you selected,
 BM3DORNL keeps the export separately. Open **Details** for the paths.

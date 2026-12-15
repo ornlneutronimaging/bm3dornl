@@ -94,9 +94,11 @@ denoised = bm4d_denoise(volume)
 ```
 
 In the GUI, open a 3D HDF5 dataset or TIFF stack, choose **Method → BM4D**
-and click **Process**. See the [volume guide](docs/generic-volume.rst) for
-memory requirements and known limitations, and the
-[parameter reference](docs/parameters.rst) for noise and detail settings.
+and click **Process**. See the
+[volume guide](https://bm3dornl.readthedocs.io/en/latest/generic-volume.html)
+for memory requirements and known limitations, and the
+[parameter reference](https://bm3dornl.readthedocs.io/en/latest/parameters.html)
+for noise and detail settings.
 
 ### BM3D for images and sinograms
 
