@@ -206,7 +206,7 @@ struct App {
     // Processing
     bm3d_params: Bm3dParameters,
     processing_manager: ProcessingManager,
-    process_after_edit: bool,
+    pending_memory_override: Option<bool>,
     memory_warning: Option<String>,
     view_mode: ViewMode,
     display_mode: DisplayMode,
@@ -252,7 +252,7 @@ impl Default for App {
             compare_histogram: CompareViewHistogram::new(),
             bm3d_params: Bm3dParameters::default(),
             processing_manager: ProcessingManager::default(),
-            process_after_edit: false,
+            pending_memory_override: None,
             memory_warning: None,
             view_mode: ViewMode::default(),
             display_mode: DisplayMode::default(),
@@ -550,7 +550,7 @@ impl App {
         }
     }
 
-    fn show_processing_panel(&mut self, ui: &mut egui::Ui) {
+    fn show_processing_panel(&mut self, ui: &mut egui::Ui, available_memory: fn() -> Option<u64>) {
         let process_hint = ui.ctx().format_shortcut(&PROCESS_SHORTCUT);
         let border = if ui.visuals().dark_mode {
             egui::Color32::from_gray(168)
@@ -598,8 +598,11 @@ impl App {
                 self.processing_manager.request_cancel();
             }
         } else {
-            let pending = std::mem::take(&mut self.process_after_edit) && self.can_start_job();
-            if pending {
+            let pending = self
+                .pending_memory_override
+                .take()
+                .filter(|_| self.can_start_job());
+            if pending.is_some() {
                 ui.memory_mut(|memory| memory.stop_text_input());
             }
             let shortcut =
@@ -668,17 +671,20 @@ impl App {
                     .clicked();
             if (clicked || shortcut || override_requested) && editing {
                 // Numeric editors commit on the pass that observes focus loss.
-                self.process_after_edit = true;
+                self.pending_memory_override = Some(override_requested);
                 ui.ctx()
                     .request_discard("Commit the active parameter before processing");
                 ui.ctx().request_repaint();
-            } else if pending || clicked || shortcut || override_requested {
+            } else if pending.is_some() || clicked || shortcut || override_requested {
                 let available = if self.bm3d_params.volumetric {
-                    bm3d_io::available_memory()
+                    available_memory()
                 } else {
                     None
                 };
-                self.start_processing(available, override_requested);
+                // A changed parameter invalidates the warning the user accepted.
+                let run_anyway =
+                    override_requested || (pending == Some(true) && self.memory_warning.is_some());
+                self.start_processing(available, run_anyway);
                 ui.ctx().request_repaint();
             }
         }
@@ -1042,7 +1048,9 @@ impl eframe::App for App {
                 .resizable(true)
                 .default_size(250.0)
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.show_processing_panel(ui));
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.show_processing_panel(ui, bm3d_io::available_memory)
+                    });
                 });
         }
 

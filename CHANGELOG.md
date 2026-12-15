@@ -12,13 +12,14 @@
   for finer structure and more grain. The default stays at zero. Intermediate
   settings run both filters and take longer (#213).
 
-### Changed
-
 - BM4D records the settings, noise level and software version in HDF5 and
   TIFF exports. Python callers can request the same information with
   `return_info=True`. The GUI shows the noise level and scan progress.
 - BM4D warns before a run that may exceed available RAM. The GUI lets you
   choose whether to continue.
+
+### Changed
+
 - GUI histograms show raw counts with optional peak normalization and log
   scaling. Window markers and 95%, 98% and 99% display intervals help inspect
   contrast. The difference view defaults to the 95th percentile of absolute

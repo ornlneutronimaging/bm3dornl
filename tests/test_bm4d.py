@@ -73,7 +73,7 @@ def test_bm4d_memory_warning_before_allocation(monkeypatch):
     monkeypatch.setattr(bm3d_rust, "available_memory", lambda: None)
     with pytest.warns(RuntimeWarning, match="unavailable"):
         np.testing.assert_array_equal(bm4d_denoise(x), x)
-    monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 6 * x.nbytes)
+    monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 1 << 30)
     with warnings.catch_warnings():
         warnings.simplefilter("error", RuntimeWarning)
         np.testing.assert_array_equal(bm4d_denoise(x), x)
@@ -83,8 +83,24 @@ def test_bm4d_one_batch_warns_with_mapped_output(monkeypatch, tmp_path):
     x = np.arange(32**3, dtype=np.float32).reshape((32,) * 3)
     out = np.memmap(tmp_path / "out", mode="w+", dtype=x.dtype, shape=x.shape)
     monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 576 * 1024)
-    with pytest.warns(RuntimeWarning, match="640.00 KiB.*576.00 KiB available"):
+    with pytest.warns(RuntimeWarning, match=r"BM4D.*0\.56 MiB available"):
         assert bm4d_denoise(x, sigma=1.0, out=out) is out
+    monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 1 << 20)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        assert bm4d_denoise(x, sigma=1.0, max_matches=1, out=out) is out
+        with pytest.raises(RuntimeWarning, match="BM4D"):
+            bm4d_denoise(x, sigma=1.0, out=out)
+
+
+def test_bm4d_memory_warning_for_large_groups(monkeypatch):
+    x = np.linspace(0, 1e-6, 64**3, dtype=np.float32).reshape((64,) * 3)
+    monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 128 << 20)
+    monkeypatch.setattr(np, "empty", lambda *a, **kw: pytest.fail("allocated output"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with pytest.raises(RuntimeWarning, match="BM4D.*available"):
+            bm4d_denoise(x, sigma=1, signal_range=1, search_window=21, max_matches=8192)
 
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])

@@ -24,6 +24,7 @@ fn bm4d_memory_warning(
     slab_depth: Option<usize>,
     search_window: Option<usize>,
     cube_size: Option<usize>,
+    max_matches: Option<usize>,
 ) -> Option<String> {
     let profile = if profile == "modified" {
         Bm4dProfile::Modified
@@ -40,6 +41,7 @@ fn bm4d_memory_warning(
                 slab_depth,
                 search_window,
                 cube_size,
+                max_matches,
                 ..Default::default()
             }
             .estimated_peak_bytes(shape, resident_output)

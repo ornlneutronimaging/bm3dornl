@@ -222,6 +222,7 @@ def bm4d_denoise(
         geometry["slab_depth"],
         geometry["search_window"],
         geometry["cube_size"],
+        geometry["max_matches"],
     )
     if warning:
         warnings.warn(warning, RuntimeWarning, stacklevel=2)

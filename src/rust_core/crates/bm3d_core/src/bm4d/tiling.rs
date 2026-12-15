@@ -20,13 +20,30 @@ fn z_references(radius: usize, depth: usize) -> usize {
     }
 }
 
-pub(super) fn batch_voxel_bound(
+pub(super) fn active_workers(
     [depth, rows, cols]: [usize; 3],
+    slab: usize,
     step: usize,
     size: usize,
     radius: usize,
     threads: usize,
-) -> u64 {
+) -> usize {
+    let step = step.max(1);
+    let references = |extent: usize| extent.saturating_sub(size).div_ceil(step).saturating_add(1);
+    // A slab can include one final reference off the regular grid.
+    let z = references(depth).min(slab.div_ceil(step).saturating_add(1));
+    z.div_ceil(z_references(radius, slab))
+        .saturating_mul(references(rows).div_ceil(TILE_REFERENCES[1]))
+        .saturating_mul(references(cols).div_ceil(TILE_REFERENCES[2]))
+        .min(threads)
+}
+
+pub(super) fn tile_shape_bound(
+    [depth, rows, cols]: [usize; 3],
+    step: usize,
+    size: usize,
+    radius: usize,
+) -> [usize; 3] {
     // The last reference may extend one cube past the final regular interval.
     let span = |count: usize| (count - 1).saturating_mul(step).saturating_add(size);
     // A slab can start between reference planes, and its tail can use taller tiles.
@@ -38,6 +55,17 @@ pub(super) fn batch_voxel_bound(
     let z = z_span(depth).max(z_span(depth.min(SHORT_SLAB)));
     let y = span(TILE_REFERENCES[1]).min(rows);
     let x = span(TILE_REFERENCES[2]).min(cols);
+    [z, y, x]
+}
+
+pub(super) fn batch_voxel_bound(
+    [depth, rows, cols]: [usize; 3],
+    step: usize,
+    size: usize,
+    radius: usize,
+    threads: usize,
+) -> u64 {
+    let [z, y, x] = tile_shape_bound([depth, rows, cols], step, size, radius);
     let volume =
         |d: usize, r: usize, c: usize| (d as u64).saturating_mul(r as u64).saturating_mul(c as u64);
     volume(z, y, x)
