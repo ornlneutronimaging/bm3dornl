@@ -30,16 +30,17 @@
 
 ### Changed
 
-- Opening a volume in the GUI requires 4 bytes per voxel in the temporary
-  folder for every method. A 2048³ volume needs 32 GiB just to open (#208).
-- **Save** and `--called-from-app` reject symbolic links and other
-  non-regular destinations. They replace an existing file by renaming it
-  and putting the completed export in its place. Readers with an open
-  handle must reopen the path to see the new data (#208).
-- GUI histograms show raw counts with optional peak normalization and log
-  scaling. Window markers and 95%, 98% and 99% display intervals help inspect
-  contrast. The difference view defaults to the 95th percentile of absolute
-  differences (#202).
+- **Behavior change** — **Save** and `--called-from-app` reject symbolic
+  links and other non-regular destinations. They replace an existing file
+  by renaming it and putting the completed export in its place. Readers
+  with an open handle must reopen the path to see the new data (#208).
+- **Behavior change** — Opening a volume in the GUI requires 4 bytes per
+  voxel in the temporary folder for every method and source data type.
+  A 2048³ volume needs 32 GiB just to open (#208).
+- **Behavior change** — GUI histograms default to raw counts and the
+  difference view defaults to the 95th percentile of absolute differences.
+  Optional peak normalization, log scaling, window markers and 95%, 98%
+  and 99% display intervals help inspect contrast (#202).
 - The GUI labels sigma in fractions of the slice range for Generic and
   Streak and in log-data units for Multiscale Streak. Generic warns that
   Auto estimates streak noise (#200).
