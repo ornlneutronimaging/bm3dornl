@@ -102,3 +102,12 @@ jobs:
         run: |
           pixi run build
           pixi run test-python -v
+
+      - name: Check BM4D determinism and smooth signals
+        working-directory: scripts
+        env:
+          RAYON_NUM_THREADS: "2"
+        run: |
+          pixi run python verify_bm4d_suite.py "$RUNNER_TEMP/parallel.json" --determinism
+          RAYON_NUM_THREADS=1 pixi run python verify_bm4d_suite.py "$RUNNER_TEMP/serial.json" --determinism --baseline "$RUNNER_TEMP/parallel.json"
+          pixi run python -c 'from verify_bm4d_estimator import waves; waves()'

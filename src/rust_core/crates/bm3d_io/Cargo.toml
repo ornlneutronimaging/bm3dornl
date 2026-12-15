@@ -10,3 +10,6 @@ ndarray.workspace = true
 memmap2 = "0.9"
 tempfile = "3"
 bytemuck = "1"
+bm3d_core = { path = "../bm3d_core" }
+serde_json = "1"
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }

@@ -20,9 +20,22 @@ pub(super) struct CubeCache<F> {
 }
 
 impl<F: Bm3dFloat> CubeCache<F> {
+    fn slots(size: usize) -> usize {
+        let slots = ((1_usize << 19) / size.saturating_pow(3).max(1)).clamp(1, 4096);
+        1 << slots.ilog2()
+    }
+
+    pub(super) fn fixed_bytes(size: usize) -> u64 {
+        let coefficients = (size as u64)
+            .saturating_pow(3)
+            .saturating_mul(size_of::<F>() as u64);
+        (Self::slots(size) as u64)
+            .saturating_mul(coefficients.saturating_add(size_of::<Key>() as u64))
+            .saturating_add((size as u64).saturating_mul(size_of::<F>() as u64))
+    }
+
     pub fn new(size: usize) -> Self {
-        let slots = ((1_usize << 19) / size.pow(3)).clamp(1, 4096);
-        let slots = 1 << slots.ilog2();
+        let slots = Self::slots(size);
         Self {
             keys: std::iter::repeat_with(Key::default).take(slots).collect(),
             coefficients: vec![F::zero(); slots * size.pow(3)],

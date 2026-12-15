@@ -25,8 +25,8 @@ pub use reference::{
     bm4d_denoise_with_adaptation as bm4d_denoise_reference_with_adaptation, run_bm4d_stage,
 };
 pub use streaming::{
-    bm4d_denoise, bm4d_denoise_streaming, bm4d_denoise_streaming_with_adaptation,
-    bm4d_denoise_with_adaptation,
+    Bm4dRun, bm4d_denoise, bm4d_denoise_streaming, bm4d_denoise_streaming_with_adaptation,
+    bm4d_denoise_streaming_with_info, bm4d_denoise_with_adaptation,
 };
 
 /// Search window edge on a level whose coarse scales come from a binned level.

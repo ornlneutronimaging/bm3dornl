@@ -73,6 +73,7 @@ impl AxisMapping {
 pub struct Volume3D {
     /// Raw data stored as f32, shape is [D0, D1, D2]
     data: Arc<Storage>,
+    pub(crate) bm4d_info: Option<serde_json::Value>,
     intensity_span: Option<f64>,
     /// Current axis mapping
     axis_mapping: AxisMapping,
@@ -89,6 +90,7 @@ impl Volume3D {
         let original_shape = [shape[0], shape[1], shape[2]];
         Self {
             data,
+            bm4d_info: None,
             intensity_span: None,
             axis_mapping: AxisMapping::default(),
             original_shape,

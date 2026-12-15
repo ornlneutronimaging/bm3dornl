@@ -1,5 +1,7 @@
 """Volumetric denoising for additive Gaussian noise."""
 
+import json
+import warnings
 from concurrent.futures import CancelledError
 from decimal import Decimal
 from mmap import mmap
@@ -49,6 +51,7 @@ def bm4d_denoise(
     out=None,
     cancel=None,
     detail=0.0,
+    return_info=False,
 ):
     """Denoise a 3D volume by matching and filtering cubes with CPU BM4D.
 
@@ -60,8 +63,9 @@ def bm4d_denoise(
     ----------
     volume : array_like
         Finite real 3D grid fitting both cubes. Keep input unchanged.
-        NumPy memmaps stream by slab. Other inputs may load fully.
-        Below 88 planes along axis 0, filtering runs without column detection.
+        Memmaps stream by slab. Other inputs may load fully.
+        Column detection requires 88 axis-0 planes. A RuntimeWarning
+        precedes filtering if available RAM is unknown or appears insufficient.
     sigma : float or None
         Noise SD in data units. None or zero estimates the noise level,
         spatial variation and 3D spectrum, using a scalar Haar white-noise
@@ -116,12 +120,23 @@ def bm4d_denoise(
         From 0 (default smoothing) to 1 (more fine detail and more grain).
         Intermediate settings run both filters and weight the finer
         output by detail squared. They need more time and slab memory.
+    return_info : bool
+        Include the settings and global noise SD used for this run.
+        Metadata records the working precision and the effective values
+        of supplied sigma, threshold and signal_range after rounding
+        to that precision.
 
     Returns
     -------
-    numpy.ndarray
+    numpy.ndarray or tuple of (numpy.ndarray, dict)
         Denoised volume with the input shape and selected floating dtype.
-        Returns out itself when supplied.
+        Returns out itself when supplied. With return_info=True, returns
+        (volume, info) with settings, version, method, sigma in input units
+        and sigma_source (estimated or supplied).
+
+        Adaptive options use "auto" alongside effective full-resolution
+        settings when filtering runs. To repeat an estimated run, leave
+        sigma unset. Supplying the recorded SD selects white noise.
 
     Raises
     ------
@@ -131,6 +146,14 @@ def bm4d_denoise(
         If cancel requests a stop.
     ImportError
         If progress is True and tqdm is unavailable.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from bm3dornl import bm4d_denoise
+    >>> volume, info = bm4d_denoise(np.ones((8, 8, 8)), return_info=True)
+    >>> info["sigma"], info["sigma_source"]
+    (0.0, 'estimated')
     """
     if precision == "float32":
         denoise = bm3d_rust.bm4d_denoise_3d
@@ -187,6 +210,22 @@ def bm4d_denoise(
         if geometry[name] > np.iinfo(np.uintp).max:
             raise ValueError(f"{name} is too large")
 
+    warning = bm3d_rust.bm4d_memory_warning(
+        volume.shape,
+        precision,
+        profile,
+        detail,
+        out is None,
+        geometry["step_size"],
+        sigma,
+        bm3d_rust.available_memory(),
+        geometry["slab_depth"],
+        geometry["search_window"],
+        geometry["cube_size"],
+        geometry["max_matches"],
+    )
+    if warning:
+        warnings.warn(warning, RuntimeWarning, stacklevel=2)
     if out is None:
         out = np.empty(volume.shape, dtype=precision)
     else:
@@ -249,7 +288,7 @@ def bm4d_denoise(
             check_cancel()
 
     try:
-        denoise(
+        info = denoise(
             volume.shape,
             sigma=sigma,
             profile=profile,
@@ -259,10 +298,11 @@ def bm4d_denoise(
             if progress is not False or cancel is not None
             else None,
             slab_io=(read_slab, write_slab),
+            return_info=return_info,
             detail=detail,
             **geometry,
         )
-        return out
+        return (out, json.loads(info)) if return_info else out
     finally:
         if bar is not None:
             bar.close()

@@ -3,13 +3,125 @@
 import math
 import mmap
 import random
+import warnings
 from concurrent.futures import CancelledError
 from decimal import Decimal
 
 import numpy as np
 import pytest
 
-from bm3dornl import bm4d_denoise, bm3d_rust
+from bm3dornl import __version__, bm4d_denoise, bm3d_rust
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_bm4d_info(precision, tmp_path):
+    x = np.random.default_rng(8).normal(20, 3, (8, 9, 10)).astype(precision)
+    opts = dict(
+        profile="modified",
+        cube_size=4,
+        step_size=2,
+        search_window=3,
+        max_matches=6,
+        threshold=2.5,
+        signal_range=64.0,
+        slab_depth=4,
+        precision=precision,
+        detail=0.5,
+    )
+    out = np.memmap(tmp_path / "out", dtype=precision, mode="w+", shape=x.shape)
+    expected = bm4d_denoise(x, sigma=2.25, **opts)
+    result, info = bm4d_denoise(x, sigma=2.25, out=out, return_info=True, **opts)
+    assert result is out and expected.tobytes() == out.tobytes()
+    assert (
+        info.items()
+        >= dict(
+            method="BM4D",
+            version=__version__,
+            sigma=2.25,
+            sigma_source="supplied",
+            **opts,
+        ).items()
+    )
+    _, auto = bm4d_denoise(x, precision=precision, return_info=True)
+    _, scaled = bm4d_denoise(4 * x, sigma=0, precision=precision, return_info=True)
+    assert auto["sigma_source"] == scaled["sigma_source"] == "estimated"
+    assert auto["sigma"] > 0
+    assert scaled["sigma"] == pytest.approx(4 * auto["sigma"])
+    for sigma in (None, 1.25):
+        _, constant = bm4d_denoise(np.ones_like(x), sigma=sigma, return_info=True)
+        assert constant["sigma"] == (sigma or 0)
+
+
+def test_bm4d_info_records_supplied_sigma_at_working_precision():
+    x = np.arange(512, dtype=np.float32).reshape((8, 8, 8))
+    _, info = bm4d_denoise(x, sigma=0.1, precision="float32", return_info=True)
+    assert info["precision"] == "float32"
+    assert info["sigma_source"] == "supplied"
+    assert info["sigma"] == float(np.float32(0.1))
+
+
+def test_bm4d_memory_warning_before_allocation(monkeypatch):
+    x = np.ones((8, 9, 10), dtype=np.float32)
+    monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 1)
+    with warnings.catch_warnings(), monkeypatch.context() as patch:
+        warnings.simplefilter("error", RuntimeWarning)
+        patch.setattr(np, "empty", lambda *a, **kw: pytest.fail("allocated output"))
+        with pytest.raises(RuntimeWarning, match="BM4D"):
+            bm4d_denoise(x)
+    with pytest.warns(RuntimeWarning, match="BM4D.*available.*crop"):
+        np.testing.assert_array_equal(bm4d_denoise(x), x)
+    monkeypatch.setattr(bm3d_rust, "available_memory", lambda: None)
+    with pytest.warns(RuntimeWarning, match="unavailable"):
+        np.testing.assert_array_equal(bm4d_denoise(x), x)
+    monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 1 << 30)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        np.testing.assert_array_equal(bm4d_denoise(x), x)
+
+
+def test_bm4d_one_batch_warns_with_mapped_output(monkeypatch, tmp_path):
+    x = np.arange(32**3, dtype=np.float32).reshape((32,) * 3)
+    out = np.memmap(tmp_path / "out", mode="w+", dtype=x.dtype, shape=x.shape)
+    monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 576 * 1024)
+    with pytest.warns(RuntimeWarning, match=r"BM4D.*0\.56 MiB available"):
+        assert bm4d_denoise(x, sigma=1.0, out=out) is out
+    monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 1 << 20)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        assert bm4d_denoise(x, sigma=1.0, max_matches=1, out=out) is out
+        with pytest.raises(RuntimeWarning, match="BM4D"):
+            bm4d_denoise(x, sigma=1.0, out=out)
+
+
+def test_bm4d_memory_warning_for_prethreshold_table(monkeypatch, tmp_path):
+    x = np.linspace(0, 1, 24**3, dtype=np.float32).reshape((24,) * 3)
+    out = np.memmap(tmp_path / "out", mode="w+", dtype=x.dtype, shape=x.shape)
+    monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 6 << 20)
+    monkeypatch.setattr(
+        bm3d_rust, "bm4d_denoise_3d", lambda *a, **kw: pytest.fail("started filtering")
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with pytest.raises(RuntimeWarning, match="BM4D.*available"):
+            bm4d_denoise(
+                x,
+                sigma=1,
+                signal_range=1,
+                cube_size=8,
+                max_matches=2,
+                slab_depth=24,
+                out=out,
+            )
+
+
+def test_bm4d_memory_warning_for_large_groups(monkeypatch):
+    x = np.linspace(0, 1e-6, 64**3, dtype=np.float32).reshape((64,) * 3)
+    monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 128 << 20)
+    monkeypatch.setattr(np, "empty", lambda *a, **kw: pytest.fail("allocated output"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with pytest.raises(RuntimeWarning, match="BM4D.*available"):
+            bm4d_denoise(x, sigma=1, signal_range=1, search_window=21, max_matches=8192)
 
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])
