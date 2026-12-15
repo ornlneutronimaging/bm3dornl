@@ -34,7 +34,7 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
         [depth, rows, cols]: [usize; 3],
         resident_output: bool,
     ) -> u64 {
-        let (config, _) = self.resolve();
+        let (config, adaptation) = self.resolve();
         let plane = (rows as u64)
             .saturating_mul(cols as u64)
             .saturating_mul(size_of::<F>() as u64);
@@ -43,17 +43,36 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
             .div_ceil(100)
             .min(u128::from(u64::MAX)) as u64;
         let slab = config.slab_depth.min(depth);
+        let mut size = config.wiener.cube_size;
+        let mut radius = config.wiener.search_window / 2;
+        if config.sigma == F::zero() {
+            if adaptation.escalate_wiener_cube_size && self.detail != 1.0 {
+                size = size.max(5);
+            }
+            if adaptation.narrow_search {
+                radius = radius.min(super::FINE_SEARCH_WINDOW / 2);
+            }
+        }
         let halo = config
             .wiener
             .search_window
             .saturating_sub(1)
-            .saturating_add(config.wiener.cube_size.saturating_sub(1));
+            .saturating_add(size.saturating_sub(1));
         let pilot = slab.saturating_add(halo).saturating_mul(2).min(depth);
         let input = slab.saturating_add(halo.saturating_mul(2)).min(depth);
-        let work = pilot
-            .saturating_add(input)
-            .saturating_add(slab.saturating_mul(2));
-        let mut peak = budget.max(plane.saturating_mul(work as u64));
+        let work = pilot.saturating_add(input).saturating_add(slab);
+        let batch = super::tiling::batch_voxel_bound(
+            [slab, rows, cols],
+            config.wiener.step_size,
+            size,
+            radius,
+        );
+        let accumulators = batch.saturating_mul(size_of::<(F, F)>() as u64);
+        let mut peak = budget.max(
+            plane
+                .saturating_mul(work as u64)
+                .saturating_add(accumulators),
+        );
         if self.detail > 0. && self.detail < 1. {
             peak = peak.saturating_add(plane.saturating_mul(pilot.saturating_add(slab) as u64));
         }
@@ -92,6 +111,25 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peak_counts_the_output_and_one_batch_of_paired_accumulators() {
+        let options = Bm4dOptions::<f32> {
+            sigma: Some(1.0),
+            ..Default::default()
+        };
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            assert_eq!(options.estimated_peak_bytes([32; 3], false), 640 * 1024);
+            let bytes = 32 * 512 * 512 * 4;
+            let peak = options.estimated_peak_bytes([32, 512, 512], false);
+            assert!(peak >= 3 * bytes + 4 * 24 * 48 * 48 * 8);
+            assert!(peak < 4 * bytes);
+        });
+    }
 
     #[test]
     fn peak_includes_overlap_and_resident_output() {

@@ -12,16 +12,19 @@ fn available_memory() -> Option<u64> {
 }
 
 #[pyfunction]
-fn bm4d_peak_bytes(
+fn bm4d_memory_warning(
     shape: [usize; 3],
     precision: &str,
     profile: &str,
     detail: f64,
     resident_output: bool,
+    step_size: usize,
+    sigma: Option<f64>,
+    available: Option<u64>,
     slab_depth: Option<usize>,
     search_window: Option<usize>,
     cube_size: Option<usize>,
-) -> u64 {
+) -> Option<String> {
     let profile = if profile == "modified" {
         Bm4dProfile::Modified
     } else {
@@ -32,6 +35,8 @@ fn bm4d_peak_bytes(
             Bm4dOptions::<$ty> {
                 profile,
                 detail,
+                step_size: Some(step_size),
+                sigma: sigma.map(|v| v as $ty),
                 slab_depth,
                 search_window,
                 cube_size,
@@ -40,11 +45,12 @@ fn bm4d_peak_bytes(
             .estimated_peak_bytes(shape, resident_output)
         };
     }
-    if precision == "float64" {
+    let peak = if precision == "float64" {
         estimate!(f64)
     } else {
         estimate!(f32)
-    }
+    };
+    bm3d_io::bm4d_memory_warning(peak, available)
 }
 
 macro_rules! bm4d_bindings {
@@ -149,7 +155,7 @@ bm4d_bindings!(bm4d_denoise_3d_f64, estimate_noise_sigma_3d_rust_f64, f64);
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(available_memory, m)?)?;
-    m.add_function(wrap_pyfunction!(bm4d_peak_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(bm4d_memory_warning, m)?)?;
     m.add_function(wrap_pyfunction!(bm4d_denoise_3d, m)?)?;
     m.add_function(wrap_pyfunction!(bm4d_denoise_3d_f64, m)?)?;
     m.add_function(wrap_pyfunction!(estimate_noise_sigma_3d_rust, m)?)?;

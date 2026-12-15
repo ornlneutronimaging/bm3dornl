@@ -208,29 +208,21 @@ def bm4d_denoise(
         if geometry[name] > np.iinfo(np.uintp).max:
             raise ValueError(f"{name} is too large")
 
-    peak = bm3d_rust.bm4d_peak_bytes(
+    warning = bm3d_rust.bm4d_memory_warning(
         volume.shape,
         precision,
         profile,
         detail,
         out is None,
+        geometry["step_size"],
+        sigma,
+        bm3d_rust.available_memory(),
         geometry["slab_depth"],
         geometry["search_window"],
         geometry["cube_size"],
     )
-    available = bm3d_rust.available_memory()
-    if available is None or peak > available:
-        capacity = (
-            "RAM estimate unavailable from the operating system"
-            if available is None
-            else f"{available / 2**30:.2f} GiB available"
-        )
-        warnings.warn(
-            f"BM4D may need {peak / 2**30:.2f} GiB of RAM ({capacity}). "
-            "Consider a smaller crop or a machine with more RAM.",
-            RuntimeWarning,
-            stacklevel=2,
-        )
+    if warning:
+        warnings.warn(warning, RuntimeWarning, stacklevel=2)
     if out is None:
         out = np.empty(volume.shape, dtype=precision)
     else:

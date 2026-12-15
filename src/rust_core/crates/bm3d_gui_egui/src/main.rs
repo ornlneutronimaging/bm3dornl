@@ -498,16 +498,9 @@ impl App {
                     .bm3d_params
                     .volume_options
                     .estimated_peak_bytes(vol.original_shape(), false);
-                if !run_anyway && available.is_none_or(|bytes| peak > bytes) {
-                    let gib = |bytes: u64| bytes as f64 / (1_u64 << 30) as f64;
-                    let capacity = available.map_or_else(
-                        || "available RAM unknown".into(),
-                        |n| format!("{:.2} GiB available", gib(n)),
-                    );
-                    self.memory_warning = Some(format!(
-                        "BM4D may need {:.2} GiB of RAM ({capacity}). Try a smaller crop or a machine with more RAM.",
-                        gib(peak)
-                    ));
+                if !run_anyway && let Some(message) = bm3d_io::bm4d_memory_warning(peak, available)
+                {
+                    self.memory_warning = Some(message);
                     return;
                 }
                 self.processing_manager

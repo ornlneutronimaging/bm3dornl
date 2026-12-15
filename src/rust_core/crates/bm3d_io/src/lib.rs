@@ -16,6 +16,28 @@ pub fn available_memory() -> Option<u64> {
     (system.total_memory() > 0).then(|| system.available_memory())
 }
 
+/// Describe a BM4D memory shortfall or unknown capacity, with both amounts in the same units.
+pub fn bm4d_memory_warning(peak: u64, available: Option<u64>) -> Option<String> {
+    if available.is_some_and(|n| peak <= n) {
+        return None;
+    }
+    let (scale, unit) = match peak {
+        0..1024 => (1, "B"),
+        1024..1_048_576 => (1024, "KiB"),
+        1_048_576..1_073_741_824 => (1 << 20, "MiB"),
+        _ => (1 << 30, "GiB"),
+    };
+    let amount = |bytes: u64| format!("{:.2} {unit}", bytes as f64 / scale as f64);
+    let capacity = available.map_or_else(
+        || "RAM information unavailable".to_string(),
+        |n| format!("{} available", amount(n)),
+    );
+    Some(format!(
+        "BM4D may need {} of RAM ({capacity}). Try a smaller crop or a machine with more RAM.",
+        amount(peak)
+    ))
+}
+
 /// Record user settings and the full-resolution parameters chosen during filtering.
 pub fn bm4d_metadata<F: Bm3dFloat>(options: Bm4dOptions<F>, run: Bm4dRun<F>) -> Value {
     let (config, _) = options.resolve();
