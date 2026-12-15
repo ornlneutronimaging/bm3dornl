@@ -18,6 +18,13 @@
 - BM4D’s `detail` setting in Rust, Python and GUI Expert mode trades smoothing
   for finer structure and more grain. The default is zero. Intermediate
   settings run both filters and take longer (#213).
+- BM4D records settings, noise level and software version in HDF5 and TIFF
+  exports of results and differences. Python callers can request this
+  information with `return_info=True`. The GUI shows the estimated or
+  supplied sigma in input units (#216).
+- BM4D warns before a run if available RAM is unknown or may be insufficient.
+  The GUI lets you choose whether to continue and shows the number of planes
+  read out of the total for the first scan (#216).
 - The volume denoising guide explains how to choose a processing axis
   and set sigma in Python and the GUI (#201).
 
@@ -48,6 +55,8 @@
 ### Internal
 
 - CI runs GUI and I/O tests and checks that the GUI compiles on Windows (#211).
+- Windows CI tests BM4D and temporary volume storage. Linux CI checks BM4D
+  determinism across thread counts and noise estimation on smooth signals (#216).
 
 ## 0.13.0 - 2026-12-07
 

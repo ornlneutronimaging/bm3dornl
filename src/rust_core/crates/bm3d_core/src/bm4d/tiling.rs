@@ -5,6 +5,73 @@ use ndarray::{Array3, ArrayView3, ArrayViewMut3, Zip, s};
 use crate::Bm3dFloat;
 
 const TILE_REFERENCES: [usize; 3] = [8, 16, 16];
+const SHORT_SLAB: usize = 32;
+
+pub(super) fn batch_size(threads: usize) -> usize {
+    4 * threads
+}
+
+fn z_references(radius: usize, depth: usize) -> usize {
+    // Narrow searches leave more room for shared z halos in the prethreshold cache.
+    if radius <= 3 && depth <= SHORT_SLAB {
+        16
+    } else {
+        TILE_REFERENCES[0]
+    }
+}
+
+pub(super) fn active_workers(
+    [depth, rows, cols]: [usize; 3],
+    slab: usize,
+    step: usize,
+    size: usize,
+    radius: usize,
+    threads: usize,
+) -> usize {
+    let step = step.max(1);
+    let references = |extent: usize| extent.saturating_sub(size).div_ceil(step).saturating_add(1);
+    // A slab can include one final reference off the regular grid.
+    let z = references(depth).min(slab.div_ceil(step).saturating_add(1));
+    z.div_ceil(z_references(radius, slab))
+        .saturating_mul(references(rows).div_ceil(TILE_REFERENCES[1]))
+        .saturating_mul(references(cols).div_ceil(TILE_REFERENCES[2]))
+        .min(threads)
+}
+
+pub(super) fn tile_shape_bound(
+    [depth, rows, cols]: [usize; 3],
+    step: usize,
+    size: usize,
+    radius: usize,
+) -> [usize; 3] {
+    // The last reference may extend one cube past the final regular interval.
+    let span = |count: usize| (count - 1).saturating_mul(step).saturating_add(size);
+    // A slab can start between reference planes, and its tail can use taller tiles.
+    let z_span = |len| {
+        span(z_references(radius, len))
+            .saturating_add(step.saturating_sub(1))
+            .min(len)
+    };
+    let z = z_span(depth).max(z_span(depth.min(SHORT_SLAB)));
+    let y = span(TILE_REFERENCES[1]).min(rows);
+    let x = span(TILE_REFERENCES[2]).min(cols);
+    [z, y, x]
+}
+
+pub(super) fn batch_voxel_bound(
+    [depth, rows, cols]: [usize; 3],
+    step: usize,
+    size: usize,
+    radius: usize,
+    threads: usize,
+) -> u64 {
+    let [z, y, x] = tile_shape_bound([depth, rows, cols], step, size, radius);
+    let volume =
+        |d: usize, r: usize, c: usize| (d as u64).saturating_mul(r as u64).saturating_mul(c as u64);
+    volume(z, y, x)
+        .saturating_mul(batch_size(threads) as u64)
+        .min(volume(depth, rows, cols))
+}
 
 pub(super) struct Tile<'a> {
     pub bounds: [Range<usize>; 3],
@@ -32,12 +99,7 @@ pub(super) fn tiles(
     size: usize,
 ) -> Vec<Tile<'_>> {
     let halo = radius.saturating_add(size - 1);
-    // Narrow searches leave more room for shared z halos in the prethreshold cache.
-    let z_count = if radius <= 3 && slab.len() <= 32 {
-        16
-    } else {
-        TILE_REFERENCES[0]
-    };
+    let z_count = z_references(radius, slab.len());
     let [zs, ys, xs] = [
         tile_bounds(
             &grid[0][grid[0].partition_point(|&z| z < slab.start)..],

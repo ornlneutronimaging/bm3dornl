@@ -27,6 +27,7 @@ jobs:
       ZLIB_NO_VCPKG: "1"
       RUSTFLAGS: "-C target-feature=+crt-static"
       CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
@@ -41,3 +42,11 @@ jobs:
       - name: Check GUI crate
         working-directory: src/rust_core
         run: cargo check --locked -p bm3d_gui_egui --target x86_64-pc-windows-msvc
+
+      - name: Test temporary volume storage
+        working-directory: src/rust_core
+        run: cargo test --locked --target x86_64-pc-windows-msvc -p bm3d_io --lib
+
+      - name: Test BM4D
+        working-directory: src/rust_core
+        run: cargo test --locked --target x86_64-pc-windows-msvc -p bm3d_core --lib "bm4d::"

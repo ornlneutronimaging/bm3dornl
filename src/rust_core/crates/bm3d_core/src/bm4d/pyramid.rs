@@ -82,6 +82,20 @@ pub(super) fn upsample2<F: Bm3dFloat>(
     Array3::from_shape_vec((planes.len(), rows, cols), values).expect("one value per fine voxel")
 }
 
+pub(super) fn max_pass_depth(depth: usize, slab: usize) -> usize {
+    if slab == 0 || depth <= slab {
+        return slab.min(depth);
+    }
+    // Interior pushes release pairs. Each odd slab can finish a pair begun on the preceding slab.
+    let last_pair = (depth / 2 * 2).saturating_sub(1);
+    let prior = last_pair / slab;
+    let interior = slab + usize::from(prior >= 2 && !slab.is_multiple_of(2));
+    // The last pair also releases the preceding interpolation plane and any trailing singleton.
+    let start = prior * slab;
+    let released = (start / 2 * 2).saturating_sub(1);
+    interior.max(start.saturating_add(slab).min(depth) - released)
+}
+
 /// Adds to fine planes the upsampled difference of the coarse estimate and their 2x binning.
 ///
 /// Fine planes arrive in order; a plane is released once both coarse planes it interpolates
@@ -168,6 +182,28 @@ mod tests {
         }
         let again = bin2(upsample2(coarse.view(), 0..8, 6, 10).view());
         assert!((again[[1, 1, 2]] - coarse[[1, 1, 2]]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn estimated_pass_depth_matches_the_longest_filter_range() {
+        for depth in [32, 33, 62, 63, 64, 65, 66, 95, 96, 97] {
+            for slab in [1, 2, 3, 15, 16, 31, 32, 33, 64] {
+                let mut recomposer =
+                    Recomposer::<f32>::new(Array3::zeros((depth / 2, 1, 1)), depth);
+                let mut longest = slab.min(depth);
+                for start in (0..depth).step_by(slab) {
+                    let input = Array3::zeros((slab.min(depth - start), 2, 2));
+                    if let Some((range, _)) = recomposer.push(input) {
+                        longest = longest.max(range.len());
+                    }
+                }
+                assert_eq!(
+                    max_pass_depth(depth, slab),
+                    longest,
+                    "{depth} planes, slab {slab}"
+                );
+            }
+        }
     }
 
     #[test]

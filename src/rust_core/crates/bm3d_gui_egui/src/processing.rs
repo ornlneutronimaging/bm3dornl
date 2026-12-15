@@ -526,6 +526,77 @@ mod tests {
     }
 
     #[test]
+    fn run_anyway_survives_committing_a_focused_editor() {
+        use eframe::egui::{self, Event, Role, accesskit};
+
+        let mut app = crate::App::default();
+        app.bm3d_params.volumetric = true;
+        app.volume = Some(Volume3D::from_input(Array3::ones((6, 6, 6))));
+        app.start_processing(Some(1), false);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.show_processing_panel(ui, || Some(1)));
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        let initial = frame(vec![]);
+        let id = |tree: &accesskit::TreeUpdate, role, label| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.role() == role && n.label() == Some(label))
+                .unwrap()
+                .0
+        };
+        let action = |target_node, action| {
+            Event::AccessKitActionRequest(accesskit::ActionRequest {
+                action,
+                target_tree: initial.tree_id,
+                target_node,
+                data: None,
+            })
+        };
+        frame(vec![action(
+            id(&initial, Role::CheckBox, "Expert mode"),
+            accesskit::Action::Click,
+        )]);
+        let tree = frame(vec![]);
+        let slider = id(&tree, Role::Slider, "Detail");
+        let (editor, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::SpinButton && n.labelled_by().contains(&slider))
+            .unwrap();
+        frame(vec![action(*editor, accesskit::Action::Focus)]);
+        frame(vec![action(
+            id(&tree, Role::Button, "Run anyway"),
+            accesskit::Action::Click,
+        )]);
+        frame(vec![]);
+        assert!(app.processing_manager.is_processing());
+        assert!(app.memory_warning.is_none());
+        app.processing_manager.cancel();
+    }
+
+    #[test]
+    fn bm4d_warning_holds_the_run_until_overridden() {
+        let mut app = crate::App::default();
+        app.bm3d_params.volumetric = true;
+        app.volume = Some(Volume3D::from_input(Array3::ones((6, 6, 6))));
+        app.start_processing(Some(1), false);
+        assert!(!app.processing_manager.is_processing());
+        assert!(app.memory_warning.as_ref().unwrap().contains("crop"));
+        app.start_processing(Some(1), true);
+        assert!(app.processing_manager.is_processing());
+        assert!(app.memory_warning.is_none());
+        app.processing_manager.cancel();
+    }
+
+    #[test]
     fn cancel_during_second_detail_pass_discards_the_volume() {
         let mut manager = ProcessingManager::new();
         let data = Array3::from_shape_fn((8, 8, 8), |(z, y, x)| {

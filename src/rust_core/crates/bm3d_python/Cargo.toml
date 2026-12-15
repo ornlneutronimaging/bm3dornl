@@ -11,6 +11,7 @@ name = "bm3d_rust"
 crate-type = ["cdylib"]
 
 [dependencies]
+bm3d_io = { path = "../bm3d_io" }
 bm3d_core = { path = "../bm3d_core" }
 pyo3 = { version = "0.30", features = ["extension-module"] }
 numpy = "0.30"

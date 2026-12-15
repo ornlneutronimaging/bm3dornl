@@ -87,12 +87,16 @@ BM4D for reconstructed volumes
    Gaussian noise automatically. Axis mapping only changes the view.
    With fewer than 88 slices along the first axis, BM4D runs without
    column-noise detection. Increasing slab depth cannot enable it.
-2. The display counts plane reads, including repeat scans, then reference
-   cubes across both stages and all scales. **Cancel** or Esc requests a
-   stop at the next slab or progress update. A batch can take time.
+   If available RAM is unknown or may be insufficient, choose **Cancel**
+   or **Run anyway**.
+2. The first scan shows planes read and the total number of planes.
+   Repeat scans count plane reads without a known total. Filtering then
+   counts reference cubes across both stages and all scales. **Cancel** or
+   Esc requests a stop at the next slab or progress update. A batch can take time.
    A cancelled or failed run keeps the last completed result. Open
    **Details** on an error to see the full diagnostic.
-3. Use **Compare** to check for loss of weak features near noisy columns.
+3. **Last result** shows the estimated or supplied sigma in input units.
+   Use **Compare** to check for loss of weak features near noisy columns.
    Try **Generic** for independent planes or strongly unequal voxel spacing.
    BM4D can be substantially slower. It uses all three axes.
 4. The slider defaults to **Smoother** (0). If fine structures look too
@@ -114,11 +118,11 @@ BM4D for reconstructed volumes
 Temporary storage and saving
 ----------------------------
 
-Opening a volume for any method requires four bytes per voxel in the
-temporary folder for float32 input. BM4D needs another four bytes per voxel
-for output, plus four more if you keep a result during a retry. Slab buffers,
-overlapping planes and binned levels still need RAM. See :doc:`generic-volume`
-for a memory budget.
+For every method and source data type, the GUI stores the input as float32
+in the temporary folder, using 4 bytes per voxel. BM4D needs another 4 bytes
+per voxel for output, plus 4 more if you keep a result during a retry.
+Slab buffers, overlapping planes and binned levels still need RAM.
+See :doc:`generic-volume` for a memory budget.
 
 **Save** writes in the background and counts planes. **Difference** subtracts
 one plane at a time. Allow space in the destination folder for a full new

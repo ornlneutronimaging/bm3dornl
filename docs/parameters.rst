@@ -61,6 +61,10 @@ Check low-contrast structures for excessive smoothing.
      - ``False``, ``None``, ``None``
      - Optional progress bar or callback, stop predicate and separate output
        memmap. See :doc:`api`.
+   * - ``return_info``
+     - ``False``
+     - Return ``(volume, info)`` with the run settings, software version
+       and noise estimate or supplied sigma in input units.
 
 Explicit overrides pin their corresponding settings. See :doc:`generic-volume`
 for binning requirements, memory costs and limitations.

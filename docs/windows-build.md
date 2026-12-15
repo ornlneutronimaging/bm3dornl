@@ -193,6 +193,7 @@ and what you saw for each line.
 - [ ] GPU: in a terminal, `set RUST_LOG=egui_wgpu=debug`, then `bm3dornl.exe 2> log.txt`. Close the window and note the backend and adapter in `log.txt`. Repeat with `set WGPU_BACKEND=gl` and `set WGPU_BACKEND=dx12`. Note which start and whether pan and zoom are smooth (WARP software rendering is slow).
 - [ ] Real HDF5 file: open a sinogram you use on macOS, browse the tree, pick the dataset, run BM3D with defaults. The result should match the macOS build on the same file and parameters, to rounding.
 - [ ] TIFF stack: open, process, save, reopen the saved file.
+- [ ] Run BM4D on a small reconstructed volume with automatic noise estimation. Check scan and cube progress, then the estimated sigma in input units. Save the result as HDF5 and TIFF, reopen both and compare with the processed view.
 - [ ] A path with spaces and non-ASCII characters (for example `C:\Users\<you>\Données\`).
 - [ ] Start `bm3dornl.exe` from a terminal, then close the terminal: the GUI stays open.
 - [ ] Start it from a terminal again and press Ctrl+C in that terminal: the GUI stays open.

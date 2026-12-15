@@ -55,6 +55,7 @@ fn tiny_bigtiff_round_trips_through_stack_loader() {
         &Planes {
             data: data.view(),
             subtract: None,
+            info: None,
             progress: &Progress::default(),
         },
         &path,
@@ -87,6 +88,7 @@ fn hdf5_in_nested_group_round_trips_through_loader() {
         &Planes {
             data: data.view(),
             subtract: None,
+            info: None,
             progress: &Progress::default(),
         },
         &path,
@@ -100,6 +102,75 @@ fn hdf5_in_nested_group_round_trips_through_loader() {
 
 fn difference(path: PathBuf, format: SaveFormat) -> SaveRequest {
     SaveRequest::new(path, SaveDataType::Difference, format, "/data".into()).unwrap()
+}
+
+#[test]
+fn bm4d_exports_record_the_finished_run() {
+    use bm3d_core::bm4d::Bm4dOptions;
+    use hdf5_metno::types::VarLenUnicode;
+    use tiff::{decoder::Decoder, tags::Tag};
+
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let input = Volume3D::new(Array3::from_shape_fn((6, 6, 6), |(a, b, c)| {
+        ((31 * a + 23 * b + 11 * c) % 37) as f32
+    }));
+    let mut manager = crate::processing::ProcessingManager::new();
+    manager.start_bm4d(
+        input.clone(),
+        Bm4dOptions {
+            detail: 0.5,
+            search_window: Some(3),
+            ..Default::default()
+        },
+    );
+    let start = std::time::Instant::now();
+    while manager.is_processing() {
+        assert!(start.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        manager.poll_progress();
+    }
+    let result = manager.take_processed_result().unwrap();
+    let save = |kind, format: SaveFormat| {
+        let path = dir.path().join(format!("{kind:?}.{}", format.extension()));
+        let req = SaveRequest::new(path.clone(), kind, format, "/data".into()).unwrap();
+        export(req, &input, Some(&result), &Progress::default()).unwrap();
+        path
+    };
+    let path = save(SaveDataType::Processed, SaveFormat::Tiff);
+    let mut reader = Decoder::new(std::fs::File::open(path).unwrap()).unwrap();
+    let info: serde_json::Value =
+        serde_json::from_str(&reader.get_tag_ascii_string(Tag::ImageDescription).unwrap()).unwrap();
+    assert_eq!(info["method"], "BM4D");
+    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(info["detail"], 0.5);
+    assert_eq!(info["search_window"], 3);
+    assert_eq!(info["sigma_source"], "estimated");
+    assert!(info["sigma"].as_f64().unwrap() > 0.);
+    let path = save(SaveDataType::Difference, SaveFormat::Hdf5);
+    let ds = hdf5_metno::File::open(path)
+        .unwrap()
+        .dataset("data")
+        .unwrap();
+    for (name, value) in info.as_object().unwrap() {
+        let attr = ds.attr(name).unwrap();
+        if name == "output" {
+            assert_eq!(
+                attr.read_scalar::<VarLenUnicode>().unwrap().as_str(),
+                "Difference"
+            );
+        } else if let Some(text) = value.as_str() {
+            assert_eq!(attr.read_scalar::<VarLenUnicode>().unwrap().as_str(), text);
+        } else {
+            assert!((attr.read_scalar::<f64>().unwrap() - value.as_f64().unwrap()).abs() < 1e-12);
+        }
+    }
+    let path = save(SaveDataType::Original, SaveFormat::Hdf5);
+    let ds = hdf5_metno::File::open(path)
+        .unwrap()
+        .dataset("data")
+        .unwrap();
+    assert!(ds.attr_names().unwrap().is_empty());
 }
 
 #[test]
@@ -254,6 +325,7 @@ fn cancel_after_the_final_plane_publishes_the_complete_export() {
     let planes = Planes {
         data: data.view(),
         subtract: None,
+        info: None,
         progress: &progress,
     };
     let staging = request.stage().unwrap();
@@ -281,6 +353,7 @@ fn file_created_during_export_and_finished_volume_both_survive() {
     let planes = Planes {
         data: data.view(),
         subtract: None,
+        info: None,
         progress: &Progress::default(),
     };
     let staging = request.stage().unwrap();
@@ -374,6 +447,7 @@ fn replacing_the_selected_file_during_encoding_keeps_both_files() {
     let planes = Planes {
         data: data.view(),
         subtract: None,
+        info: None,
         progress: &Progress::default(),
     };
     let staging = request.stage().unwrap();
