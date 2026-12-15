@@ -52,9 +52,10 @@ seams in perpendicular views. Use Generic mode to filter a chosen plane.
 
 .. note::
 
-   **Known limitations.** At 0.5 s exposure, BM4D can remove pores smaller
-   than about 10 voxels. It can also soften fine detail inside broad noisy
-   regions. Check the original volume before measuring small features.
+   **Known limitations.** At 0.5 s exposure, BM4D can remove pores and
+   small inclusions less than about 10 voxels across in noisy regions.
+   It can also soften fine detail inside broad noisy regions.
+   Check the original volume before measuring small features.
 
 The CPU filter accepts sigma in the original data units and estimates it from
 the volume when omitted. The estimate follows changes of the noise level along
