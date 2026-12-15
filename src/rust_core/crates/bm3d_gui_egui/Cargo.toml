@@ -26,6 +26,7 @@ category = "public.app-category.graphics-design"
 copyright = "Copyright © 2024 Oak Ridge National Laboratory"
 
 [dependencies]
+serde_json = "1"
 eframe = "0.37"
 egui_plot = "0.38"
 hdf5-metno = { version = "0.15", features = ["static", "zlib"] }

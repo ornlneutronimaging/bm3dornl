@@ -526,6 +526,20 @@ mod tests {
     }
 
     #[test]
+    fn bm4d_warning_holds_the_run_until_overridden() {
+        let mut app = crate::App::default();
+        app.bm3d_params.volumetric = true;
+        app.volume = Some(Volume3D::from_input(Array3::ones((6, 6, 6))));
+        app.start_processing(Some(1), false);
+        assert!(!app.processing_manager.is_processing());
+        assert!(app.memory_warning.as_ref().unwrap().contains("crop"));
+        app.start_processing(Some(1), true);
+        assert!(app.processing_manager.is_processing());
+        assert!(app.memory_warning.is_none());
+        app.processing_manager.cancel();
+    }
+
+    #[test]
     fn cancel_during_second_detail_pass_discards_the_volume() {
         let mut manager = ProcessingManager::new();
         let data = Array3::from_shape_fn((8, 8, 8), |(z, y, x)| {

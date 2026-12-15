@@ -24,6 +24,46 @@ pub struct Bm4dOptions<F: Bm3dFloat> {
 }
 
 impl<F: Bm3dFloat> Bm4dOptions<F> {
+    /// Estimate peak bytes for streaming, including an optional in-memory destination.
+    ///
+    /// The measured streaming budget is 121% of the working volume. Wide slabs
+    /// may need more for overlapping inputs, pilot planes and accumulation.
+    /// Thread count, page residency and noise adaptation affect actual use.
+    pub fn estimated_peak_bytes(
+        self,
+        [depth, rows, cols]: [usize; 3],
+        resident_output: bool,
+    ) -> u64 {
+        let (config, _) = self.resolve();
+        let plane = (rows as u64)
+            .saturating_mul(cols as u64)
+            .saturating_mul(size_of::<F>() as u64);
+        let bytes = plane.saturating_mul(depth as u64);
+        let budget = (u128::from(bytes) * 121)
+            .div_ceil(100)
+            .min(u128::from(u64::MAX)) as u64;
+        let slab = config.slab_depth.min(depth);
+        let halo = config
+            .wiener
+            .search_window
+            .saturating_sub(1)
+            .saturating_add(config.wiener.cube_size.saturating_sub(1));
+        let pilot = slab.saturating_add(halo).saturating_mul(2).min(depth);
+        let input = slab.saturating_add(halo.saturating_mul(2)).min(depth);
+        let work = pilot
+            .saturating_add(input)
+            .saturating_add(slab.saturating_mul(2));
+        let mut peak = budget.max(plane.saturating_mul(work as u64));
+        if self.detail > 0. && self.detail < 1. {
+            peak = peak.saturating_add(plane.saturating_mul(pilot.saturating_add(slab) as u64));
+        }
+        if resident_output {
+            peak.saturating_add(bytes)
+        } else {
+            peak
+        }
+    }
+
     /// Resolve the stage parameters and automatic noise policy.
     pub fn resolve(self) -> (Bm4dConfig<F>, Bm4dAdaptation) {
         let (mut config, mut adaptation) = match self.profile {
@@ -52,6 +92,32 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peak_includes_overlap_and_resident_output() {
+        let shape = [2048, 256, 256];
+        let mib = 1 << 20;
+        let estimate = Bm4dOptions::<f32>::default().estimated_peak_bytes(shape, false);
+        assert!((619 * mib..620 * mib).contains(&estimate));
+        assert_eq!(
+            Bm4dOptions::<f32>::default().estimated_peak_bytes(shape, true),
+            estimate + 512 * mib
+        );
+        let wide = [32, 2048, 2048];
+        let mut options = Bm4dOptions::<f32>::default();
+        let one = options.estimated_peak_bytes(wide, false);
+        assert!(one > estimate);
+        options.detail = 0.5;
+        assert!(options.estimated_peak_bytes(wide, false) > one);
+        assert_eq!(
+            options.estimated_peak_bytes([usize::MAX; 3], true),
+            u64::MAX
+        );
+        assert_eq!(
+            Bm4dOptions::<f64>::default().estimated_peak_bytes(shape, false),
+            1_299_227_608
+        );
+    }
 
     #[test]
     fn detail_is_bounded_in_both_profiles() {

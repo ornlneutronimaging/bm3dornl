@@ -11,6 +11,11 @@
 - BM4D’s `detail` setting in Rust, Python and GUI Expert mode trades smoothing
   for finer structure and more grain. The default stays at zero. Intermediate
   settings run both filters and take longer (#213).
+- BM4D records the settings, noise level and software version in HDF5 and
+  TIFF exports. Python callers can request the same information with
+  `return_info=True`. The GUI shows the noise level and scan progress.
+- BM4D warns before a run that may exceed available RAM. The GUI lets you
+  choose whether to continue.
 
 ### Changed
 

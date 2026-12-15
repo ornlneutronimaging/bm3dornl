@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
-use bm3d_core::bm4d::{Bm4dOptions, bm4d_denoise_streaming_with_adaptation};
+use bm3d_core::bm4d::{Bm4dOptions, bm4d_denoise_streaming_with_info};
 use bm3d_io::VolumeWriter;
 use ndarray::s;
 
@@ -57,7 +57,7 @@ pub(super) fn filter_with_progress(
     };
     let mut scanned = 0;
     let mut written = 0;
-    let status = bm4d_denoise_streaming_with_adaptation(
+    let status = bm4d_denoise_streaming_with_info(
         source.dim(),
         &config,
         adaptation,
@@ -86,9 +86,11 @@ pub(super) fn filter_with_progress(
     if stopped.get() {
         return Ok(None);
     }
-    status?;
+    let run = status?;
     let mapped = output.finish(source.dim()).map_err(storage_error)?;
-    Ok(Some(Volume3D::new(mapped)))
+    let mut volume = Volume3D::new(mapped);
+    volume.bm4d_info = Some(bm3d_io::bm4d_metadata(options, run));
+    Ok(Some(volume))
 }
 
 #[cfg(test)]
@@ -135,8 +137,19 @@ mod tests {
                 .zip(&expected)
                 .all(|(a, b)| (a - b).abs() < 1e-4)
         );
+        let mut updates = rx.try_iter();
+        for expected in [2, 4, 6, 8] {
+            assert!(
+                matches!(updates.next(), Some(ProcessingProgress::Volume { done, total: 0 }) if done == expected)
+            );
+            assert_eq!(
+                crate::scan_label(expected, 8),
+                format!("First scan · {expected} of 8 planes")
+            );
+        }
+        assert!(crate::scan_label(10, 8).contains("total unknown"));
         assert!(
-            matches!(rx.try_iter().last(), Some(ProcessingProgress::Volume { done, total }) if done==total && total>0)
+            matches!(updates.last(), Some(ProcessingProgress::Volume { done, total }) if done==total && total>0)
         );
     }
 

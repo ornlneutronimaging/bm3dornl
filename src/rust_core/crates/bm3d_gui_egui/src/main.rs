@@ -207,6 +207,7 @@ struct App {
     bm3d_params: Bm3dParameters,
     processing_manager: ProcessingManager,
     process_after_edit: bool,
+    memory_warning: Option<String>,
     view_mode: ViewMode,
     display_mode: DisplayMode,
 
@@ -224,6 +225,14 @@ struct App {
     // Set when launched with --called-from-app: where the "Return data to
     // main application" button writes the processed volume.
     return_path: Option<PathBuf>,
+}
+
+fn scan_label(done: usize, depth: usize) -> String {
+    if done <= depth {
+        format!("First scan · {done} of {depth} planes")
+    } else {
+        format!("Scanning · {done} plane reads · total unknown")
+    }
 }
 
 impl Default for App {
@@ -244,6 +253,7 @@ impl Default for App {
             bm3d_params: Bm3dParameters::default(),
             processing_manager: ProcessingManager::default(),
             process_after_edit: false,
+            memory_warning: None,
             view_mode: ViewMode::default(),
             display_mode: DisplayMode::default(),
             save_dialog: SaveDialog::default(),
@@ -386,6 +396,7 @@ impl App {
         }
 
         self.volume = Some(volume);
+        self.memory_warning = None;
         self.processed_volume = None;
         self.slice_viewer.reset();
         self.compare_view.reset();
@@ -470,7 +481,7 @@ impl App {
             && self.hdf5_tree.is_none()
     }
 
-    fn start_processing(&mut self) {
+    fn start_processing(&mut self, available: Option<u64>, run_anyway: bool) {
         if self
             .bm3d_params
             .validation_error(self.volume.as_ref())
@@ -481,7 +492,24 @@ impl App {
         }
         if let Some(vol) = &self.volume {
             self.error = None;
+            self.memory_warning = None;
             if self.bm3d_params.volumetric {
+                let peak = self
+                    .bm3d_params
+                    .volume_options
+                    .estimated_peak_bytes(vol.original_shape(), false);
+                if !run_anyway && available.is_none_or(|bytes| peak > bytes) {
+                    let gib = |bytes: u64| bytes as f64 / (1_u64 << 30) as f64;
+                    let capacity = available.map_or_else(
+                        || "available RAM unknown".into(),
+                        |n| format!("{:.2} GiB available", gib(n)),
+                    );
+                    self.memory_warning = Some(format!(
+                        "BM4D may need {:.2} GiB of RAM ({capacity}). Try a smaller crop or a machine with more RAM.",
+                        gib(peak)
+                    ));
+                    return;
+                }
                 self.processing_manager
                     .start_bm4d(vol.clone(), self.bm3d_params.volume_options);
                 return;
@@ -561,7 +589,9 @@ impl App {
                         .animate(false),
                 );
             } else if self.bm3d_params.volumetric {
-                ui.label(format!("Scanning · {done} plane reads"));
+                if let Some(vol) = &self.volume {
+                    ui.label(scan_label(done, vol.original_shape()[0]));
+                }
             } else {
                 ui.label("Preparing slices…");
             }
@@ -582,7 +612,30 @@ impl App {
             let shortcut =
                 self.can_start_job() && ui.input_mut(|i| i.consume_shortcut(&PROCESS_SHORTCUT));
             let editing = ui.ctx().text_edit_focused();
-            self.bm3d_params.show(ui, self.volume.as_ref());
+            if self.bm3d_params.show(ui, self.volume.as_ref()) {
+                self.memory_warning = None;
+            }
+            if self.bm3d_params.volumetric
+                && let Some(info) = self
+                    .processed_volume
+                    .as_ref()
+                    .and_then(|v| v.bm4d_info.as_ref())
+                && let Some(sigma) = info["sigma"].as_f64()
+            {
+                let source = if info["sigma_source"] == "estimated" {
+                    "Estimated"
+                } else {
+                    "Supplied"
+                };
+                let value = if sigma == 0.0 || (1e-3..1e6).contains(&sigma) {
+                    egui::emath::format_with_decimals_in_range(sigma, 0..=5)
+                } else {
+                    format!("{sigma:.4e}")
+                };
+                ui.label(format!(
+                    "Last result · {source} sigma {value} (input units)"
+                ));
+            }
             ui.add_space(8.0);
             match self.processing_manager.state() {
                 ProcessingState::Completed => {
@@ -600,21 +653,39 @@ impl App {
             if let Some(message) = &error {
                 ui.label(message);
             }
-            let clicked = ui
-                .add_enabled(
-                    error.is_none() && self.can_start_job(),
-                    egui::Button::new("Process"),
-                )
-                .on_hover_text(format!("Run the selected method ({process_hint})"))
-                .clicked();
-            if (clicked || shortcut) && editing {
+            let override_requested = if let Some(message) = &self.memory_warning {
+                ui.label(message);
+                let proceed = ui
+                    .add_enabled(self.can_start_job(), egui::Button::new("Run anyway"))
+                    .clicked();
+                if ui.button("Cancel").clicked() {
+                    self.memory_warning = None;
+                }
+                proceed
+            } else {
+                false
+            };
+            let clicked = self.memory_warning.is_none()
+                && ui
+                    .add_enabled(
+                        error.is_none() && self.can_start_job(),
+                        egui::Button::new("Process"),
+                    )
+                    .on_hover_text(format!("Run the selected method ({process_hint})"))
+                    .clicked();
+            if (clicked || shortcut || override_requested) && editing {
                 // Numeric editors commit on the pass that observes focus loss.
                 self.process_after_edit = true;
                 ui.ctx()
                     .request_discard("Commit the active parameter before processing");
                 ui.ctx().request_repaint();
-            } else if pending || clicked || shortcut {
-                self.start_processing();
+            } else if pending || clicked || shortcut || override_requested {
+                let available = if self.bm3d_params.volumetric {
+                    bm3d_io::available_memory()
+                } else {
+                    None
+                };
+                self.start_processing(available, override_requested);
                 ui.ctx().request_repaint();
             }
         }

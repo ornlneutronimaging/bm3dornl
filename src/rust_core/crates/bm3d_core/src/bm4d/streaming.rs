@@ -88,9 +88,31 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     adaptation: Bm4dAdaptation,
     progress: Option<&ProgressCallback<'_>>,
+    read: impl FnMut(Range<usize>) -> Result<Array3<F>, String>,
+    write: impl FnMut(Range<usize>, Array3<F>) -> Result<(), String>,
+) -> Result<(), String> {
+    bm4d_denoise_streaming_with_info(shape, config, adaptation, progress, read, write).map(|_| ())
+}
+
+/// Full-resolution noise and settings for a completed BM4D run.
+pub struct Bm4dRun<F: Bm3dFloat> {
+    /// Global noise standard deviation in input intensity units.
+    pub sigma: f64,
+    /// Primary stage settings, absent when the input passed through unchanged.
+    pub primary: Option<Bm4dConfig<F>>,
+    /// Additional Wiener cube edge for a blend of both detail endpoints.
+    pub fine_wiener_cube_size: Option<usize>,
+}
+
+/// Stream BM4D and return the noise level and adapted full-resolution parameters.
+pub fn bm4d_denoise_streaming_with_info<F: Bm3dFloat>(
+    shape: (usize, usize, usize),
+    config: &Bm4dConfig<F>,
+    adaptation: Bm4dAdaptation,
+    progress: Option<&ProgressCallback<'_>>,
     mut read: impl FnMut(Range<usize>) -> Result<Array3<F>, String>,
     mut write: impl FnMut(Range<usize>, Array3<F>) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<Bm4dRun<F>, String> {
     config.validate()?;
     let (depth, rows, cols) = shape;
     let len = depth
@@ -133,12 +155,18 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
         }
         Ok(slab)
     };
+    let mut run = Bm4dRun {
+        sigma: config.sigma.to_f64().unwrap(),
+        primary: None,
+        fine_wiener_cube_size: None,
+    };
     if min == max {
         for planes in slabs(depth, slab_depth) {
             let slab = read(planes.clone())?;
             write(planes, slab)?;
         }
-        return report_progress(progress, total, total);
+        report_progress(progress, total, total)?;
+        return Ok(run);
     }
     let mut noise = if config.sigma > F::zero() {
         NoiseProfile::white(
@@ -162,7 +190,12 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             let slab = read(planes.clone())?;
             write(planes, slab)?;
         }
-        return report_progress(progress, total, total);
+        report_progress(progress, total, total)?;
+        return Ok(run);
+    }
+
+    if config.sigma == F::zero() {
+        run.sigma = noise.sigma_global.to_f64().unwrap() * span.to_f64().unwrap();
     }
 
     let mixed = config.detail > 0.0 && config.detail < 1.0;
@@ -174,11 +207,13 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
         cfg.adapted_for_noise(noise.sigma_global, shape, noise.colored, adaptation)
     };
     let adapted = adapt(&endpoint);
+    run.primary = Some(adapted);
     let mut extra = if mixed {
         let fine = adapt(&Bm4dConfig {
             detail: 1.0,
             ..*config
         });
+        run.fine_wiener_cube_size = Some(fine.wiener.cube_size);
         Some(FinePass::new(
             shape,
             fine,
@@ -297,7 +332,8 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
             write(planes, finite_estimate(result)?)?;
         }
     }
-    report_progress(progress, total, total)
+    report_progress(progress, total, total)?;
+    Ok(run)
 }
 
 fn slabs(depth: usize, slab_depth: usize) -> impl Iterator<Item = Range<usize>> {

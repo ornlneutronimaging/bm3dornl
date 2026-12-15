@@ -1,8 +1,59 @@
 use std::fs::File;
 use std::io::{self, Write};
 
+use bm3d_core::{
+    Bm3dFloat,
+    bm4d::{Bm4dOptions, Bm4dProfile, Bm4dRun},
+};
 use memmap2::Mmap;
 use ndarray::ArrayView3;
+use serde_json::{Value, json};
+
+/// Available physical memory in bytes, if the operating system reports it.
+pub fn available_memory() -> Option<u64> {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+    (system.total_memory() > 0).then(|| system.available_memory())
+}
+
+/// Record user settings and the full-resolution parameters chosen during filtering.
+pub fn bm4d_metadata<F: Bm3dFloat>(options: Bm4dOptions<F>, run: Bm4dRun<F>) -> Value {
+    let (config, _) = options.resolve();
+    let mut info = json!({
+        "method": "BM4D",
+        "version": env!("CARGO_PKG_VERSION"),
+        "precision": if size_of::<F>() == 4 { "float32" } else { "float64" },
+        "profile": match options.profile { Bm4dProfile::Normal => "normal", Bm4dProfile::Modified => "modified" },
+        "detail": options.detail,
+        "sigma": run.sigma,
+        "sigma_source": if config.sigma == F::zero() { "estimated" } else { "supplied" },
+        "sigma_units": "input intensity",
+        "signal_range": options.signal_range.and_then(|v| v.to_f64()),
+        "threshold": options.threshold.and_then(|v| v.to_f64()),
+        "cube_size": options.cube_size,
+        "search_window": options.search_window,
+        "max_matches": options.max_matches,
+        "step_size": config.hard.step_size,
+        "slab_depth": config.slab_depth,
+    });
+    for value in info.as_object_mut().unwrap().values_mut() {
+        if value.is_null() {
+            *value = json!("auto");
+        }
+    }
+    if let Some(params) = run.primary {
+        info["hard_cube_size"] = json!(params.hard.cube_size);
+        info["wiener_cube_size"] = json!(params.wiener.cube_size);
+        info["hard_max_matches"] = json!(params.hard.max_matches);
+        info["wiener_max_matches"] = json!(params.wiener.max_matches);
+        info["effective_threshold"] = json!(params.threshold.to_f64());
+        info["effective_search_window"] = json!(params.hard.search_window);
+    }
+    if let Some(size) = run.fine_wiener_cube_size {
+        info["fine_wiener_cube_size"] = json!(size);
+    }
+    info
+}
 
 /// Private, sequential float32 storage in axis-0 order.
 pub struct VolumeWriter {
@@ -50,6 +101,16 @@ impl MappedVolume {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_volume_survives_writer_close() {
+        let mut writer = VolumeWriter::new().unwrap();
+        writer.append(&[1., 2.]).unwrap();
+        writer.append(&[3., 4.]).unwrap();
+        let mapped = writer.finish((2, 1, 2)).unwrap();
+        assert_eq!(mapped.view()[[1, 0, 1]], 4.);
+        assert_eq!(mapped.view().as_slice().unwrap(), &[1., 2., 3., 4.]);
+    }
 
     #[test]
     fn rejects_incomplete_output() {

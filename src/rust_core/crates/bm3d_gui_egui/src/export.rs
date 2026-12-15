@@ -126,10 +126,14 @@ fn export(
 ) -> Outcome {
     let mut data = original.raw_data();
     let mut subtract = None;
+    let mut info = None;
     if request.data_type != SaveDataType::Original {
-        let result = processed
-            .ok_or("No processed volume available.")?
-            .raw_data();
+        let volume = processed.ok_or("No processed volume available.")?;
+        info = volume.bm4d_info.clone();
+        if let Some(metadata) = &mut info {
+            metadata["output"] = request.data_type.name().into();
+        }
+        let result = volume.raw_data();
         if result.dim() != data.dim() {
             return Err("The volumes have different shapes.".into());
         }
@@ -141,6 +145,7 @@ fn export(
     }
     let planes = Planes {
         data,
+        info: info.as_ref(),
         subtract,
         progress,
     };
@@ -154,6 +159,7 @@ fn export(
 
 struct Planes<'a> {
     data: ArrayView3<'a, f32>,
+    info: Option<&'a serde_json::Value>,
     subtract: Option<ArrayView3<'a, f32>>,
     progress: &'a Progress,
 }
@@ -225,14 +231,52 @@ where
     let height = u32::try_from(height).map_err(|_| "TIFF height exceeds u32 limit")?;
     planes.write(|index, plane| {
         let page = plane.as_standard_layout();
-        encoder
-            .write_image::<Gray32Float>(
-                width,
-                height,
-                page.as_slice().ok_or("Non-contiguous TIFF page")?,
-            )
+        let mut image = encoder
+            .new_image::<Gray32Float>(width, height)
+            .map_err(|e| e.to_string())?;
+        if index == 0
+            && let Some(info) = planes.info
+        {
+            image
+                .encoder()
+                .write_tag(tiff::tags::Tag::ImageDescription, info.to_string().as_str())
+                .map_err(|e| format!("Failed to write TIFF metadata: {e}"))?;
+        }
+        image
+            .write_data(page.as_slice().ok_or("Non-contiguous TIFF page")?)
             .map_err(|e| format!("Failed to write TIFF page {index}: {e}"))
     })
+}
+
+fn write_attributes(
+    dataset: &hdf5_metno::Dataset,
+    info: &serde_json::Value,
+) -> hdf5_metno::Result<()> {
+    use hdf5_metno::types::VarLenUnicode;
+    for (name, value) in info.as_object().ok_or("Expected BM4D settings")? {
+        if let Some(n) = value.as_u64() {
+            dataset
+                .new_attr::<u64>()
+                .create(name.as_str())?
+                .write_scalar(&n)?;
+        } else if let Some(n) = value.as_f64() {
+            dataset
+                .new_attr::<f64>()
+                .create(name.as_str())?
+                .write_scalar(&n)?;
+        } else {
+            let text = value
+                .as_str()
+                .ok_or("Invalid BM4D attribute")?
+                .parse::<VarLenUnicode>()
+                .map_err(|e| e.to_string())?;
+            dataset
+                .new_attr::<VarLenUnicode>()
+                .create(name.as_str())?
+                .write_scalar(&text)?;
+        }
+    }
+    Ok(())
 }
 
 fn save_as_hdf5(planes: &Planes<'_>, path: &Path, dataset_path: &str) -> Result<(), String> {
@@ -259,6 +303,10 @@ fn save_as_hdf5(planes: &Planes<'_>, path: &Path, dataset_path: &str) -> Result<
         .shape(planes.data.dim())
         .create(dataset_path)
         .map_err(|e| format!("Failed to create dataset: {e}"))?;
+    if let Some(info) = planes.info {
+        write_attributes(&dataset, info)
+            .map_err(|e| format!("Failed to write HDF5 metadata: {e}"))?;
+    }
     planes.write(|index, plane| {
         dataset
             .write_slice(plane.as_standard_layout().view(), (index, .., ..))
