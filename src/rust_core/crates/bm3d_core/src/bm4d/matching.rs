@@ -226,6 +226,38 @@ pub(super) struct TilePrethreshold<F> {
 }
 
 impl<F: Bm3dFloat> TilePrethreshold<F> {
+    fn metadata_bytes(len: usize) -> usize {
+        size_of::<u8>()
+            + size_of::<F>().max(1)
+            + size_of::<usize>()
+            + if len <= 64 { size_of::<u64>() } else { 0 }
+    }
+
+    pub(super) fn estimated_bytes(
+        tile: [usize; 3],
+        shape: [usize; 3],
+        radius: usize,
+        size: usize,
+    ) -> u64 {
+        // Both the references reaching the tile and their candidates span a search radius.
+        let overlap = radius
+            .saturating_mul(4)
+            .saturating_add(size.saturating_sub(1));
+        let origins = tile
+            .into_iter()
+            .zip(shape)
+            .fold(1_usize, |count, (span, extent)| {
+                let available = extent.saturating_sub(size).saturating_add(1);
+                count.saturating_mul(span.saturating_add(overlap).min(available))
+            });
+        let len = size.saturating_pow(3);
+        // The table reserves at least one coefficient per origin, even for unit cubes.
+        let ac = len.saturating_sub(1).max(1).saturating_mul(size_of::<F>());
+        let table = origins.saturating_mul(Self::metadata_bytes(len).saturating_add(ac));
+        let work = len.saturating_add(size).saturating_mul(size_of::<F>());
+        table.min(MAX_TILE_CACHE_BYTES).saturating_add(work) as u64
+    }
+
     pub fn new(
         volume_shape: &[usize],
         references: [&[usize]; 3],
@@ -260,14 +292,7 @@ impl<F: Bm3dFloat> TilePrethreshold<F> {
         let dims = [0, 1, 2].map(|axis| last[axis] - start[axis] + 1);
         let len = size.pow(3);
         let elem_bytes = std::mem::size_of::<F>().max(1);
-        let meta_per_origin = 1
-            + elem_bytes
-            + if len <= 64 {
-                std::mem::size_of::<u64>()
-            } else {
-                0
-            }
-            + std::mem::size_of::<usize>();
+        let meta_per_origin = Self::metadata_bytes(len);
         let total = dims[0]
             .checked_mul(dims[1])
             .and_then(|n| n.checked_mul(dims[2]));

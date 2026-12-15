@@ -43,9 +43,15 @@ fn worker_bytes<F: Bm3dFloat>(
                     let len = span.saturating_add(halo.saturating_mul(2)).min(extent);
                     bytes.saturating_mul((len as u64).saturating_add(1))
                 });
-        super::cache::CubeCache::<F>::fixed_bytes(size)
+        let wiener = super::cache::CubeCache::<F>::fixed_bytes(size)
             .saturating_mul(2)
-            .saturating_add(sums)
+            .saturating_add(sums);
+        let hard_size = config.hard.cube_size;
+        let tile = super::tiling::tile_shape_bound(slab, config.hard.step_size, hard_size, radius);
+        let hard = super::cache::CubeCache::<F>::fixed_bytes(hard_size).saturating_add(
+            super::matching::TilePrethreshold::<F>::estimated_bytes(tile, shape, radius, hard_size),
+        );
+        hard.max(wiener)
     } else {
         0
     };
@@ -135,9 +141,15 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
         );
         let accumulators = batch.saturating_mul(size_of::<(F, F)>() as u64);
         let shape = [depth, rows, cols];
+        let mixed = self.detail > 0. && self.detail < 1.;
+        let worker_depth = if mixed && multiscale {
+            super::pyramid::max_pass_depth(depth, slab)
+        } else {
+            slab
+        };
         let workers = super::tiling::active_workers(
             shape,
-            slab,
+            worker_depth,
             config.hard.step_size,
             config.hard.cube_size,
             radius,
@@ -156,7 +168,7 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
                 .saturating_add(scratch)
                 .saturating_add(correction),
         );
-        if self.detail > 0. && self.detail < 1. {
+        if mixed {
             peak = peak.saturating_add(plane.saturating_mul(pilot.saturating_add(slab) as u64));
         }
         if resident_output {
@@ -194,6 +206,36 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peak_counts_the_larger_of_hard_and_wiener_caches() {
+        let mut options = Bm4dOptions::<f32> {
+            sigma: Some(1.0),
+            signal_range: Some(1.0),
+            cube_size: Some(8),
+            max_matches: Some(2),
+            slab_depth: Some(24),
+            ..Default::default()
+        };
+        let peak = options.peak_for_threads([24; 3], false, 1);
+        assert!((10 << 20..11 << 20).contains(&peak));
+        options.max_matches = Some(1);
+        assert!(options.peak_for_threads([24; 3], false, 1) < 1 << 20);
+    }
+
+    #[test]
+    fn mixed_detail_counts_workers_on_the_last_recomposed_range() {
+        let options = Bm4dOptions::<f32> {
+            detail: 0.5,
+            ..Default::default()
+        };
+        // Nine tiles per z block. The 33-plane final range spans two blocks.
+        let peak = |depth, threads| options.peak_for_threads([depth, 128, 128], false, threads);
+        assert!(peak(64, 18) > peak(64, 9));
+        assert_eq!(peak(64, 18), peak(64, 32));
+        assert_eq!(peak(63, 18), peak(63, 9));
+        assert!(peak(65, 18) > peak(65, 9));
+    }
 
     #[test]
     fn peak_counts_caches_only_for_active_workers_with_matching() {

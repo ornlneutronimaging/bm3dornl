@@ -93,6 +93,27 @@ def test_bm4d_one_batch_warns_with_mapped_output(monkeypatch, tmp_path):
             bm4d_denoise(x, sigma=1.0, out=out)
 
 
+def test_bm4d_memory_warning_for_prethreshold_table(monkeypatch, tmp_path):
+    x = np.linspace(0, 1, 24**3, dtype=np.float32).reshape((24,) * 3)
+    out = np.memmap(tmp_path / "out", mode="w+", dtype=x.dtype, shape=x.shape)
+    monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 6 << 20)
+    monkeypatch.setattr(
+        bm3d_rust, "bm4d_denoise_3d", lambda *a, **kw: pytest.fail("started filtering")
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with pytest.raises(RuntimeWarning, match="BM4D.*available"):
+            bm4d_denoise(
+                x,
+                sigma=1,
+                signal_range=1,
+                cube_size=8,
+                max_matches=2,
+                slab_depth=24,
+                out=out,
+            )
+
+
 def test_bm4d_memory_warning_for_large_groups(monkeypatch):
     x = np.linspace(0, 1e-6, 64**3, dtype=np.float32).reshape((64,) * 3)
     monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 128 << 20)
