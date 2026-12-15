@@ -38,6 +38,23 @@ const BM3D_2007: Reference = Reference {
     url: "https://doi.org/10.1109/TIP.2007.901238",
 };
 
+const BM4D_2013: Reference = Reference {
+    citation: "Maggioni, Katkovnik, Egiazarian & Foi (2013), IEEE Trans. Image Process. 22(1)",
+    title: "Nonlocal transform-domain filter for volumetric data denoising and reconstruction",
+    url: "https://doi.org/10.1109/TIP.2012.2210725",
+};
+
+pub(super) fn show_bm4d_reference(ui: &mut egui::Ui) {
+    BM4D_2013.show(ui);
+}
+
+impl Reference {
+    fn show(&self, ui: &mut egui::Ui) {
+        ui.hyperlink_to(self.citation, self.url)
+            .on_hover_text(format!("{}\n{}", self.title, self.url));
+    }
+}
+
 const CORRELATED_NOISE_2020: Reference = Reference {
     citation: "Mäkinen, Azzari & Foi (2020), IEEE Trans. Image Process. 29",
     title: "Collaborative Filtering of Correlated Noise: Exact Transform-Domain Variance \
@@ -196,8 +213,7 @@ pub fn show_method_info(ui: &mut egui::Ui, mode: RingRemovalMode) {
             for reference in info.references {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("•");
-                    ui.hyperlink_to(reference.citation, reference.url)
-                        .on_hover_text(format!("{}\n{}", reference.title, reference.url));
+                    reference.show(ui);
                 });
             }
         });

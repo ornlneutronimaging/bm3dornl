@@ -94,8 +94,10 @@ features near noisy columns can be smoothed away. Test a representative
 crop before a long CPU run. A crop can change the noise estimate and the
 number of scales. See :doc:`api` for disk-backed output and cancellation.
 
-If a pore or crack disappears into the removed signal, try increasing
-``detail`` and compare the same crop at a fixed display range.
+Start with the default ``detail=0``. If fine structures look too smooth,
+compare higher settings on the same crop at a fixed display range.
+Increasing ``detail`` can leave more grain and does not guarantee that
+small pores will survive. See :ref:`known limitations <bm4d-limits>`.
 
 .. code-block:: python
 

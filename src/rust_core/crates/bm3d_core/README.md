@@ -9,6 +9,7 @@ This pure Rust crate implements block-matching and three-dimensional filtering
 
 ## Features
 
+- **BM4D:** Denoise reconstructed volumes across all three axes.
 - **Generic float support:** Use `f32` or `f64` through the `Bm3dFloat` trait.
 - **Streak removal:** Target vertical artifacts in neutron and X-ray imaging.
 - **Multiscale processing:** Process streaks wider than one scale can capture.
@@ -21,7 +22,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-bm3d_core = "0.10.0"
+bm3d_core = "0.14.0"
 ```
 
 ## Quick Start
@@ -50,6 +51,7 @@ let denoised = bm3d_ring_artifact_removal(image.view(), RingRemovalMode::Streak,
 
 ### High-Level Functions
 
+- `bm4d::bm4d_denoise` - Denoise a 3D volume
 - `bm3d_ring_artifact_removal` - Denoise a 2D image or remove sinogram streaks
 - `multiscale_bm3d_streak_removal` - Multiscale processing for wide streaks
 
@@ -79,6 +81,7 @@ The implementation uses:
 
 ## References
 
+- Maggioni, M., Katkovnik, V., Egiazarian, K., & Foi, A. (2013). Nonlocal transform-domain filter for volumetric data denoising and reconstruction. *IEEE TIP*, 22(1), 119–133. https://doi.org/10.1109/TIP.2012.2210725
 - Dabov, K., Foi, A., Katkovnik, V., & Egiazarian, K. (2007). Image denoising by sparse 3D transform-domain collaborative filtering. *IEEE TIP*.
 - Mäkinen, Y., Azzari, L., & Foi, A. (2020). Collaborative filtering of correlated noise: Exact transform-domain variance for improved shrinkage and patch matching. *IEEE TIP*, 29. https://doi.org/10.1109/TIP.2020.3014721
 - Mäkinen, Y., Marchesini, S., & Foi, A. (2021). Ring artifact reduction via multiscale nonlocal collaborative filtering of spatially correlated noise. *J. Synchrotron Rad.*, 28(3). https://doi.org/10.1107/S1600577521001910

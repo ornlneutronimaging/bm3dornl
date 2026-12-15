@@ -2,6 +2,7 @@ cff-version: 1.2.0
 message: If you use this software, please cite the paper below.
 title: "BM3DORNL"
 type: software
+version: "0.14.0"
 license: MIT
 repository-code: "https://github.com/ornlneutronimaging/bm3dornl"
 url: "https://bm3dornl.readthedocs.io"
@@ -51,3 +52,22 @@ preferred-citation:
   year: 2026
   month: 10
   doi: "10.21105/joss.11132"
+references:
+  - type: article
+    authors:
+      - family-names: Maggioni
+        given-names: Matteo
+      - family-names: Katkovnik
+        given-names: Vladimir
+      - family-names: Egiazarian
+        given-names: Karen
+      - family-names: Foi
+        given-names: Alessandro
+    title: "Nonlocal transform-domain filter for volumetric data denoising and reconstruction"
+    journal: "IEEE Transactions on Image Processing"
+    volume: 22
+    issue: 1
+    start: 119
+    end: 133
+    year: 2013
+    doi: "10.1109/TIP.2012.2210725"

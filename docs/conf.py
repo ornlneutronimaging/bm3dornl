@@ -1,11 +1,14 @@
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 sys.path.insert(0, os.path.abspath("../src"))
 
 project = "bm3dornl"
+with (Path(__file__).resolve().parents[1] / "pyproject.toml").open("rb") as manifest:
+    release = version = tomllib.load(manifest)["project"]["version"]
 copyright = "2025, ORNL Neutron Imaging"
 author = "Chen Zhang"
 

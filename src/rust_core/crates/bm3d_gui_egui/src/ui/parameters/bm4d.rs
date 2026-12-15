@@ -14,6 +14,7 @@ pub(super) fn show(
         ui.label("Best for nearly cubic voxels and Gaussian noise. For independent slices use Generic. Check weak detail near noisy columns in Compare.");
         ui.label("Detecting noisy columns requires at least 88 slices along the first axis and enough active blocks. A positive sigma skips detection.");
         ui.label("CPU filtering can be slow. Temporary storage holds the input and result.");
+        crate::ui::method_info::show_bm4d_reference(ui);
     });
     if shape.is_some_and(|s| s[0] < 88) && options.sigma.unwrap_or_default() == 0.0 {
         ui.label("This volume has fewer than 88 slices along its first axis, so BM4D runs without column-noise detection.");

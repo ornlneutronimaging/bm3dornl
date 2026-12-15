@@ -3,7 +3,7 @@ BM3D ORNL Documentation
 
 BM3DORNL denoises reconstructed volumes and removes detector streaks from
 neutron-imaging sinograms before reconstruction. Use :doc:`generic-volume`
-for random noise in image slices or the :doc:`tutorial` for streaks that
+for noise in reconstructed volumes or the :doc:`tutorial` for streaks that
 would otherwise appear as rings in the reconstruction.
 
 Both workflows are available in Python and in the standalone :doc:`gui`.
@@ -13,6 +13,7 @@ Both workflows are available in Python and in the standalone :doc:`gui`.
 Features
 --------
 
+- **BM4D:** Denoise reconstructed volumes across all three axes.
 - **Generic denoising:** Reduce white noise within reconstructed image planes.
 - **Streak removal:** Remove detector streaks from sinograms before reconstruction.
 - **Stack processing:** Filter reconstructed volumes and sinogram stacks one plane at a time.
@@ -88,6 +89,11 @@ Cite the software using the Zenodo concept DOI
 `10.5281/zenodo.18226145 <https://doi.org/10.5281/zenodo.18226145>`_
 (all versions) and the JOSS paper
 `10.21105/joss.11132 <https://doi.org/10.21105/joss.11132>`_.
+
+For BM4D, also cite M. Maggioni, V. Katkovnik, K. Egiazarian and A. Foi,
+`Nonlocal transform-domain filter for volumetric data denoising and reconstruction
+<https://doi.org/10.1109/TIP.2012.2210725>`_,
+*IEEE Transactions on Image Processing* 22(1), 119–133 (2013).
 
 Indices and tables
 ==================

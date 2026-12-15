@@ -1,28 +1,47 @@
 # Changelog
 
-## Unreleased
+## 0.14.0 - 2026-12-15
 
 ### Added
 
-- BM4D denoises reconstructed volumes across all three axes in Python and the
-  GUI, with automatic noise estimation, slab processing, progress and cancellation.
-  Column-noise detection requires at least 88 planes along axis 0. BM4D still
-  denoises shorter volumes without that detection.
+- BM4D denoises reconstructed volumes across all three axes. Rust offers
+  reference and parallel filters, and Python exposes `bm4d_denoise` (#199, #203).
+- BM4D processes volumes in slabs and supports memory-mapped NumPy input
+  and output (#204).
+- BM4D estimates spatially varying and correlated noise. With fewer than
+  88 planes along axis 0, filtering runs without column-noise detection (#207).
+- The GUI offers BM4D under **Method**. Both the GUI and Python report
+  progress and support cancellation (#208).
+- GUI saves run in the background and can be cancelled between planes. If
+  another file appears at the destination or replaces the selected file,
+  the GUI saves the export separately (#208).
 - BM4D’s `detail` setting in Rust, Python and GUI Expert mode trades smoothing
-  for finer structure and more grain. The default stays at zero. Intermediate
+  for finer structure and more grain. The default is zero. Intermediate
   settings run both filters and take longer (#213).
+- The volume denoising guide explains how to choose a processing axis
+  and set sigma in Python and the GUI (#201).
 
 ### Changed
 
 - GUI histograms show raw counts with optional peak normalization and log
   scaling. Window markers and 95%, 98% and 99% display intervals help inspect
   contrast. The difference view defaults to the 95th percentile of absolute
-  differences (#194).
+  differences (#202).
+- The GUI labels sigma in fractions of the slice range for Generic and
+  Streak and in log-data units for Multiscale Streak. Generic warns that
+  Auto estimates streak noise (#200).
 
 ### Fixed
 
-- BM4D reduces errors in automatic noise estimates for hard-edged
-  multi-level volumes and smooth signals (#212).
+- BM4D reduces errors in automatic noise estimates near flat regions,
+  smooth gradients and boundaries between materials (#209, #212).
+- Python validates BM4D `detail` values. The GUI applies pending edits
+  before processing or leaving Expert mode and labels the slider for
+  screen readers (#214).
+
+### Internal
+
+- CI runs GUI and I/O tests and checks that the GUI compiles on Windows (#211).
 
 ## 0.13.0 - 2026-12-07
 

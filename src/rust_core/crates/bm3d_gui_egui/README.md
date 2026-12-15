@@ -1,7 +1,8 @@
 # BM3D GUI
 
-Denoise reconstructed volumes with Generic mode or remove ring-producing streaks
-from neutron-imaging sinograms. For slice orientation and noise settings, see
+Denoise reconstructed volumes across all three axes with BM4D or slice by slice
+with Generic BM3D. Use the streak modes to remove ring-producing streaks from
+neutron-imaging sinograms. For slice orientation and noise settings, see
 `docs/generic-volume.rst` in the bm3dornl source tree.
 
 ## Installation
