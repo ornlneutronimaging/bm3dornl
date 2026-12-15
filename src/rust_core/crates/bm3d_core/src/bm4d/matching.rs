@@ -301,7 +301,8 @@ impl<F: Bm3dFloat> TilePrethreshold<F> {
         if let (Some(total), Some(mbytes)) = (total, meta_bytes)
             && mbytes <= byte_budget / 2
         {
-            let max_vals = (byte_budget - mbytes) / elem_bytes;
+            let dense = total.saturating_mul(len.saturating_sub(1).max(1));
+            let max_vals = dense.min((byte_budget - mbytes) / elem_bytes);
             let mask_len = if len <= 64 { total } else { 0 };
             let init_cap = total.min(max_vals);
             Self {
@@ -344,6 +345,20 @@ impl<F: Bm3dFloat> TilePrethreshold<F> {
             + (x - self.start[2])
     }
 
+    fn reserve_ac(&mut self, count: usize) -> bool {
+        let required = self.vals.len().saturating_add(count);
+        if required > self.max_vals {
+            return false;
+        }
+        let capacity = self.vals.capacity();
+        if required > capacity {
+            // Geometric growth must fit the table budget even when the last entry fits.
+            let target = capacity.saturating_mul(2).clamp(required, self.max_vals);
+            self.vals.reserve_exact(target - self.vals.len());
+        }
+        true
+    }
+
     /// Populate `idx` on first visit; returns true if `self.work` holds the fresh coefficients.
     #[inline]
     fn ensure(
@@ -373,7 +388,7 @@ impl<F: Bm3dFloat> TilePrethreshold<F> {
                 }
             }
             let needed = mask.count_ones() as usize;
-            if self.vals.len().saturating_add(needed) <= self.max_vals {
+            if self.reserve_ac(needed) {
                 self.offsets[idx] = self.vals.len();
                 self.masks[idx] = mask;
                 for &val in self.work.iter().skip(1) {
@@ -387,7 +402,7 @@ impl<F: Bm3dFloat> TilePrethreshold<F> {
             }
         } else {
             let needed = self.len.saturating_sub(1);
-            if self.vals.len().saturating_add(needed) <= self.max_vals {
+            if self.reserve_ac(needed) {
                 self.offsets[idx] = self.vals.len();
                 self.vals.extend_from_slice(&self.work[1..]);
                 self.ready[idx] = 1;
@@ -1000,6 +1015,28 @@ mod tests {
     }
 
     #[test]
+    fn prethreshold_capacity_stays_within_the_table_budget() {
+        let volume = Array3::<f32>::ones((8, 8, 11));
+        let spatial = dct(8);
+        let field = SpatialNoiseField::unit();
+        let ctx = test_ctx(
+            &spatial,
+            &[1.0; 8],
+            &field,
+            &[1.0; 512],
+            &[[[0.0; 5]; 5]; 5],
+        );
+        let references = [&[0][..], &[0][..], &[0, 3][..]];
+        let mut table = TilePrethreshold::with_byte_budget(volume.shape(), references, 0, 8, 7000);
+        for x in 0..4 {
+            table.ensure(x, volume.view(), [0, 0, x], &ctx);
+        }
+        assert_eq!(table.ready, [1, 1, 1, 2]);
+        assert_eq!(table.vals.len(), 3 * 511);
+        assert!(table.vals.capacity() <= table.max_vals);
+    }
+
+    #[test]
     fn dc_only_cache_fallback_recomputes_ac_and_matches_oracle() {
         let volume = Array3::from_shape_fn((6, 6, 8), |(z, y, x)| {
             ((z * 19 + y * 37 + x * 11) as f64 * 0.7).sin()
@@ -1042,6 +1079,7 @@ mod tests {
                 &mut origins,
             );
             assert!(table.ready.contains(&2));
+            assert!(table.vals.capacity() <= table.max_vals);
             assert_eq!(
                 origins,
                 group_origins(
