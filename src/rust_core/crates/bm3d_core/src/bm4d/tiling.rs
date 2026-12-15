@@ -7,8 +7,8 @@ use crate::Bm3dFloat;
 const TILE_REFERENCES: [usize; 3] = [8, 16, 16];
 const SHORT_SLAB: usize = 32;
 
-pub(super) fn batch_size() -> usize {
-    4 * rayon::current_num_threads()
+pub(super) fn batch_size(threads: usize) -> usize {
+    4 * threads
 }
 
 fn z_references(radius: usize, depth: usize) -> usize {
@@ -25,6 +25,7 @@ pub(super) fn batch_voxel_bound(
     step: usize,
     size: usize,
     radius: usize,
+    threads: usize,
 ) -> u64 {
     // The last reference may extend one cube past the final regular interval.
     let span = |count: usize| (count - 1).saturating_mul(step).saturating_add(size);
@@ -40,7 +41,7 @@ pub(super) fn batch_voxel_bound(
     let volume =
         |d: usize, r: usize, c: usize| (d as u64).saturating_mul(r as u64).saturating_mul(c as u64);
     volume(z, y, x)
-        .saturating_mul(batch_size() as u64)
+        .saturating_mul(batch_size(threads) as u64)
         .min(volume(depth, rows, cols))
 }
 

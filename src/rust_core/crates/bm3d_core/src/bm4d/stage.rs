@@ -92,7 +92,7 @@ impl<'a, F: Bm3dFloat> Stage<'a, F> {
         let mut output = Array3::zeros((slab.len(), rows, cols));
         let tiles = tiles(grid, [depth, rows, cols], slab.clone(), radius, size);
         // Spare tiles let idle threads take work from slower searches.
-        for batch in tiles.chunks(batch_size()) {
+        for batch in tiles.chunks(batch_size(rayon::current_num_threads())) {
             let accumulators: Vec<_> = batch
                 .par_iter()
                 .map(|tile| self.filter_tile(tile, &spatial, &window, &cube_sigmas))

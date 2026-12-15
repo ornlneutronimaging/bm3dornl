@@ -29,16 +29,26 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
     /// The measured streaming budget is 121% of the working volume. Wide slabs
     /// may need more for overlapping inputs, pilot planes and accumulation.
     /// Thread count, page residency and noise adaptation affect actual use.
-    pub fn estimated_peak_bytes(
+    pub fn estimated_peak_bytes(self, shape: [usize; 3], resident_output: bool) -> u64 {
+        self.peak_for_threads(shape, resident_output, rayon::current_num_threads())
+    }
+
+    fn peak_for_threads(
         self,
         [depth, rows, cols]: [usize; 3],
         resident_output: bool,
+        threads: usize,
     ) -> u64 {
         let (config, adaptation) = self.resolve();
         let plane = (rows as u64)
             .saturating_mul(cols as u64)
             .saturating_mul(size_of::<F>() as u64);
         let bytes = plane.saturating_mul(depth as u64);
+        if bytes > isize::MAX as u64 {
+            return u64::MAX;
+        }
+        let multiscale =
+            super::reference::multiscale_applies(&config, adaptation, (depth, rows, cols));
         let budget = (u128::from(bytes) * 121)
             .div_ceil(100)
             .min(u128::from(u64::MAX)) as u64;
@@ -49,7 +59,7 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
             if adaptation.escalate_wiener_cube_size && self.detail != 1.0 {
                 size = size.max(5);
             }
-            if adaptation.narrow_search {
+            if multiscale && adaptation.narrow_search {
                 radius = radius.min(super::FINE_SEARCH_WINDOW / 2);
             }
         }
@@ -66,12 +76,19 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
             config.wiener.step_size,
             size,
             radius,
+            threads,
         );
         let accumulators = batch.saturating_mul(size_of::<(F, F)>() as u64);
+        let correction = if multiscale && self.detail < 1.0 {
+            (depth / 2 * (rows / 2) * (cols / 2) * size_of::<F>()) as u64
+        } else {
+            0
+        };
         let mut peak = budget.max(
             plane
                 .saturating_mul(work as u64)
-                .saturating_add(accumulators),
+                .saturating_add(accumulators)
+                .saturating_add(correction),
         );
         if self.detail > 0. && self.detail < 1. {
             peak = peak.saturating_add(plane.saturating_mul(pilot.saturating_add(slab) as u64));
@@ -118,17 +135,25 @@ mod tests {
             sigma: Some(1.0),
             ..Default::default()
         };
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
-            .build()
-            .unwrap();
-        pool.install(|| {
-            assert_eq!(options.estimated_peak_bytes([32; 3], false), 640 * 1024);
-            let bytes = 32 * 512 * 512 * 4;
-            let peak = options.estimated_peak_bytes([32, 512, 512], false);
-            assert!(peak >= 3 * bytes + 4 * 24 * 48 * 48 * 8);
-            assert!(peak < 4 * bytes);
-        });
+        assert_eq!(options.peak_for_threads([32; 3], false, 1), 640 * 1024);
+        let bytes = 32 * 512 * 512 * 4;
+        let peak = options.peak_for_threads([32, 512, 512], false, 1);
+        assert!(peak >= 3 * bytes + 4 * 24 * 48 * 48 * 8);
+        assert!(peak < 4 * bytes);
+    }
+
+    #[test]
+    fn peak_includes_only_the_retained_coarse_correction() {
+        let mut options = Bm4dOptions::<f32>::default();
+        let shape = [32, 128, 128];
+        let fine = 10 * 1024 * 1024;
+        let correction = 16 * 64 * 64 * 4;
+        assert_eq!(options.peak_for_threads(shape, false, 8), fine + correction);
+        options.detail = 1.0;
+        assert_eq!(options.peak_for_threads(shape, false, 8), fine);
+        options.detail = 0.0;
+        options.sigma = Some(0.1);
+        assert_eq!(options.peak_for_threads(shape, false, 8), fine);
     }
 
     #[test]

@@ -52,6 +52,14 @@ def test_bm4d_info(precision, tmp_path):
         assert constant["sigma"] == (sigma or 0)
 
 
+def test_bm4d_info_records_supplied_sigma_at_working_precision():
+    x = np.arange(512, dtype=np.float32).reshape((8, 8, 8))
+    _, info = bm4d_denoise(x, sigma=0.1, precision="float32", return_info=True)
+    assert info["precision"] == "float32"
+    assert info["sigma_source"] == "supplied"
+    assert info["sigma"] == float(np.float32(0.1))
+
+
 def test_bm4d_memory_warning_before_allocation(monkeypatch):
     x = np.ones((8, 9, 10), dtype=np.float32)
     monkeypatch.setattr(bm3d_rust, "available_memory", lambda: 1)

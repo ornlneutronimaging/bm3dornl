@@ -39,6 +39,8 @@ pub fn bm4d_memory_warning(peak: u64, available: Option<u64>) -> Option<String> 
 }
 
 /// Record user settings and the full-resolution parameters chosen during filtering.
+///
+/// Supplied sigma, threshold and signal range reflect the working floating-point precision.
 pub fn bm4d_metadata<F: Bm3dFloat>(options: Bm4dOptions<F>, run: Bm4dRun<F>) -> Value {
     let (config, _) = options.resolve();
     let mut info = json!({

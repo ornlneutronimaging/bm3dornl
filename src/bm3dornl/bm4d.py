@@ -63,10 +63,9 @@ def bm4d_denoise(
     ----------
     volume : array_like
         Finite real 3D grid fitting both cubes. Keep input unchanged.
-        NumPy memmaps stream by slab. Other inputs may load fully.
-        Below 88 planes along axis 0, filtering runs without column detection.
-        A RuntimeWarning precedes filtering if estimated peak memory
-        exceeds available RAM or available RAM is unknown.
+        Memmaps stream by slab. Other inputs may load fully.
+        Column detection requires 88 axis-0 planes. A RuntimeWarning
+        precedes filtering if available RAM is unknown or appears insufficient.
     sigma : float or None
         Noise SD in data units. None or zero estimates the noise level,
         spatial variation and 3D spectrum, using a scalar Haar white-noise
@@ -123,6 +122,9 @@ def bm4d_denoise(
         output by detail squared. They need more time and slab memory.
     return_info : bool
         Include the settings and global noise SD used for this run.
+        Metadata records the working precision and the effective values
+        of supplied sigma, threshold and signal_range after rounding
+        to that precision.
 
     Returns
     -------
