@@ -214,9 +214,11 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
     let (depth, rows, cols) = noisy.dim();
     let mut estimate = match coarse {
         Some(mut correction) => {
-            let limit =
-                (adaptation.binned_levels >= 2).then_some(noise.sigma_global * adapted.threshold);
-            coarse_residual(correction.view_mut(), estimate.view(), limit);
+            coarse_residual(
+                correction.view_mut(),
+                estimate.view(),
+                adaptation.binned_levels >= 2,
+            );
             estimate + upsample2(correction.view(), 0..depth, rows, cols)
         }
         None => estimate,

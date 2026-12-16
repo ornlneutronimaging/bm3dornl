@@ -111,9 +111,10 @@ correlated beyond the search window. Each binning step requires at least
 and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
 this requires an input width of at least 128 voxels for the first step
 and 256 voxels in the original volume to reach the 4× binned plane.
-At full resolution the filter omits coarse corrections from bins with
-strong internal contrast. This limits bright or dark echoes in adjacent
-planes where a feature ends.
+At full resolution the filter omits a coarse correction if the fine
+estimate spans more than half the working range within a bin and the
+correction exceeds one sixteenth of the range in magnitude. This limits
+bright or dark echoes in adjacent planes where a feature ends.
 
 **Detail.** The default (``detail=0``) uses the full noise model. Raise
 ``detail`` if fine structures look too smooth and more grain is acceptable. At

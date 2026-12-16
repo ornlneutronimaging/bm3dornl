@@ -272,9 +272,8 @@ pub fn bm4d_denoise_streaming_with_info<F: Bm3dFloat>(
         if mixed {
             fine_columns = estimate(true);
         }
-        let limit =
-            (adaptation.binned_levels >= 2).then_some(noise.sigma_global * adapted.threshold);
-        (config.detail < 1.0).then(|| Recomposer::new(coarse, depth, limit))
+        // Both detail endpoints share the unmasked binned guide for column detection.
+        (config.detail < 1.0).then(|| Recomposer::new(coarse, depth, adaptation.binned_levels >= 2))
     } else {
         None
     };
