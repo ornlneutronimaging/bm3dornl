@@ -57,6 +57,10 @@ seams in perpendicular views. Use Generic mode to filter a chosen plane.
    It can also soften fine detail inside broad noisy regions.
    Check the original volume before measuring small features.
 
+   With automatic sigma, faint bright lines can remain beside strong dark
+   streaks, mostly within three planes. They can be more pronounced where
+   a streak fades gradually. Check those planes in the original volume.
+
 The CPU filter accepts sigma in the original data units and estimates it from
 the volume when omitted. The estimate follows changes of the noise level along
 axis 0 and across the volume, such as the higher noise inside a strongly
@@ -111,10 +115,13 @@ correlated beyond the search window. Each binning step requires at least
 and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
 this requires an input width of at least 128 voxels for the first step
 and 256 voxels in the original volume to reach the 4× binned plane.
+
 At full resolution the filter omits a coarse correction if the fine
 estimate spans more than half the working range within a bin and the
-correction exceeds one sixteenth of the range in magnitude. This limits
-bright or dark echoes in adjacent planes where a feature ends.
+correction exceeds one sixteenth of the range in magnitude. Both limits
+scale with the working range, normally the span from the 1st to the 99th
+percentile or the supplied ``signal_range``. This reduces bright or dark
+echoes in adjacent planes where a feature ends.
 
 **Detail.** The default (``detail=0``) uses the full noise model. Raise
 ``detail`` if fine structures look too smooth and more grain is acceptable. At

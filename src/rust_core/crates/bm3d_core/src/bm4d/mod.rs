@@ -46,7 +46,7 @@ pub struct Bm4dAdaptation {
     pub escalate_wiener_cube_size: bool,
     /// Escalate hard-threshold multiplier from 2.7 to 2.8 in the high-noise regime.
     pub escalate_threshold: bool,
-    /// Number of successive 2x binned levels whose estimates supply the coarser scales.
+    /// Number of successive 2x binned levels. A one-level policy has no edge protection.
     pub binned_levels: u8,
     /// Search at most 7 voxels wide on a level that takes coarse scales from a binned level.
     pub narrow_search: bool,

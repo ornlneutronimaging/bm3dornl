@@ -123,16 +123,15 @@ pub(super) fn coarse_residual<F: Bm3dFloat>(
 
 /// Adds the interpolated coarse residual to the fine planes.
 ///
-/// Fine planes arrive in order and wait for both coarse planes. For fine and coarse estimates
-/// `F` and `C`, binning gives `B(F) + S(M(C - B(F)))`. The mask `M` excludes large shifts
-/// in high-contrast bins. The smoothing weights of `S` are 1/8, 3/4, 1/8 per axis.
+/// Supply fine planes in order. Each waits for both coarse planes.
+/// The optional mask excludes large corrections in high-contrast bins.
 ///
 /// # References
 ///
 /// Burt and Adelson 1983, IEEE Trans. Commun. 31(4);
 /// Facciolo, Pierazzo and Morel 2017, SIAM J. Imaging Sci. 10(3).
 pub(super) struct Recomposer<F> {
-    // Coarse estimate; planes below `done` hold the estimate minus the binned fine estimate.
+    // Planes below `done` hold the masked residual. The rest hold the coarse estimate.
     correction: Array3<F>,
     protect_edges: bool,
     done: usize,
@@ -255,13 +254,52 @@ mod tests {
     }
 
     #[test]
+    fn masking_requires_both_limits_to_be_exceeded() {
+        for sign in [-1.0_f64, 1.0] {
+            // In units of 1/256, the limits are 128 and 16. Each bin is half filled.
+            let unit = sign / 256.0;
+            let fine = Array3::from_shape_fn((2, 2, 10), |(z, _, x)| {
+                if z == 0 {
+                    0.0
+                } else {
+                    [130., 126., 130., 128., 130.][x / 2] * unit
+                }
+            });
+            // Bin means are 65, 63, 65, 64, 65.
+            let mut coarse = ndarray::array![[[48., 46., 50., 47., 49.]]] * unit;
+            coarse_residual(coarse.view_mut(), fine.view(), true);
+            assert_eq!(
+                coarse,
+                ndarray::array![[[0., -17., -15., -17., -16.]]] * unit
+            );
+        }
+    }
+
+    #[test]
     fn slab_recomposition_matches_the_whole_volume() {
-        let fine = Array3::from_shape_fn((11, 6, 8), |(z, y, x)| ((7 * z + 3 * y + x) % 5) as f64);
-        let coarse = Array3::from_shape_fn((5, 3, 4), |(z, y, x)| (z + 2 * y + 3 * x) as f64);
+        for protect_edges in [false, true] {
+            check_slabs::<f32>(protect_edges);
+            check_slabs::<f64>(protect_edges);
+        }
+    }
+
+    fn check_slabs<F: Bm3dFloat>(protect_edges: bool) {
+        let mut fine = Array3::from_shape_fn((11, 7, 9), |(z, y, x)| {
+            F::from_f64_c(((7 * z + 3 * y + x) % 5) as f64 / 64.0)
+        });
+        fine[[3, 3, 5]] += F::one();
+        let coarse = Array3::from_shape_fn((5, 3, 4), |(z, y, x)| {
+            F::from_f64_c((1 + z + 2 * y + 3 * x) as f64 / 512.0)
+        });
+        let mut residual = &coarse - &bin2(fine.view());
+        if protect_edges {
+            assert_ne!(residual[[1, 1, 2]], F::zero());
+            residual[[1, 1, 2]] = F::zero();
+        }
         let mut whole = fine.clone();
-        whole += &upsample2((&coarse - &bin2(fine.view())).view(), 0..11, 6, 8);
+        whole += &upsample2(residual.view(), 0..11, 7, 9);
         for slab_depth in [1, 2, 3, 11] {
-            let mut recomposer = Recomposer::new(coarse.clone(), 11, false);
+            let mut recomposer = Recomposer::new(coarse.clone(), 11, protect_edges);
             let mut next = 0;
             for start in (0..11).step_by(slab_depth) {
                 let stop = (start + slab_depth).min(11);
@@ -273,6 +311,7 @@ mod tests {
                 }
             }
             assert_eq!(next, 11);
+            assert_eq!(recomposer.correction, residual);
         }
     }
 
