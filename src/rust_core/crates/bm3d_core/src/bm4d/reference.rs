@@ -9,7 +9,7 @@ use super::{
     Bm4dAdaptation, Bm4dConfig, Bm4dStageParams, check_haar_cube, check_nonnegative,
     matching::{MatchContext, Origin, group_origins},
     noise::{MIN_PLANE_BLOCKS, NoiseProfile, SpatialNoiseField},
-    pyramid::{MIN_PYRAMID_EDGE, bin2, upsample2},
+    pyramid::{MIN_PYRAMID_EDGE, bin2, coarse_residual, upsample2},
     transforms::{dct, haar, kaiser_window_3d, transform},
 };
 
@@ -214,7 +214,9 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
     let (depth, rows, cols) = noisy.dim();
     let mut estimate = match coarse {
         Some(mut correction) => {
-            correction -= &bin2(estimate.view());
+            let limit =
+                (adaptation.binned_levels >= 2).then_some(noise.sigma_global * adapted.threshold);
+            coarse_residual(correction.view_mut(), estimate.view(), limit);
             estimate + upsample2(correction.view(), 0..depth, rows, cols)
         }
         None => estimate,

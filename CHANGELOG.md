@@ -47,6 +47,8 @@
 
 ### Fixed
 
+- BM4D with automatic sigma reduces bright and dark ghost lines in planes
+  next to strong streaks.
 - BM4D reduces errors in automatic noise estimates near flat regions,
   smooth gradients and boundaries between materials (#209, #212).
 - Python validates BM4D `detail` values. The GUI applies pending edits

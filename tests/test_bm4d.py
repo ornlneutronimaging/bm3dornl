@@ -140,6 +140,23 @@ def test_detail_retains_small_features(precision):
     assert 0 < contrast[0] < contrast[1] < contrast[2]
 
 
+def test_streak_does_not_brighten_adjacent_planes():
+    from scipy.ndimage import gaussian_filter
+
+    white = np.random.default_rng(44).standard_normal((32, 128, 128), dtype="f")
+    noise = gaussian_filter(white, (0, 0.9, 0.9)) + 0.14 * white
+    y, x = np.indices(white.shape[1:])
+    clean = np.where(x + 0.15 * y < 32, 0, 2).astype("f")
+    angle = np.deg2rad(38)
+    distance = np.abs((y - 64) * np.cos(angle) + (x - 64) * np.sin(angle))
+    core = distance <= 1.35
+    noisy = clean + noise / noise.std()
+    noisy[9] -= 6 * np.where(core, 1, np.where(distance <= 2.5, -0.62, 0))
+    error = bm4d_denoise(noisy) - clean
+    assert np.max(np.abs(error[7:9, core].mean(axis=1))) < 0.03 * 6
+    assert error[:6].std() < 0.1
+
+
 def _correlated_noise(shape):
     white = np.random.default_rng(48).normal(0, 0.17, shape).astype(np.float32)
     return white + 0.36 * np.roll(white, 1, axis=2)

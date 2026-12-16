@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use ndarray::{Array3, ArrayView3, Axis, concatenate, s};
+use ndarray::{Array3, ArrayView3, ArrayViewMut3, Axis, concatenate, s};
 use rayon::prelude::*;
 
 use crate::Bm3dFloat;
@@ -96,11 +96,31 @@ pub(super) fn max_pass_depth(depth: usize, slab: usize) -> usize {
     interior.max(start.saturating_add(slab).min(depth) - released)
 }
 
-/// Adds to fine planes the upsampled difference of the coarse estimate and their 2x binning.
+pub(super) fn coarse_residual<F: Bm3dFloat>(
+    mut coarse: ArrayViewMut3<F>,
+    fine: ArrayView3<F>,
+    contrast_limit: Option<F>,
+) {
+    coarse -= &bin2(fine);
+    let Some(limit) = contrast_limit else {
+        return;
+    };
+    // A single correction cannot represent both sides of a sharp transition.
+    for (delta, block) in coarse.iter_mut().zip(fine.exact_chunks((2, 2, 2))) {
+        let (lo, hi) = block.fold((F::infinity(), F::neg_infinity()), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        });
+        if hi - lo > limit {
+            *delta = F::zero();
+        }
+    }
+}
+
+/// Adds the interpolated coarse residual to the fine planes.
 ///
-/// Fine planes arrive in order; a plane is released once both coarse planes it interpolates
-/// between are known. With fine estimate `F`, coarse estimate `C` and binning `B`, the binned
-/// output is `B(F) + S(C - B(F))`, where `S` smooths with weights 1/8, 3/4, 1/8 per axis.
+/// Fine planes arrive in order and wait for both coarse planes. For fine and coarse estimates
+/// `F` and `C`, binning gives `B(F) + S(M(C - B(F)))`. The mask `M` excludes high-contrast
+/// bins. The smoothing weights of `S` are 1/8, 3/4, 1/8 per axis.
 ///
 /// # References
 ///
@@ -109,6 +129,7 @@ pub(super) fn max_pass_depth(depth: usize, slab: usize) -> usize {
 pub(super) struct Recomposer<F> {
     // Coarse estimate; planes below `done` hold the estimate minus the binned fine estimate.
     correction: Array3<F>,
+    contrast_limit: Option<F>,
     done: usize,
     held: Option<Array3<F>>,
     held_start: usize,
@@ -116,9 +137,10 @@ pub(super) struct Recomposer<F> {
 }
 
 impl<F: Bm3dFloat> Recomposer<F> {
-    pub fn new(coarse: Array3<F>, depth: usize) -> Self {
+    pub fn new(coarse: Array3<F>, depth: usize, contrast_limit: Option<F>) -> Self {
         Self {
             correction: coarse,
+            contrast_limit,
             done: 0,
             held: None,
             held_start: 0,
@@ -138,9 +160,12 @@ impl<F: Bm3dFloat> Recomposer<F> {
         let coarse_depth = self.correction.dim().0;
         while self.done < coarse_depth && 2 * self.done + 1 < end {
             let first = 2 * self.done - self.held_start;
-            let binned = bin2(held.slice(s![first..first + 2, .., ..]));
-            let mut plane = self.correction.index_axis_mut(Axis(0), self.done);
-            plane -= &binned.index_axis(Axis(0), 0);
+            coarse_residual(
+                self.correction
+                    .slice_mut(s![self.done..self.done + 1, .., ..]),
+                held.slice(s![first..first + 2, .., ..]),
+                self.contrast_limit,
+            );
             self.done += 1;
         }
         let ready = (self.held_start..end)
@@ -189,7 +214,7 @@ mod tests {
         for depth in [32, 33, 62, 63, 64, 65, 66, 95, 96, 97] {
             for slab in [1, 2, 3, 15, 16, 31, 32, 33, 64] {
                 let mut recomposer =
-                    Recomposer::<f32>::new(Array3::zeros((depth / 2, 1, 1)), depth);
+                    Recomposer::<f32>::new(Array3::zeros((depth / 2, 1, 1)), depth, None);
                 let mut longest = slab.min(depth);
                 for start in (0..depth).step_by(slab) {
                     let input = Array3::zeros((slab.min(depth - start), 2, 2));
@@ -207,13 +232,28 @@ mod tests {
     }
 
     #[test]
+    fn mixed_bins_do_not_broadcast_their_residual() {
+        for axis in 0..3 {
+            for amplitude in [-8.0_f64, 8.0] {
+                let mut fine = Array3::zeros((7, 7, 7));
+                fine.index_axis_mut(Axis(axis), 3).fill(amplitude);
+                let mut coarse = Array3::from_elem((3, 3, 3), 0.125);
+                coarse_residual(coarse.view_mut(), fine.view(), Some(2.8));
+                let mut expected = Array3::from_elem((3, 3, 3), 0.125);
+                expected.index_axis_mut(Axis(axis), 1).fill(0.0);
+                assert_eq!(coarse, expected);
+            }
+        }
+    }
+
+    #[test]
     fn slab_recomposition_matches_the_whole_volume() {
         let fine = Array3::from_shape_fn((11, 6, 8), |(z, y, x)| ((7 * z + 3 * y + x) % 5) as f64);
         let coarse = Array3::from_shape_fn((5, 3, 4), |(z, y, x)| (z + 2 * y + 3 * x) as f64);
         let mut whole = fine.clone();
         whole += &upsample2((&coarse - &bin2(fine.view())).view(), 0..11, 6, 8);
         for slab_depth in [1, 2, 3, 11] {
-            let mut recomposer = Recomposer::new(coarse.clone(), 11);
+            let mut recomposer = Recomposer::new(coarse.clone(), 11, None);
             let mut next = 0;
             for start in (0..11).step_by(slab_depth) {
                 let stop = (start + slab_depth).min(11);

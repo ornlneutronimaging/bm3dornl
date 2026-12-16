@@ -272,7 +272,9 @@ pub fn bm4d_denoise_streaming_with_info<F: Bm3dFloat>(
         if mixed {
             fine_columns = estimate(true);
         }
-        (config.detail < 1.0).then(|| Recomposer::new(coarse, depth))
+        let limit =
+            (adaptation.binned_levels >= 2).then_some(noise.sigma_global * adapted.threshold);
+        (config.detail < 1.0).then(|| Recomposer::new(coarse, depth, limit))
     } else {
         None
     };
