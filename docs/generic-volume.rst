@@ -57,9 +57,10 @@ seams in perpendicular views. Use Generic mode to filter a chosen plane.
    It can also soften fine detail inside broad noisy regions.
    Check the original volume before measuring small features.
 
-   With automatic sigma, faint bright lines can remain beside strong dark
-   streaks, mostly within three planes. They can be more pronounced where
-   a streak fades gradually. Check those planes in the original volume.
+   Faint echoes can remain beside strong dark streaks. The filter may
+   reduce them less where a streak fades gradually. With automatic sigma,
+   these echoes occur mostly within three planes of the streak. Check
+   those planes in the original volume.
 
 The CPU filter accepts sigma in the original data units and estimates it from
 the volume when omitted. The estimate follows changes of the noise level along

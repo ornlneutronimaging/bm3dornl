@@ -2006,7 +2006,10 @@ mod tests {
 
     #[test]
     fn fast_path_matches_the_oracle_with_a_coarse_level() {
-        let volume = center_amplified(32, 128, 0.30, false);
+        let mut volume = center_amplified(32, 128, 0.30, false);
+        volume
+            .slice_mut(ndarray::s![15, 64, ..])
+            .mapv_inplace(|v| v - 3.0);
         let mut config = lean_config();
         config.hard.search_window = 1;
         config.wiener.search_window = 1;
@@ -2026,9 +2029,14 @@ mod tests {
             second.for_binned_level(),
             (64, 256, 256)
         ));
+        // Only one level fits, so the policies differ only in edge protection.
+        assert!(!multiscale_applies(&config, second, (16, 64, 64)));
+        let unprotected =
+            bm4d_denoise_with_adaptation(volume.view(), &config, second, None).unwrap();
+        let oracle = bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
+        assert!((0..128).any(|x| (oracle[[14, 64, x]] - unprotected[[14, 64, x]]).abs() > 1e-10));
         let fast =
             crate::bm4d::bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
-        let oracle = bm4d_denoise_with_adaptation(volume.view(), &config, auto, None).unwrap();
         assert!(fast.iter().zip(&oracle).all(|(a, b)| (a - b).abs() < 1e-10));
         let single = Bm4dAdaptation {
             binned_levels: 0,
