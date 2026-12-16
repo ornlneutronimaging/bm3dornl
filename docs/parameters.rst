@@ -22,8 +22,9 @@ Check low-contrast structures for excessive smoothing.
        cube edges 4 and 5, group caps of 32 and multiplier 2.8.
    * - ``detail``
      - 0.0
-     - Increase toward 1 to keep finer features and more grain. Try 0.5
-       first. The finer result gets weight ``detail**2``, or 25% at 0.5.
+     - If the default of 0 smooths fine features too much, increase toward
+       1 and expect more grain. The finer result gets weight ``detail**2``,
+       or 25% at 0.5.
        Expect most of the change above 0.5. Even strong features can fade
        inside a detected noisy column. Intermediate settings run both filters.
        At 0.5, expect about twice the processing time of the default setting.
@@ -60,6 +61,10 @@ Check low-contrast structures for excessive smoothing.
      - ``False``, ``None``, ``None``
      - Optional progress bar or callback, stop predicate and separate output
        memmap. See :doc:`api`.
+   * - ``return_info``
+     - ``False``
+     - Return ``(volume, info)`` with the run settings, software version
+       and noise estimate or supplied sigma in input units.
 
 Explicit overrides pin their corresponding settings. See :doc:`generic-volume`
 for binning requirements, memory costs and limitations.

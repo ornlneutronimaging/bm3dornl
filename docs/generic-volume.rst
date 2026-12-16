@@ -44,10 +44,18 @@ Volumetric BM4D
 ---------------
 
 Use :func:`~bm3dornl.bm4d.bm4d_denoise` for white or spatially correlated
-Gaussian noise on a
-volume with isotropic voxel spacing, especially if independent slice filtering
-creates visible seams in perpendicular views. BM4D matches cubes across all
-three axes. Use slice-wise Generic mode when filtering along a chosen plane.
+Gaussian noise on a volume with isotropic voxel spacing. BM4D matches cubes
+across all three axes, which can help when independent slice filtering leaves
+seams in perpendicular views. Use Generic mode to filter a chosen plane.
+
+.. _bm4d-limits:
+
+.. note::
+
+   **Known limitations.** At 0.5 s exposure, BM4D can remove pores and
+   small inclusions less than about 10 voxels across in noisy regions.
+   It can also soften fine detail inside broad noisy regions.
+   Check the original volume before measuring small features.
 
 The CPU filter accepts sigma in the original data units and estimates it from
 the volume when omitted. The estimate follows changes of the noise level along
@@ -104,7 +112,8 @@ and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
 this requires an input width of at least 128 voxels for the first step
 and 256 voxels in the original volume to reach the 4× binned plane.
 
-**Detail.** The default (``detail=0``) uses the full noise model. At
+**Detail.** The default (``detail=0``) uses the full noise model. Raise
+``detail`` if fine structures look too smooth and more grain is acceptable. At
 ``detail=1``, the filter uses a flat spectrum and omits coarse recomposition.
 It uses 90% of the estimated noise SD or, if you supply a positive
 ``sigma``, 90% of that value. For example, with ``sigma=10`` the smoother

@@ -1,34 +1,63 @@
 # Changelog
 
-## Unreleased
+## 0.14.0 - 2026-12-15
 
 ### Added
 
-- BM4D denoises reconstructed volumes across all three axes in Python and the
-  GUI, with automatic noise estimation, slab processing, progress and cancellation.
-  Column-noise detection requires at least 88 planes along axis 0. BM4D still
-  denoises shorter volumes without that detection.
+- BM4D denoises reconstructed volumes across all three axes. Rust offers
+  reference and parallel filters, and Python exposes `bm4d_denoise` (#199, #203).
+- BM4D processes volumes in slabs and supports memory-mapped NumPy input
+  and output (#204).
+- BM4D estimates spatially varying and correlated noise. With fewer than
+  88 planes along axis 0, filtering runs without column-noise detection (#207).
+- The GUI offers BM4D under **Method**. Both the GUI and Python report
+  progress and support cancellation (#208).
+- GUI saves run in the background and can be cancelled between planes. If
+  another file appears at the destination or replaces the selected file,
+  the GUI saves the export separately (#208).
 - BM4D’s `detail` setting in Rust, Python and GUI Expert mode trades smoothing
-  for finer structure and more grain. The default stays at zero. Intermediate
+  for finer structure and more grain. The default is zero. Intermediate
   settings run both filters and take longer (#213).
-
-- BM4D records the settings, noise level and software version in HDF5 and
-  TIFF exports. Python callers can request the same information with
-  `return_info=True`. The GUI shows the noise level and scan progress.
-- BM4D warns before a run that may exceed available RAM. The GUI lets you
-  choose whether to continue.
+- BM4D records settings, noise level and software version in HDF5 and TIFF
+  exports of results and differences. Python callers can request this
+  information with `return_info=True`. The GUI shows the estimated or
+  supplied sigma in input units (#216).
+- BM4D warns before a run if available RAM is unknown or may be insufficient.
+  The GUI lets you choose whether to continue and shows the number of planes
+  read out of the total for the first scan (#216).
+- The volume denoising guide explains how to choose a processing axis
+  and set sigma in Python and the GUI (#201).
 
 ### Changed
 
-- GUI histograms show raw counts with optional peak normalization and log
-  scaling. Window markers and 95%, 98% and 99% display intervals help inspect
-  contrast. The difference view defaults to the 95th percentile of absolute
-  differences (#194).
+- **Behavior change** — **Save** and `--called-from-app` reject symbolic
+  links and other non-regular destinations. They replace an existing file
+  by renaming it and putting the completed export in its place. Readers
+  with an open handle must reopen the path to see the new data (#208).
+- **Behavior change** — Opening a volume in the GUI requires 4 bytes per
+  voxel in the temporary folder for every method and source data type.
+  A 2048³ volume needs 32 GiB just to open (#208).
+- **Behavior change** — GUI histograms default to raw counts and the
+  difference view defaults to the 95th percentile of absolute differences.
+  Optional peak normalization, log scaling, window markers and 95%, 98%
+  and 99% display intervals help inspect contrast (#202).
+- The GUI labels sigma in fractions of the slice range for Generic and
+  Streak and in log-data units for Multiscale Streak. Generic warns that
+  Auto estimates streak noise (#200).
 
 ### Fixed
 
-- BM4D reduces errors in automatic noise estimates for hard-edged
-  multi-level volumes and smooth signals (#212).
+- BM4D reduces errors in automatic noise estimates near flat regions,
+  smooth gradients and boundaries between materials (#209, #212).
+- Python validates BM4D `detail` values. The GUI applies pending edits
+  before processing or leaving Expert mode and labels the slider for
+  screen readers (#214).
+
+### Internal
+
+- CI runs GUI and I/O tests and checks that the GUI compiles on Windows (#211).
+- Windows CI tests BM4D and temporary volume storage. Linux CI checks BM4D
+  determinism across thread counts and noise estimation on smooth signals (#216).
 
 ## 0.13.0 - 2026-12-07
 

@@ -12,8 +12,9 @@
 BM3D ORNL
 =========
 
-BM3D ORNL denoises reconstructed volumes slice by slice and removes ring-producing
-streaks from neutron-imaging sinograms.
+BM3D ORNL denoises reconstructed volumes with BM4D across all three axes or
+with BM3D slice by slice. It also removes ring-producing streaks from
+neutron-imaging sinograms.
 BM3D means block-matching and three-dimensional filtering.
 
 The BM3D algorithm was proposed by K. Dabov, A. Foi, V. Katkovnik, and K. Egiazarian in the paper "Image Denoising by Sparse 3D Transform-Domain Collaborative Filtering" (2007).
@@ -32,9 +33,7 @@ Documentation
 
 Full documentation: <https://bm3dornl.readthedocs.io>
 
-See `docs/generic-volume.rst` in the source tree for process-axis and sigma
-selection in Python and the GUI. The docs also cover
-installation, the streak-removal tutorial, parameters and the API.
+The docs cover installation, volume denoising, streak removal and the API.
 
 How to install
 --------------
@@ -79,6 +78,29 @@ file with no Run anyway option until the build is signed.
 
 Usage
 -----
+
+### BM4D for reconstructed volumes
+
+Use BM4D for 3D reconstructions with nearly cubic voxels and Gaussian noise,
+especially when the noise is correlated across slices. BM4D matches similar
+cubes across the volume and estimates the noise level automatically.
+
+```python
+import numpy as np
+from bm3dornl import bm4d_denoise
+
+volume = np.load("reconstruction.npy", mmap_mode="r")
+denoised = bm4d_denoise(volume)
+```
+
+In the GUI, open a 3D HDF5 dataset or TIFF stack, choose **Method → BM4D**
+and click **Process**. See the
+[volume guide](https://bm3dornl.readthedocs.io/en/latest/generic-volume.html)
+for memory requirements and known limitations, and the
+[parameter reference](https://bm3dornl.readthedocs.io/en/latest/parameters.html)
+for noise and detail settings.
+
+### BM3D for images and sinograms
 
 ```python
 from bm3dornl import bm3d_ring_artifact_removal
@@ -211,7 +233,8 @@ remains a small text pointer. The `lfs pull` step can take time.
 GUI Application
 ---------------
 
-The standalone GUI denoises reconstructed volumes and removes ring-producing streaks from sinograms.
+The standalone GUI offers BM4D for whole volumes, Generic BM3D for independent
+planes and streak removal for sinograms.
 
 ### Installation
 
