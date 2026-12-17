@@ -250,6 +250,40 @@ Multiscale Mode (Experimental)
      - ``30``
      - Iterations used to expand each binned correction to the original width.
 
+Walls and nearby stripes
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+A straight, nearly stationary wall can look like a wide streak. The filter
+uses the median signal over the views to look for a step that persists over
+a coarse patch. A jump must stand out from the local slope and exceed twice
+the larger typical angular scatter of the two sides after vertical binning.
+Changes in the supplied ``sigma_random`` do not change this test.
+
+Near such a step, a stripe must leave a level and return to it, or rejoin
+the same slope. The departure must exceed the angular standard deviation
+in each affected column. Weak stripes can therefore remain. The filter
+keeps a multi-column BM3D correction that agrees with that trend within
+the measured noise. Otherwise it estimates the missing level from the
+two flanks. A thin layer between different levels, a stripe
+touching a wall and a stripe cut off by the detector boundary may be
+indistinguishable. The filter leaves ambiguous transitions alone.
+
+With an eight-column patch and three active scales, a coarse patch spans
+64 detector columns. Protection is strongest within 32 columns of the
+detected step and fades to zero by 64. The local estimate covers bands up
+to half a coarse patch wide. Wider bands can themselves resemble objects.
+Objects narrower than half a coarse patch may disappear from the step
+detector. Motion, a gradual boundary or strong variation across views can
+also hide a wall. A slope opposite to the step can make the step look
+smaller in the coarse median. If that step falls below the scatter limit,
+protection does not activate and the ordinary multiscale correction runs
+unchanged, which can still smear the edge.
+
+A thin static feature surrounded by matching levels can look exactly like
+a stripe. If a stripe reaches the other side's level, the shorter of two
+possible departures is treated as the stripe. Equal lengths are left
+alone. Inspect these cases in the original data.
+
 Example Usage
 -------------
 

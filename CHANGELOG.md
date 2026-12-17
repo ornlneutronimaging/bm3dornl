@@ -29,10 +29,10 @@
 - Python stack calls reject unknown modes and nonpositive `batch_size` values
   before allocating output. The `fourier_svd` mode applies Fourier-SVD and BM3D
   to each sinogram independently.
-- Multiscale streak removal protects straight object edges while correcting
-  narrow stripes beside them, even when the supplied noise level is high (#167).
-  Stripes wider than four columns beside a wall can remain. A broad, flat
-  band over 100 columns wide can itself look like an object.
+- Multiscale streak removal protects detected walls and thin layers between
+  different levels. It corrects nearby stripes that return to the same
+  level or slope within half a coarse patch. Weak or touching stripes can
+  remain, and a noisy slope can hide a wall (#167).
 
 ## 0.14.0 - 2026-12-16
 
