@@ -889,6 +889,7 @@ fn unresolved_backing_restricts_existing_destinations_only() {
     }
     let input = loaded(crate::data::LoadingJob::start_hdf5(path, "/data".into()));
     assert!(input.unresolved_sources);
+    assert!(input.inputs.contains(&dir.path().join("unknown.h5")));
     let new = dir.path().join("output.h5");
     let request = || difference(new.clone(), SaveFormat::Hdf5);
     assert!(request().protect_inputs(&input).is_ok());
@@ -914,4 +915,91 @@ fn protects_the_replacement_at_a_loaded_path_against_aliases() {
             .protect_inputs(&input)
             .is_err()
     );
+}
+
+#[test]
+fn chained_links_protect_the_intermediate_file() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    hdf5_metno::File::create(path("c.h5"))
+        .unwrap()
+        .new_dataset::<f32>()
+        .shape((2, 3, 4))
+        .create("data")
+        .unwrap();
+    for (a, b) in [("a.h5", "b.h5"), ("b.h5", "c.h5")] {
+        hdf5_metno::File::create(path(a))
+            .unwrap()
+            .link_external(b, "/data", "data")
+            .unwrap();
+    }
+    let input = loaded(crate::data::LoadingJob::start_hdf5(
+        path("a.h5"),
+        "/data".into(),
+    ));
+    assert!(
+        difference(path("b.h5"), SaveFormat::Hdf5)
+            .protect_inputs(&input)
+            .is_err()
+    );
+}
+
+#[test]
+fn external_prefixes_require_an_unused_output() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    if let Ok(name) = std::env::var("BM3D_PREFIX_TEST") {
+        let input = loaded(crate::data::LoadingJob::start_hdf5(
+            name.into(),
+            "/data".into(),
+        ));
+        assert!(input.unresolved_sources);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("alternate");
+    std::fs::create_dir(&target).unwrap();
+    let shape = (2, 3, 4);
+    std::fs::write(dir.path().join("pixels.bin"), [0; 96]).unwrap();
+    std::fs::write(target.join("pixels.bin"), [0; 96]).unwrap();
+    hdf5_metno::File::create(dir.path().join("raw.h5"))
+        .unwrap()
+        .new_dataset::<f32>()
+        .shape(shape)
+        .external("pixels.bin", 0, 96)
+        .create("data")
+        .unwrap();
+    hdf5_metno::File::create(target.join("source.h5"))
+        .unwrap()
+        .new_dataset::<f32>()
+        .shape(shape)
+        .create("data")
+        .unwrap();
+    hdf5_metno::File::create(dir.path().join("links.h5"))
+        .unwrap()
+        .link_external("source.h5", "/data", "data")
+        .unwrap();
+    for (name, prefix) in [
+        ("raw.h5", "HDF5_EXTFILE_PREFIX"),
+        ("links.h5", "HDF5_EXT_PREFIX"),
+    ] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(dir.path())
+            .env_remove("HDF5_EXT_PREFIX")
+            .env_remove("HDF5_EXTFILE_PREFIX")
+            .env("BM3D_PREFIX_TEST", name)
+            .env(prefix, &target)
+            .args([
+                "--exact",
+                "export::tests::external_prefixes_require_an_unused_output",
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

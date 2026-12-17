@@ -186,7 +186,7 @@ fn load_hdf5_dataset_with_progress(
             shape
         )));
     };
-    let sources = super::hdf5_sources::Sources::collect(path, id, &dataset);
+    let sources = super::hdf5_sources::Sources::collect(path, id, &file, dataset_path, &dataset);
     let (n, h, w) = (*n, *h, *w);
     total.store(n, Ordering::Relaxed);
 

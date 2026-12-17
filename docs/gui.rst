@@ -172,6 +172,8 @@ rules from its parent. Single-file saves and launcher
 returns also reject overwriting an input file. This includes renamed inputs,
 their replacements and HDF5 files supplying linked or virtual datasets.
 If the reader cannot identify every backing file, choose a new destination.
+This applies to chains of links and to external links or raw files whose
+locations may be redirected by an HDF5 search prefix.
 
 **Save** writes in the background and counts planes. **Difference** subtracts
 one plane at a time. Allow space in the destination folder for a full new
