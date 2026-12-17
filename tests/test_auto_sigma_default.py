@@ -58,7 +58,12 @@ def test_stack_estimates_on_the_normalized_streak_subtracted_slice():
     estimates = []
     for i, image in enumerate(stack):
         normalized = (image - low) / (high - low)
-        profile = bm3d_module.estimate_streak_profile(normalized, 3.0, 2)
+        profile = bm3d_module.bm3d_rust.estimate_streak_profile_rust(
+            np.ascontiguousarray(normalized, dtype=np.float32),
+            3.0,
+            2,
+            shrink_by_significance=False,
+        )
         sigma = bm3d_module.bm3d_rust.estimate_noise_sigma_rust(normalized - profile)
         estimates.append(sigma)
         expected = bm3d_ring_artifact_removal(stack, sigma_random=sigma)

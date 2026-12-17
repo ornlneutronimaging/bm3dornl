@@ -12,7 +12,7 @@
 //! - **Generic**: Standard BM3D assuming white noise
 //! - **Streak**: Streak pre-subtraction + anisotropic PSD for ring artifact removal
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array2, ArrayView1, ArrayView2};
 use std::time::Instant;
 
 use crate::float_trait::Bm3dFloat;
@@ -20,7 +20,7 @@ use crate::noise_estimation::estimate_noise_sigma;
 use crate::pipeline::{
     Bm3dKernelConfig, Bm3dMode, check_image_size, check_step_size, run_bm3d_step,
 };
-use crate::streak::{estimate_streak_profile_impl, gaussian_blur_1d};
+use crate::streak::{compute_streak_sigma_map, streak_profile, streak_profiles_pair};
 
 // =============================================================================
 // Constants
@@ -61,12 +61,6 @@ const DEFAULT_PSD_WIDTH: f64 = 0.6;
 
 /// Default filter strength multiplier
 const DEFAULT_FILTER_STRENGTH: f64 = 1.0;
-
-/// Sigma for streak profile estimation when computing sigma map
-const SIGMA_MAP_STREAK_SIGMA: f64 = 5.0;
-
-/// Iterations for streak profile estimation when computing sigma map
-const SIGMA_MAP_STREAK_ITERATIONS: usize = 1;
 
 /// Default FFT alpha (trust factor). 0.0 = disabled, 1.0 = standard boost.
 const DEFAULT_FFT_ALPHA: f64 = 1.0;
@@ -237,43 +231,19 @@ fn profile_timing_enabled() -> bool {
         .unwrap_or(false)
 }
 
-/// Compute the spatially adaptive sigma map from the input image.
-///
-/// The sigma map captures local noise structure by:
-/// 1. Estimating streak profile (sigma=5.0, iterations=1)
-/// 2. Smoothing the profile (sigma=20.0)
-/// 3. Computing streak signal as difference
-/// 4. Scaling absolute streak signal
-/// 5. Tiling 1D result to full image height
+/// Compute the spatially adaptive sigma map from the normalized input image.
+#[cfg(test)]
 fn compute_sigma_map<F: Bm3dFloat>(
     normalized_image: ArrayView2<F>,
     sigma_map_smoothing: F,
     streak_sigma_scale: F,
 ) -> Array2<F> {
-    let (_rows, cols) = normalized_image.dim();
-
-    // 1. Estimate streak profile with fixed parameters
-    let streak_profile = estimate_streak_profile_impl(
+    compute_streak_sigma_map(
         normalized_image,
-        F::from_f64_c(SIGMA_MAP_STREAK_SIGMA),
-        SIGMA_MAP_STREAK_ITERATIONS,
-    );
-
-    // 2. Smooth the profile
-    let profile_smooth = gaussian_blur_1d(streak_profile.view(), sigma_map_smoothing);
-
-    // 3. Compute streak signal (high-frequency component)
-    let streak_signal: Array1<F> = &streak_profile - &profile_smooth;
-
-    // 4. Take absolute value and scale
-    let sigma_1d: Array1<F> = streak_signal.mapv(|x| x.abs() * streak_sigma_scale);
-
-    // 5. Return a compact row-invariant map of shape (1, cols).
-    // BM3D kernel interprets this as "same sigma profile for every row".
-    let mut sigma_map = Array2::zeros((1, cols));
-    sigma_map.row_mut(0).assign(&sigma_1d);
-
-    sigma_map
+        sigma_map_smoothing,
+        streak_sigma_scale,
+        true,
+    )
 }
 
 /// Construct anisotropic PSD for streak mode.
@@ -349,12 +319,16 @@ fn subtract_streak_profile<F: Bm3dFloat>(
     image: &mut Array2<F>,
     streak_sigma_smooth: F,
     streak_iterations: usize,
+    shrink_by_significance: bool,
 ) {
     let (rows, _cols) = image.dim();
 
-    // Estimate streak profile
-    let profile =
-        estimate_streak_profile_impl(image.view(), streak_sigma_smooth, streak_iterations);
+    let profile = streak_profile(
+        image.view(),
+        streak_sigma_smooth,
+        streak_iterations,
+        shrink_by_significance,
+    );
 
     // Subtract from each row (broadcast)
     for r in 0..rows {
@@ -448,12 +422,19 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
         (d_min, d_max, range, eps, z_norm)
     });
 
+    // Pyramid levels supply a horizontal PSD and need the smooth, unrestricted profile.
+    let shrink_streak = matches!(
+        mode,
+        RingRemovalMode::Streak | RingRemovalMode::MultiscaleStreak
+    ) && psd_x.is_none();
+
     // Step 3: Compute sigma map
     let sigma_map = timed!(profile_timing, sigma_map_ns, {
-        compute_sigma_map(
+        compute_streak_sigma_map(
             z_norm.view(),
             config.sigma_map_smoothing,
             config.streak_sigma_scale,
+            shrink_streak,
         )
     });
 
@@ -475,14 +456,38 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
         }
     });
 
+    let auto_sigma = config.sigma_random <= F::from_f64_c(1e-6);
+    let mut sigma_est_source: Option<Array2<F>> = None;
+
     // Step 5: Streak pre-subtraction (streak modes) or Fourier-SVD
     timed!(profile_timing, prefilter_ns, {
         if mode == RingRemovalMode::Streak || mode == RingRemovalMode::MultiscaleStreak {
-            subtract_streak_profile(
-                &mut z_norm,
-                config.streak_sigma_smooth,
-                config.streak_iterations,
-            );
+            if shrink_streak && auto_sigma {
+                // Per-column significance gating removes high-frequency jumps that
+                // the Daubechies-3 estimator relies on to gauge random noise scale.
+                let (shrunk_prof, unres_prof) = streak_profiles_pair(
+                    z_norm.view(),
+                    config.streak_sigma_smooth,
+                    config.streak_iterations,
+                );
+                let mut smooth_sub = z_norm.clone();
+                for r in 0..rows {
+                    let mut row_s = z_norm.row_mut(r);
+                    let mut row_u = smooth_sub.row_mut(r);
+                    for c in 0..cols {
+                        row_s[c] -= shrunk_prof[c];
+                        row_u[c] -= unres_prof[c];
+                    }
+                }
+                sigma_est_source = Some(smooth_sub);
+            } else {
+                subtract_streak_profile(
+                    &mut z_norm,
+                    config.streak_sigma_smooth,
+                    config.streak_iterations,
+                    shrink_streak,
+                );
+            }
         } else if mode == RingRemovalMode::FourierSvd {
             // Fourier-SVD Streak Removal
             z_norm = crate::fourier_svd::fourier_svd_removal(
@@ -496,13 +501,17 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
     // Step 5b: Auto-estimate sigma if not provided
     // If sigma_random is effectively 0, estimate from data.
     let sigma_random = timed!(profile_timing, sigma_estimate_ns, {
-        if config.sigma_random <= F::from_f64_c(1e-6) {
-            // Use z_norm for estimation (it has streaks removed if in Streak/FourierSvd mode)
-            estimate_noise_sigma(z_norm.view())
+        if auto_sigma {
+            let est_view = sigma_est_source
+                .as_ref()
+                .map(|arr| arr.view())
+                .unwrap_or_else(|| z_norm.view());
+            estimate_noise_sigma(est_view)
         } else {
             config.sigma_random
         }
     });
+    drop(sigma_est_source);
 
     // Step 6: BM3D Pass 1 - Hard Thresholding
     let search_step = config.resolved_search_step(mode);

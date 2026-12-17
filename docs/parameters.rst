@@ -200,6 +200,31 @@ stacks in both ``"streak"`` and ``"generic"`` modes use local noise maps.
      - Gaussian width of the power spectral density (PSD) model. PSD describes
        how noise power varies across frequencies.
 
+Weak scans and column uncertainty
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In single-scale ``mode="streak"``, a column median over ``N`` views carries an
+uncertainty set by the spread of the high-pass residual along the angle axis
+and its short-range angular correlation. On low-count scans that uncertainty
+can rival or exceed real detector gain variations; subtracting raw column
+medians writes random noise into constant column offsets, which ramp-filtered
+back projection concentrates into rings and spots near the rotation axis.
+
+Before subtraction, each column update is shrunk smoothly toward zero when its
+median residual falls below 1.5 times its estimated angular standard error, and
+horizontal smoothing across columns is gated so adjacent streaks cannot carry a
+correction onto an unsupported column or reverse its sign. The local streak
+noise map attenuates each column's streak standard deviation by the Wiener
+ratio ``|m| / hypot(m, se)`` while keeping the smooth residual baseline for
+automatic ``sigma_random`` estimation. No extra setting is required.
+
+At normal exposure, real detector stripes stand well above the column
+uncertainty and are removed as before, while quiet background columns and
+nearly stationary object edges next to dark stripes retain more of their
+contrast and receive less neighbor spill. Output values on normal-exposure
+single-scale streak runs therefore change slightly; ``mode="generic"`` and
+multiscale pyramid filtering are unchanged.
+
 Advanced Parameters
 -------------------
 

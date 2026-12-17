@@ -8,21 +8,67 @@ from scipy.ndimage import gaussian_filter, gaussian_filter1d
 from bm3dornl import bm3d_rust
 
 
+def _column_median_and_se_python(residual):
+    rows, cols = residual.shape
+    med = np.median(residual, axis=0)
+    if rows <= 2 or cols == 0:
+        return med, np.zeros(cols, dtype=np.float64)
+
+    trend = gaussian_filter1d(
+        residual.astype(np.float64), sigma=9.0, axis=0, mode="reflect"
+    )
+    noise = residual.astype(np.float64) - trend
+    noise_med = np.median(noise, axis=0)
+    scale = np.sqrt(1.0 - 1.0 / (2.0 * np.sqrt(np.pi) * 9.0))
+
+    mad = np.median(np.abs(noise - noise_med[None, :]), axis=0)
+    sigma = 1.4826 * mad / scale
+    zero_s = sigma <= 0.0
+    if np.any(zero_s):
+        sigma[zero_s] = np.std(noise[:, zero_s], axis=0, ddof=1) / scale
+
+    dev = noise - np.mean(noise, axis=0)[None, :]
+    cap = 3.0 * sigma[None, :]
+    clipped = np.where(sigma[None, :] > 0.0, np.clip(dev, -cap, cap), 0.0)
+    energy = np.sum(clipped * clipped, axis=0)
+
+    k_max = min(8, rows // 4)
+    tau = np.ones(cols, dtype=np.float64)
+    valid = energy > 0.0
+    for lag in range(1, k_max + 1):
+        cov = np.sum(clipped[:-lag, valid] * clipped[lag:, valid], axis=0)
+        rho = cov / energy[valid]
+        tau[valid] += 2.0 * (1.0 - lag / (k_max + 1.0)) * np.maximum(0.0, rho)
+
+    se = np.sqrt(np.pi / (2.0 * rows)) * sigma * np.sqrt(np.maximum(1.0, tau))
+    return med, se
+
+
 def estimate_streak_profile_python(sinogram, sigma_smooth=3.0, iterations=3):
     """Python implementation of estimate_streak_profile."""
-    z_clean = sinogram.copy()
-    streak_acc = np.zeros(sinogram.shape[1], dtype=np.float32)
+    z_clean = sinogram.astype(np.float64, copy=True)
+    streak_acc = np.zeros(sinogram.shape[1], dtype=np.float64)
 
     for _ in range(iterations):
-        z_smooth = gaussian_filter(z_clean, (sigma_smooth, 3.0))
+        z_smooth = gaussian_filter(z_clean, (sigma_smooth, 3.0), mode="reflect")
         residual = z_clean - z_smooth
-        streak_update = np.median(residual, axis=0)
-        streak_update = gaussian_filter1d(streak_update, 1.0)
+        med, se = _column_median_and_se_python(residual)
+        thresh = 1.5 * se
+        w = np.zeros_like(med, dtype=np.float64)
+        zero_t = thresh <= 0.0
+        w[zero_t] = np.where(np.abs(med[zero_t]) > 0.0, 1.0, 0.0)
+        nz = ~zero_t
+        if np.any(nz):
+            scale = np.maximum(np.abs(med[nz]), thresh[nz])
+            e4 = (np.abs(med[nz]) / scale) ** 4
+            t4 = (thresh[nz] / scale) ** 4
+            w[nz] = e4 / (e4 + t4)
+        smooth = gaussian_filter1d(w * med, 1.0, mode="reflect")
+        streak_update = np.where(smooth * med > 0.0, w * smooth, 0.0)
         streak_acc += streak_update
-        correction = np.tile(streak_update, (sinogram.shape[0], 1))
-        z_clean = z_clean - correction
+        z_clean = z_clean - streak_update[None, :]
 
-    return streak_acc
+    return streak_acc.astype(np.float32)
 
 
 class TestStreakProfileRustVsPython:
@@ -232,3 +278,35 @@ class TestStreakProfileRustEdgeCases:
         sinogram_copy = np.ascontiguousarray(sinogram_view)
         result = bm3d_rust.estimate_streak_profile_rust(sinogram_copy, 2.0, 2)
         assert result.shape == (64,)
+
+
+def test_neighboring_dark_stripes_cannot_brighten_the_center():
+    for dtype, estimate in (
+        (np.float32, bm3d_rust.estimate_streak_profile_rust),
+        (np.float64, bm3d_rust.estimate_streak_profile_rust_f64),
+    ):
+        x = np.zeros((32, 65), dtype=dtype)
+        x[:, [31, 33]] = -0.01
+        profile = estimate(x, 3.0, 2)
+        assert profile[32] >= 0.0
+        assert profile[31] < 0.0
+        assert profile[33] < 0.0
+        assert estimate(x, 3.0, 2, shrink_by_significance=False)[32] < 0.0
+
+
+def test_compute_streak_sigma_map_precision_parity():
+    rng = np.random.default_rng(19)
+    img64 = rng.uniform(0.2, 0.8, size=(48, 64))
+    img64[:, 20] += 0.2
+    img32 = img64.astype(np.float32)
+
+    smap32 = bm3d_rust.compute_streak_sigma_map_rust(img32, 20.0, 1.1)
+    smap64 = bm3d_rust.compute_streak_sigma_map_rust_f64(img64, 20.0, 1.1)
+    raw64 = bm3d_rust.compute_streak_sigma_map_rust_f64(
+        img64, 20.0, 1.1, shrink_by_significance=False
+    )
+
+    assert smap32.shape == (1, 64)
+    assert smap64.shape == (1, 64)
+    np.testing.assert_allclose(smap32, smap64, atol=1e-5)
+    assert np.all((smap64 >= 0.0) & (smap64 <= raw64 + 1e-12))

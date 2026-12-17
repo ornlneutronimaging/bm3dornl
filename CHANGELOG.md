@@ -35,6 +35,15 @@
   different levels. It corrects nearby stripes that return to the same
   level or slope within half a coarse patch. Weak or touching stripes can
   remain, and a noisy slope can hide a wall (#167).
+- Single-scale `mode="streak"` (2D and 3D stacks, plus the zero-scale
+  multiscale fallback and `estimate_streak_profile`) estimates each column's
+  median uncertainty from the angular spread and short-range correlation of
+  the residual, shrinks unsupported column updates and local streak-noise
+  weights smoothly toward zero, and prevents horizontal smoothing across
+  neighboring streaks from reversing or spilling onto unsupported columns
+  (#103). Weak low-photon scans no longer gain column bias or false central
+  peaks after ramp back projection, while normal-exposure scans keep stripe
+  removal with slightly less spill onto quiet columns and edges.
 
 ## 0.14.0 - 2026-12-16
 

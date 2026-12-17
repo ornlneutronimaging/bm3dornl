@@ -13,7 +13,9 @@ def estimate_streak_profile(sinogram, sigma_smooth=3.0, iterations=3):
     """
     Estimate the vertical streak profile iteratively.
 
-    This is a wrapper that calls the Rust implementation.
+    Each column median update is shrunk by its angular uncertainty and gated
+    so horizontal smoothing cannot carry a correction onto an unsupported
+    column or reverse its sign.
 
     Parameters
     ----------
