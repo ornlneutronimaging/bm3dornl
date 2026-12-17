@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, channel};
 use tiff::ColorType;
 use tiff::decoder::{Decoder, DecodingResult};
 
-use super::Volume3D;
+use super::{Detector, Volume3D};
 
 /// Extract numeric chunks from a string for natural sorting.
 /// Returns a vector of (is_numeric, value) pairs where value is either
@@ -246,18 +246,18 @@ pub struct LoadingJob {
 
 impl LoadingJob {
     pub fn start_hdf5(path: PathBuf, dataset: String) -> Self {
-        Self::start(LoadSource::Hdf5 { path, dataset })
+        Self::start(LoadSource::Hdf5 { path, dataset }, Detector::AsIs)
     }
 
-    pub fn start_tiff_stack(path: PathBuf) -> Self {
-        Self::start(LoadSource::TiffStack(path))
+    pub fn start_tiff_stack(path: PathBuf, detector: Detector) -> Self {
+        Self::start(LoadSource::TiffStack(path), detector)
     }
 
-    pub fn start_tiff_sequence(folder: PathBuf) -> Self {
-        Self::start(LoadSource::TiffSequence(folder))
+    pub fn start_tiff_sequence(folder: PathBuf, detector: Detector) -> Self {
+        Self::start(LoadSource::TiffSequence(folder), detector)
     }
 
-    fn start(source: LoadSource) -> Self {
+    fn start(source: LoadSource, detector: Detector) -> Self {
         let done = Arc::new(AtomicUsize::new(0));
         let total = Arc::new(AtomicUsize::new(0));
         let (tx, rx) = channel();
@@ -269,16 +269,23 @@ impl LoadingJob {
         let thread_done = Arc::clone(&done);
         let thread_total = Arc::clone(&total);
         std::thread::spawn(move || {
-            let result = match source {
+            let result = match &source {
                 LoadSource::Hdf5 { path, dataset } => {
-                    load_hdf5_dataset_with_progress(&path, &dataset, &thread_done, &thread_total)
+                    load_hdf5_dataset_with_progress(path, dataset, &thread_done, &thread_total)
                 }
-                LoadSource::TiffStack(path) => load_tiff_stack_with_progress(&path, &thread_done),
+                LoadSource::TiffStack(path) => {
+                    load_tiff_stack_with_progress(path, &thread_done, detector)
+                }
                 LoadSource::TiffSequence(folder) => {
-                    load_tiff_sequence(&folder, &thread_done, &thread_total)
+                    load_tiff_sequence(folder, &thread_done, &thread_total, detector)
                 }
             };
-            let _ = tx.send(result);
+            let _ = tx.send(result.map(|mut volume| {
+                if let LoadSource::Hdf5 { path, .. } | LoadSource::TiffStack(path) = source {
+                    volume.inputs = Arc::from([path]);
+                }
+                volume
+            }));
         });
         Self {
             rx,
@@ -308,12 +315,13 @@ impl LoadingJob {
 /// Shape will be [num_pages, height, width].
 #[cfg(test)]
 pub fn load_tiff_stack(path: &Path) -> Result<Volume3D, DataLoadError> {
-    load_tiff_stack_with_progress(path, &AtomicUsize::new(0))
+    load_tiff_stack_with_progress(path, &AtomicUsize::new(0), Detector::AsIs)
 }
 
 fn load_tiff_stack_with_progress(
     path: &Path,
     done: &AtomicUsize,
+    detector: Detector,
 ) -> Result<Volume3D, DataLoadError> {
     let file = File::open(path).map_err(|e| DataLoadError::IoError(e.to_string()))?;
     let reader = BufReader::new(file);
@@ -371,7 +379,7 @@ fn load_tiff_stack_with_progress(
             DecodingResult::F64(data) => data.into_iter().map(|v| v as f32).collect(),
         };
 
-        pages.append(&page_f32)?;
+        detector.append(&mut pages, &page_f32, height, width)?;
         num_pages += 1;
         done.store(num_pages, Ordering::Relaxed);
 
@@ -385,9 +393,9 @@ fn load_tiff_stack_with_progress(
         }
     }
 
-    Ok(Volume3D::from_input(
-        pages.finish((num_pages, height, width))?,
-    ))
+    let mut volume = Volume3D::from_input(pages.finish(detector.shape(num_pages, height, width))?);
+    volume.detector = detector;
+    Ok(volume)
 }
 
 /// Load a sequence of TIFF files from a folder as a 3D volume.
@@ -398,13 +406,15 @@ fn load_tiff_sequence(
     folder: &Path,
     done: &AtomicUsize,
     total: &AtomicUsize,
+    detector: Detector,
 ) -> Result<Volume3D, DataLoadError> {
     // Read directory and collect TIFF files
     let entries = fs::read_dir(folder).map_err(|e| DataLoadError::IoError(e.to_string()))?;
 
     let mut tiff_paths: Vec<_> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
         .filter(|p| {
             p.extension()
                 .and_then(|ext| ext.to_str())
@@ -426,7 +436,7 @@ fn load_tiff_sequence(
     tiff_paths.sort_by(|a, b| {
         let name_a = a.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let name_b = b.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        natural_compare(name_a, name_b)
+        natural_compare(name_a, name_b).then_with(|| a.cmp(b))
     });
 
     // Load each TIFF file
@@ -505,15 +515,16 @@ fn load_tiff_sequence(
             DecodingResult::F64(data) => data.into_iter().map(|v| v as f32).collect(),
         };
 
-        images.append(&image_f32)?;
+        detector.append(&mut images, &image_f32, height, width)?;
         done.store(idx + 1, Ordering::Relaxed);
     }
 
-    Ok(Volume3D::from_input(images.finish((
-        tiff_paths.len(),
-        height,
-        width,
-    ))?))
+    let mut volume =
+        Volume3D::from_input(images.finish(detector.shape(tiff_paths.len(), height, width))?);
+    volume.detector = detector;
+    volume.sequence = true;
+    volume.inputs = tiff_paths.into();
+    Ok(volume)
 }
 
 /// Information about an HDF5 entry for tree display.

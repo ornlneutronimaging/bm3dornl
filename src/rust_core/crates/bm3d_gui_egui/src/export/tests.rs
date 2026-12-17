@@ -196,6 +196,7 @@ fn background_difference_counts_written_planes_in_both_formats() {
         assert_eq!(outcome, ExportStatus::Saved(path.clone()));
         assert_eq!((job.done(), job.total), (3, 3));
         let saved = match format {
+            SaveFormat::Sequence => unreachable!(),
             SaveFormat::Tiff => load_tiff_stack(&path).unwrap(),
             SaveFormat::Hdf5 => crate::data::load_hdf5_dataset(&path, "/data").unwrap(),
         };
@@ -281,6 +282,7 @@ fn replaces_write_only_file_without_truncating_it_at_selection() {
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o200);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let saved = match format {
+            SaveFormat::Sequence => unreachable!(),
             SaveFormat::Tiff => load_tiff_stack(&path).unwrap(),
             SaveFormat::Hdf5 => crate::data::load_hdf5_dataset(&path, "/data").unwrap(),
         };
@@ -483,4 +485,255 @@ fn handoff_rejects_links_before_encoding() {
     assert_eq!(std::fs::read_link(link).unwrap(), target);
     assert_eq!(std::fs::read(target).unwrap(), b"protected");
     assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+}
+
+fn loaded(mut job: crate::data::LoadingJob) -> Volume3D {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(result) = job.poll() {
+            return result.unwrap();
+        }
+        assert!(start.elapsed().as_secs() < 5);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+fn write_slice(path: &Path, offset: f32) {
+    let file = std::fs::File::create_new(path).unwrap();
+    let mut encoder = tiff::encoder::TiffEncoder::new(file).unwrap();
+    encoder
+        .write_image::<tiff::encoder::colortype::Gray32Float>(
+            3,
+            2,
+            &[1., 2., 3., 4., 5., 6.].map(|v| v + offset),
+        )
+        .unwrap();
+}
+
+#[test]
+fn sequence_preserves_source_order_values_and_run_settings() {
+    use crate::data::{Detector, LoadingJob};
+    use tiff::{decoder::Decoder, tags::Tag};
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("input");
+    std::fs::create_dir(&source).unwrap();
+    let names = ["sample_2.TIF", "sample_010.tiff"];
+    write_slice(&source.join(names[1]), 10.);
+    write_slice(&source.join(names[0]), 0.);
+    std::fs::write(source.join("notes.txt"), "ignored").unwrap();
+    let input = loaded(LoadingJob::start_tiff_sequence(
+        source.clone(),
+        Detector::Qhy,
+    ));
+    assert_eq!(&*input.inputs, &names.map(|name| source.join(name)));
+    assert_eq!(input.raw_data().shape(), &[2, 3, 2]);
+    assert_eq!(input.raw_data()[[0, 0, 0]], 3.);
+    assert_eq!(input.raw_data()[[1, 2, 1]], 14.);
+    let mut result = Volume3D::new(&input.raw_data() * 0.25);
+    result.bm4d_info = Some(serde_json::json!({"detail":0.5}));
+    for (kind, scale) in [
+        (SaveDataType::Original, 1.),
+        (SaveDataType::Processed, 0.25),
+        (SaveDataType::Difference, 0.75),
+    ] {
+        let path = dir.path().join(kind.name());
+        let req =
+            SaveRequest::new(path.clone(), kind, SaveFormat::Sequence, String::new()).unwrap();
+        let job = ExportJob::start(req, input.clone(), Some(result.clone()));
+        assert_eq!(
+            job.result
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap(),
+            ExportStatus::Saved(path.clone())
+        );
+        assert_eq!((job.done(), job.total), (2, 2));
+        assert_eq!(path.read_dir().unwrap().count(), 2);
+        for name in names {
+            let slice = path.join(name);
+            let disk = load_tiff_stack(&source.join(name)).unwrap();
+            assert_eq!(
+                load_tiff_stack(&slice).unwrap().raw_data(),
+                &disk.raw_data() * scale
+            );
+            let mut decoder =
+                Decoder::new(std::io::BufReader::new(std::fs::File::open(slice).unwrap())).unwrap();
+            assert_eq!(decoder.colortype().unwrap(), tiff::ColorType::Gray(32));
+            assert!(!decoder.more_images());
+            if kind != SaveDataType::Original {
+                let info: serde_json::Value = serde_json::from_str(
+                    &decoder.get_tag_ascii_string(Tag::ImageDescription).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(info, serde_json::json!({"detail":0.5,"output":kind.name()}));
+            }
+        }
+    }
+}
+
+#[test]
+fn stack_detector_coordinates_and_numbered_slice_round_trip() {
+    use crate::data::{Detector, LoadingJob};
+    let dir = tempfile::tempdir().unwrap();
+    let stack = dir.path().join("image.tif");
+    write_slice(&stack, 0.);
+    for (detector, expected) in [
+        (Detector::AsIs, vec![1., 2., 3., 4., 5., 6.]),
+        (Detector::Timepix, vec![1., 4., 2., 5., 3., 6.]),
+        (Detector::Ccd, vec![6., 5., 4., 3., 2., 1.]),
+        (Detector::Qhy, vec![3., 6., 2., 5., 1., 4.]),
+    ] {
+        let input = loaded(LoadingJob::start_tiff_stack(stack.clone(), detector));
+        assert_eq!(input.raw_data().as_slice().unwrap(), expected);
+        let folder = dir.path().join(format!("{detector:?}"));
+        let req = SaveRequest::new(
+            folder.clone(),
+            SaveDataType::Original,
+            SaveFormat::Sequence,
+            String::new(),
+        )
+        .unwrap();
+        export(req, &input, None, &Progress::default()).unwrap();
+        let saved = load_tiff_stack(&folder.join("slice_000000.tif")).unwrap();
+        assert_eq!(
+            saved.raw_data(),
+            load_tiff_stack(&stack).unwrap().raw_data()
+        );
+    }
+}
+
+#[test]
+fn sequence_refuses_existing_destinations_and_input_aliases() {
+    use crate::data::{Detector, LoadingJob};
+    let dir = tempfile::tempdir().unwrap();
+    let slice = dir.path().join("source.tif");
+    write_slice(&slice, 0.);
+    let input = loaded(LoadingJob::start_tiff_sequence(
+        dir.path().to_owned(),
+        Detector::AsIs,
+    ));
+    let alias = dir.path().join("alias");
+    std::fs::hard_link(&slice, &alias).unwrap();
+    for path in [dir.path(), &slice, &alias] {
+        assert!(
+            SaveRequest::new(
+                path.to_owned(),
+                SaveDataType::Original,
+                SaveFormat::Sequence,
+                String::new()
+            )
+            .is_err()
+        );
+    }
+    for path in [&slice, &alias] {
+        let req = SaveRequest::new(
+            path.clone(),
+            SaveDataType::Original,
+            SaveFormat::Tiff,
+            String::new(),
+        )
+        .unwrap();
+        assert!(export(req, &input, None, &Progress::default()).is_err());
+    }
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        assert!(
+            SaveRequest::new(
+                link,
+                SaveDataType::Original,
+                SaveFormat::Sequence,
+                String::new()
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(load_tiff_stack(&slice).unwrap().raw_data()[[0, 0, 0]], 1.);
+}
+
+#[test]
+fn sequence_cancel_late_conflict_and_partial_failure_leave_no_slices() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slices");
+    let request = || {
+        SaveRequest::new(
+            path.clone(),
+            SaveDataType::Original,
+            SaveFormat::Sequence,
+            String::new(),
+        )
+        .unwrap()
+    };
+    let mut input = Volume3D::new(Array3::zeros((2, 3, 4)));
+    let progress = Progress::default();
+    progress.cancel.store(true, Ordering::Relaxed);
+    assert_eq!(
+        export(request(), &input, None, &progress).unwrap(),
+        ExportStatus::Cancelled
+    );
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    input.sequence = true;
+    input.inputs = Arc::from([
+        PathBuf::from("a/duplicate.tif"),
+        PathBuf::from("b/duplicate.tif"),
+    ]);
+    let progress = Progress::default();
+    assert!(export(request(), &input, None, &progress).is_err());
+    assert_eq!(progress.done.load(Ordering::Relaxed), 1);
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    let req = request();
+    std::fs::create_dir(&path).unwrap();
+    let input = Volume3D::new(Array3::zeros((2, 3, 4)));
+    assert!(export(req, &input, None, &Progress::default()).is_err());
+    assert_eq!(path.read_dir().unwrap().count(), 0);
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn hdf5_return_restores_disk_axes_and_hdf5_load_has_numbered_slices() {
+    use crate::data::{Detector, LoadingJob};
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let stack = dir.path().join("scan.tif");
+    write_slice(&stack, 0.);
+    let input = loaded(LoadingJob::start_tiff_stack(stack.clone(), Detector::Qhy));
+    let h5 = dir.path().join("return.h5");
+    let req = SaveRequest::new(
+        h5.clone(),
+        SaveDataType::Processed,
+        SaveFormat::Hdf5,
+        "/data".into(),
+    )
+    .unwrap();
+    export(req, &input, Some(&input), &Progress::default()).unwrap();
+    let stored = loaded(LoadingJob::start_hdf5(h5.clone(), "/data".into()));
+    assert_eq!(stored.detector, Detector::AsIs);
+    assert_eq!(
+        stored.raw_data(),
+        load_tiff_stack(&stack).unwrap().raw_data()
+    );
+    let req = SaveRequest::new(
+        h5,
+        SaveDataType::Processed,
+        SaveFormat::Hdf5,
+        "/data".into(),
+    )
+    .unwrap();
+    assert!(export(req, &stored, Some(&stored), &Progress::default()).is_err());
+    let folder = dir.path().join("planes");
+    let req = SaveRequest::new(
+        folder.clone(),
+        SaveDataType::Original,
+        SaveFormat::Sequence,
+        String::new(),
+    )
+    .unwrap();
+    export(req, &stored, None, &Progress::default()).unwrap();
+    assert_eq!(
+        load_tiff_stack(&folder.join("slice_000000.tif"))
+            .unwrap()
+            .raw_data(),
+        stored.raw_data()
+    );
 }

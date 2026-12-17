@@ -108,7 +108,7 @@ impl SaveDialog {
                     Err(message) => SaveState::Error(
                         ErrorNotice::new(
                             "Could not save the volume.",
-                            "Check the destination, free space and write permissions, then retry.",
+                            "Choose a new destination away from the inputs. Check free space and write permissions.",
                         )
                         .with_details(message),
                     ),
@@ -143,7 +143,7 @@ impl SaveDialog {
                         let done = job.done();
                         let total = job.total;
                         let text = if done == total {
-                            format!("Wrote {total} planes. Finishing file…")
+                            format!("Wrote {total} planes. Finishing export…")
                         } else {
                             format!("Saved {done} of {total} planes")
                         };
@@ -206,17 +206,22 @@ impl SaveDialog {
 
                         // Format selection
                         ui.horizontal(|ui| {
-                            ui.label("Format:")
-                                .on_hover_text("Select output file format");
+                            let label=ui.label("Format:").on_hover_text("Select output file format");
                             egui::ComboBox::from_id_salt("save_format")
                                 .selected_text(self.format.name())
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(&mut self.format, SaveFormat::Tiff, "TIFF Stack")
                                         .on_hover_text("Multi-page TIFF with 32-bit float values; large stacks are saved as BigTIFF automatically");
+                                    ui.selectable_value(&mut self.format, SaveFormat::Sequence, "TIFF sequence")
+                                        .on_hover_text("One 32-bit float TIFF per slice in a new folder");
                                     ui.selectable_value(&mut self.format, SaveFormat::Hdf5, "HDF5")
                                         .on_hover_text("HDF5 file with single dataset");
-                                });
+                                }).response.labelled_by(label.id);
                         });
+
+                        if self.format == SaveFormat::Sequence {
+                            ui.label("Name a new folder for the slices.\nSource names are kept when available.");
+                        }
 
                         // HDF5-specific options
                         if self.format == SaveFormat::Hdf5 {
@@ -238,18 +243,16 @@ impl SaveDialog {
 
                             ui.add_space(10.0);
 
-                            if ui.button("Save...")
-                                .on_hover_text("Choose file location and save")
-                                .clicked() {
-                                // Open file dialog
-                                let filter_name = self.format.name();
-                                let filter_ext = self.format.extension();
-
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .add_filter(filter_name, &[filter_ext])
-                                    .set_file_name(format!("volume.{}", filter_ext))
-                                    .save_file()
-                                {
+                            let sequence = self.format == SaveFormat::Sequence;
+                            if ui.button(if sequence {"Save folder…"} else {"Save..."}).clicked() {
+                                let dialog = rfd::FileDialog::new();
+                                let dialog = if sequence {
+                                    dialog.set_title("Name a new TIFF sequence folder").set_file_name("slices")
+                                } else {
+                                    let ext = self.format.extension();
+                                    dialog.add_filter(self.format.name(), &[ext]).set_file_name(format!("volume.{ext}"))
+                                };
+                                if let Some(path) = dialog.save_file() {
                                     match SaveRequest::new(
                                         path,
                                         self.data_type,
@@ -258,7 +261,7 @@ impl SaveDialog {
                                     ) {
                                         Ok(request) => save_request = Some(request),
                                         Err(message) => self.state = SaveState::Error(ErrorNotice::new(
-                                            message, "Choose a regular file or a new path.",
+                                            message, if sequence {"Existing destinations are protected."} else {"Choose a regular file or a new path."},
                                         )),
                                     }
                                 }
@@ -281,6 +284,37 @@ mod tests {
     use super::*;
     use eframe::App as _;
     use egui::{ViewportCommand, ViewportEvent, ViewportId};
+
+    #[test]
+    fn sequence_export_vetoes_close_until_cancellation_finishes() {
+        let mut app = crate::App::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(ViewportEvent::Close);
+        app.save_dialog.open();
+        app.save_dialog.format = SaveFormat::Sequence;
+        let (job, tx) = ExportJob::channel(3);
+        app.save_dialog.state = SaveState::Saving(job);
+        app.save_dialog.cancel();
+        assert!(app.save_dialog.saving());
+        assert!(!app.can_start_job());
+        let output = ctx.run_logic(&input, |ctx| app.logic(ctx, &mut frame));
+        assert!(
+            output.viewport_commands[&ViewportId::ROOT].contains(&ViewportCommand::CancelClose)
+        );
+        tx.send(Ok(ExportStatus::Cancelled)).unwrap();
+        app.save_dialog.poll_export(&ctx);
+        assert!(matches!(app.save_dialog.state, SaveState::Idle));
+        assert_eq!(app.save_dialog.format, SaveFormat::Sequence);
+        app.save_dialog.cancel();
+        assert!(app.can_start_job());
+    }
 
     #[test]
     fn hidden_export_vetoes_close_and_only_returns_after_success() {

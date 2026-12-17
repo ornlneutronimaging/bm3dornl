@@ -536,6 +536,7 @@ dependencies = [
  "image",
  "ndarray",
  "rfd",
+ "rustix 1.1.3",
  "same-file",
  "serde_json",
  "tempfile",

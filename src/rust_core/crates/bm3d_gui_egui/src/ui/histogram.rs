@@ -431,7 +431,7 @@ impl CompareViewHistogram {
         clear_roi_clicked: &mut bool,
         roi_mode: &mut bool,
         cursor_in_roi: bool,
-        window: (f32, f32),
+        window: [(f32, f32); 2],
         diff_limit: f32,
     ) -> f32 {
         let mut height_used = 0.0;
@@ -547,7 +547,7 @@ impl CompareViewHistogram {
         height_used
     }
 
-    fn show_main_histogram(&self, ui: &mut egui::Ui, height: f32, window: (f32, f32)) {
+    fn show_main_histogram(&self, ui: &mut egui::Ui, height: f32, window: [(f32, f32); 2]) {
         let mut charts = Vec::new();
 
         // Get theme-aware colors
@@ -571,6 +571,8 @@ impl CompareViewHistogram {
         }
 
         let line_color = ui.visuals().text_color();
+        let orig_line = colors::original(ui);
+        let proc_line = colors::processed(ui);
         Plot::new("compare_main_histogram")
             .y_axis_label(self.scale.label())
             .height(height)
@@ -585,7 +587,16 @@ impl CompareViewHistogram {
                 for chart in charts {
                     plot_ui.bar_chart(chart);
                 }
-                window_lines(plot_ui, window, line_color);
+                if window[0] == window[1] {
+                    window_lines(plot_ui, window[0], line_color);
+                } else {
+                    if self.show_original {
+                        window_lines(plot_ui, window[0], orig_line);
+                    }
+                    if self.show_processed {
+                        window_lines(plot_ui, window[1], proc_line);
+                    }
+                }
             });
     }
 

@@ -1,6 +1,8 @@
 // Windows: build a GUI-subsystem exe, so double-clicking it opens no console window.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod app_tests;
 mod data;
 mod export;
 mod processing;
@@ -10,15 +12,14 @@ mod ui;
 #[cfg(test)]
 static HDF5_OR_SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-use data::{LoadingJob, Volume3D, build_hdf5_tree, find_3d_datasets};
+use data::{Detector, LoadingJob, Volume3D, build_hdf5_tree, find_3d_datasets};
 use eframe::egui;
 use export::{SaveDataType, SaveFormat, SaveRequest};
 use processing::{ProcessingManager, ProcessingState};
 use std::path::PathBuf;
 use ui::{
     AxisMappingWidget, Bm3dParameters, ColormapSelector, CompareView, CompareViewHistogram,
-    ErrorNotice, Hdf5TreeBrowser, SaveDialog, SingleViewHistogram, SliceViewer, WindowLevel,
-    colors,
+    ErrorNotice, Hdf5TreeBrowser, SaveDialog, SingleViewHistogram, SliceViewer, Windows, colors,
 };
 
 /// Load application icon from embedded PNG (256x256)
@@ -53,6 +54,8 @@ OPTIONS:
                              writes the processed volume to FILE (HDF5,
                              dataset /data) and closes the tool. Use a regular
                              file path. Symbolic links are rejected.
+  --detector <NAME>          Orient TIFF pages for timepix, ccd, qhy or as-is
+                             (default). HDF5 inputs retain their stored axes.
   -h, --help                 Show this help
 ";
 
@@ -65,13 +68,16 @@ const PROCESS_SHORTCUT: egui::KeyboardShortcut =
 const CANCEL_SHORTCUT: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Escape);
 
-/// `(file, dataset, return path)` from the command line; exits on `--help`
-/// or bad args.
-fn parse_args() -> (Option<PathBuf>, Option<String>, Option<PathBuf>) {
-    let mut file = None;
-    let mut dataset = None;
-    let mut return_path = None;
-    let mut args = std::env::args().skip(1);
+#[derive(Default, Debug)]
+struct Options {
+    file: Option<PathBuf>,
+    dataset: Option<String>,
+    return_path: Option<PathBuf>,
+    detector: Detector,
+}
+
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
+    let mut options = Options::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -80,18 +86,22 @@ fn parse_args() -> (Option<PathBuf>, Option<String>, Option<PathBuf>) {
                 std::process::exit(0);
             }
             "-d" | "--dataset" => match args.next() {
-                Some(path) => dataset = Some(path),
-                None => usage_error("--dataset requires a dataset path"),
+                Some(path) => options.dataset = Some(path),
+                None => return Err("--dataset requires a dataset path".into()),
             },
             "--called-from-app" => match args.next() {
-                Some(path) => return_path = Some(PathBuf::from(path)),
-                None => usage_error("--called-from-app requires an output file path"),
+                Some(path) => options.return_path = Some(PathBuf::from(path)),
+                None => return Err("--called-from-app requires an output file path".into()),
             },
-            _ if arg.starts_with('-') => usage_error(&format!("unknown option {arg}")),
-            _ => file = Some(PathBuf::from(arg)),
+            "--detector" => options.detector = Detector::parse(&args.next().unwrap_or_default())?,
+            _ if arg.starts_with("--detector=") => {
+                options.detector = Detector::parse(&arg["--detector=".len()..])?
+            }
+            _ if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
+            _ => options.file = Some(PathBuf::from(arg)),
         }
     }
-    (file, dataset, return_path)
+    Ok(options)
 }
 
 /// Print an argument error and the usage text to stderr, then exit with code 2.
@@ -136,7 +146,12 @@ fn attach_parent_console(stream: Stream) {
 fn attach_parent_console(_stream: Stream) {}
 
 fn main() -> eframe::Result<()> {
-    let (startup_file, startup_dataset, return_path) = parse_args();
+    let Options {
+        file: startup_file,
+        dataset: startup_dataset,
+        return_path,
+        detector,
+    } = parse_args(std::env::args().skip(1)).unwrap_or_else(|err| usage_error(&err));
     // Writes log records to stderr only when RUST_LOG asks for them.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("off")).init();
     let mut viewport = egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]);
@@ -156,6 +171,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |_cc| {
             let mut app = App {
                 return_path,
+                detector,
                 ..Default::default()
             };
             if let Some(file) = startup_file {
@@ -183,6 +199,7 @@ enum DisplayMode {
 }
 
 struct App {
+    detector: Detector,
     // Data state
     volume: Option<Volume3D>,
     processed_volume: Option<Volume3D>,
@@ -197,7 +214,7 @@ struct App {
     slice_viewer: SliceViewer,
     compare_view: CompareView,
     colormap_selector: ColormapSelector,
-    window_level: WindowLevel,
+    windows: Windows,
 
     // Histogram overlays
     single_histogram: SingleViewHistogram,
@@ -238,6 +255,7 @@ fn scan_label(done: usize, depth: usize) -> String {
 impl Default for App {
     fn default() -> Self {
         Self {
+            detector: Detector::default(),
             volume: None,
             processed_volume: None,
             file_path: None,
@@ -247,7 +265,7 @@ impl Default for App {
             slice_viewer: SliceViewer::default(),
             compare_view: CompareView::default(),
             colormap_selector: ColormapSelector::default(),
-            window_level: WindowLevel::default(),
+            windows: Windows::default(),
             single_histogram: SingleViewHistogram::new(),
             compare_histogram: CompareViewHistogram::new(),
             bm3d_params: Bm3dParameters::default(),
@@ -295,7 +313,7 @@ impl App {
 
     fn load_tiff_sequence(&mut self, folder: PathBuf) {
         self.reset_for_load();
-        self.loading = Some(LoadingJob::start_tiff_sequence(folder));
+        self.loading = Some(LoadingJob::start_tiff_sequence(folder, self.detector));
     }
 
     /// Open the file passed on the command line: TIFF stacks load directly;
@@ -354,7 +372,7 @@ impl App {
                 }
             },
             "tif" | "tiff" => {
-                self.loading = Some(LoadingJob::start_tiff_stack(path));
+                self.loading = Some(LoadingJob::start_tiff_stack(path, self.detector));
             }
             _ => {
                 self.error = Some(ErrorNotice::new(
@@ -378,23 +396,12 @@ impl App {
     fn setup_volume(&mut self, volume: Volume3D) {
         self.reset_for_load();
         self.processing_manager.reset();
-        self.window_level = WindowLevel::new();
+        self.windows = Windows::default();
         self.save_dialog = SaveDialog::default();
         let shape = volume.original_shape();
         self.axis_mapping_widget = Some(AxisMappingWidget::new(shape));
 
-        if let Some(slice) = volume.get_slice(0) {
-            let mut min = f32::INFINITY;
-            let mut max = f32::NEG_INFINITY;
-            for &val in slice.iter() {
-                if val.is_finite() {
-                    min = min.min(val);
-                    max = max.max(val);
-                }
-            }
-            self.window_level.set_data_range(min, max);
-        }
-
+        self.windows.original.update(&volume, 0);
         self.volume = Some(volume);
         self.memory_warning = None;
         self.processed_volume = None;
@@ -413,23 +420,23 @@ impl App {
             self.slice_viewer.current_slice()
         };
 
-        let vol = if self.display_mode == DisplayMode::Compare {
-            self.volume.as_ref()
-        } else {
-            self.current_volume()
-        };
-        if let Some(vol) = vol
-            && let Some(slice) = vol.get_slice(slice_index)
-        {
-            let mut min = f32::INFINITY;
-            let mut max = f32::NEG_INFINITY;
-            for &val in slice.iter() {
-                if val.is_finite() {
-                    min = min.min(val);
-                    max = max.max(val);
-                }
+        if let Some(separate) = &mut self.windows.separate {
+            if let Some(vol) = &self.processed_volume {
+                separate.update(vol, slice_index);
             }
-            self.window_level.set_data_range(min, max);
+            if let Some(vol) = &self.volume {
+                self.windows.original.update(vol, slice_index);
+            }
+        } else {
+            let processed =
+                self.display_mode == DisplayMode::Single && self.view_mode == ViewMode::Processed;
+            if let Some(vol) = if processed {
+                &self.processed_volume
+            } else {
+                &self.volume
+            } {
+                self.windows.original.update(vol, slice_index);
+            }
         }
     }
 
@@ -1082,16 +1089,30 @@ impl eframe::App for App {
 
                 ui.separator();
 
-                // Visualization controls row
-                let mut interval = None;
                 ui.horizontal_wrapped(|ui| {
                     self.colormap_selector.show(ui);
                     ui.separator();
-                    interval = self.window_level.show(ui);
+                    if self.processed_volume.is_some() {
+                        let mut linked = self.windows.separate.is_none();
+                        if ui.checkbox(&mut linked, "Link windows")
+                            .on_hover_text("Share display limits between Original and Processed. Linking keeps the selected window.")
+                            .changed() {
+                            self.windows.set_linked(linked, self.view_mode == ViewMode::Processed);
+                            self.update_window_level_for_slice();
+                        }
+                        if !linked && self.display_mode == DisplayMode::Compare {
+                            ui.label("Adjust");
+                            ui.selectable_value(&mut self.view_mode,ViewMode::Original,"Original");
+                            ui.selectable_value(&mut self.view_mode,ViewMode::Processed,"Processed");
+                        }
+                    }
                     ui.separator();
                     ui.checkbox(&mut self.keep_aspect_ratio, "1:1 Aspect")
                         .on_hover_text("Maintain equal aspect ratio for image display");
                 });
+                let interval = ui.horizontal_wrapped(|ui| {
+                    self.windows.edit(self.view_mode == ViewMode::Processed).show(ui)
+                }).inner;
 
                 ui.separator();
 
@@ -1107,6 +1128,7 @@ impl eframe::App for App {
                         };
 
                         if let Some(vol) = vol_ref {
+                            let window = self.windows.edit(self.view_mode == ViewMode::Processed);
                             let colormap = self.colormap_selector.current();
                             let slice_index = self.slice_viewer.current_slice();
 
@@ -1117,8 +1139,7 @@ impl eframe::App for App {
                             let roi = self.slice_viewer.roi().copied();
 
                             if let (Some(percent), Some(slice)) = (interval, slice_data.as_ref()) {
-                                self.window_level
-                                    .apply_interval(slice, roi.as_ref(), percent);
+                                window.apply_interval(slice, roi.as_ref(), percent);
                             }
 
                             // Show histogram panel with ROI support
@@ -1132,7 +1153,7 @@ impl eframe::App for App {
                                 &mut clear_roi_clicked,
                                 &mut self.slice_viewer.roi_mode,
                                 cursor_in_roi,
-                                (self.window_level.min, self.window_level.max),
+                                (window.min, window.max),
                             );
 
                             // Handle Clear ROI button click
@@ -1146,7 +1167,7 @@ impl eframe::App for App {
                                 vol,
                                 slice_data.as_ref(),
                                 colormap,
-                                &self.window_level,
+                                window,
                                 self.keep_aspect_ratio,
                             );
 
@@ -1181,18 +1202,16 @@ impl eframe::App for App {
                             let roi = self.compare_view.roi().copied();
 
                             if let Some(percent) = interval {
-                                self.window_level.apply_interval(
-                                    &orig_slice,
-                                    roi.as_ref(),
-                                    percent,
-                                );
+                                let processed = self.windows.separate.is_some() && self.view_mode == ViewMode::Processed;
+                                let slice = if processed { &proc_slice } else { &orig_slice };
+                                self.windows.edit(processed).apply_interval(slice,roi.as_ref(),percent);
                             }
                             let diff_limit = self.compare_view.prepare_textures(
                                 ui.ctx(),
                                 &orig_slice,
                                 &proc_slice,
                                 colormap,
-                                &self.window_level,
+                                &self.windows,
                             );
 
                             // Show histogram panel with ROI support
@@ -1207,7 +1226,7 @@ impl eframe::App for App {
                                 &mut clear_roi_clicked,
                                 &mut self.compare_view.roi_mode,
                                 cursor_in_roi,
-                                (self.window_level.min, self.window_level.max),
+                                self.windows.limits(),
                                 diff_limit,
                             );
 
@@ -1223,7 +1242,7 @@ impl eframe::App for App {
                                 &orig_slice,
                                 &proc_slice,
                                 colormap,
-                                &self.window_level,
+                                &self.windows,
                                 self.keep_aspect_ratio,
                             );
                         }

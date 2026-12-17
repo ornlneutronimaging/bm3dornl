@@ -636,6 +636,11 @@ mod tests {
     fn bm4d_retries_keep_the_last_good_volume_until_success() {
         let mut app = crate::App::default();
         app.bm3d_params.volumetric = true;
+        app.windows.set_linked(false, true);
+        app.windows
+            .edit(false)
+            .apply_interval(&ndarray::array![[4., 8.]], None, 95);
+        app.save_dialog.format = crate::SaveFormat::Sequence;
         let mut run = |value: f32, cancel: bool, expected: f32| {
             let input = Volume3D::new(Array3::from_elem((5, 5, 5), value));
             app.volume = Some(input.clone());
@@ -650,6 +655,8 @@ mod tests {
             );
             tx.send(bm4d::outcome(status)).unwrap();
             app.poll_processing();
+            assert_eq!(app.windows.limits(), [(4.1, 7.9), (expected, expected)]);
+            assert_eq!(app.save_dialog.format, crate::SaveFormat::Sequence);
             assert!(
                 app.processed_volume
                     .as_ref()

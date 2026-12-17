@@ -40,6 +40,20 @@ The Python wheel installs a ``bm3dornl-gui`` command:
 
     bm3dornl-gui
 
+For TIFF input, a launcher can specify the detector explicitly:
+
+.. code-block:: bash
+
+    bm3dornl-gui --detector qhy scan.tif
+
+The setting applies to every TIFF stack or sequence opened in that session.
+Names are case-insensitive. **timepix** transposes each page, **ccd** rotates
+it 180 degrees, and **qhy** rotates it 90 degrees counterclockwise before
+display and processing. Omit the option or use **as-is** to keep page order
+and orientation unchanged. A missing or unknown name exits with code 2.
+HDF5 input is unaffected. Exports, including HDF5 returns to the launcher,
+restore the input file's orientation.
+
 Features
 --------
 
@@ -56,8 +70,13 @@ Features
 - The histogram shows pixel counts by default. **Log** plots log10(1 + count).
   **Normalized** scales the tallest bar to one after any log transform.
 - Vertical lines mark the display limits. **95%**, **98%** and **99%** set
-  the window to the central interval of the slice or selected ROI. Compare
-  uses the original slice for this interval. **Auto** restores the full range.
+  the window to the central interval of the slice or selected ROI.
+  **Auto** restores the full range.
+- **Link windows** starts on for each dataset. Compare uses Original for
+  shared intervals. Uncheck it to adjust Original and Processed independently.
+  In Compare, select the image beside **Adjust**. Each image has its own
+  colorbar and matching histogram lines. Linking again keeps the selected
+  window. Auto follows the current slice. Display limits never affect export.
 - The Difference panel uses symmetric limits around zero. **Difference |Δ|**
   selects the percentile of absolute differences across the whole slice.
   The default is 95% so a few extreme differences do not hide smaller ones.
@@ -77,7 +96,7 @@ Features
 
 **Export**
 
-- Export processed data to TIFF format
+- Export a TIFF stack or a TIFF sequence of individual slices
 - Export to HDF5 format
 - Batch export of full stacks
 
@@ -126,12 +145,26 @@ per voxel for output, plus 4 more if you keep a result during a retry.
 Slab buffers, overlapping planes and binned levels still need RAM.
 See :doc:`generic-volume` for a memory budget.
 
+Choose **Save** → **TIFF sequence** → **Save folder…** and enter a new
+folder name in the save dialog. Each file holds one 32-bit float plane in
+source order, regardless of the display axes. Sequence input keeps the
+original filenames, including gaps and extensions. Other inputs use
+``slice_000000.tif``, ``slice_000001.tif``, and so on, widening the numbers
+together if needed. Each BM4D result or difference slice includes the run
+settings in its TIFF image description.
+
+The folder appears only when all slices are ready. Choose a new name
+outside the input folder. Existing folders, files and symbolic links are
+refused, including destinations that appear during export. Cancelling or
+an error discards the staged sequence. Single-file saves and launcher
+returns also reject overwriting an input file.
+
 **Save** writes in the background and counts planes. **Difference** subtracts
 one plane at a time. Allow space in the destination folder for a full new
 float32 file plus format overhead. The original destination remains in place
 until the new file is ready. **Cancel export** or Esc stops between planes.
-Once all planes are written, saving finishes. A pending export also blocks
-closing a minimized window. Use a regular file path for **Save** and
+For single files, saving finishes once all planes are written. A pending export also blocks
+closing a minimized window. Use a regular file path for single-file exports and
 ``--called-from-app``. Both reject symbolic links before writing.
 When replacing an existing file, reopen the path to read the new data.
 An open handle still refers to the old file.

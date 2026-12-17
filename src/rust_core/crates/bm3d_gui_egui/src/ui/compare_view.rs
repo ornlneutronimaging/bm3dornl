@@ -2,7 +2,7 @@ use crate::data::Volume3D;
 use crate::ui::colormap::{Colormap, DivergingColormap};
 use crate::ui::colors;
 use crate::ui::slice_view::{ImageRoi, RoiState, slice_keys};
-use crate::ui::window_level::{INTERVALS, WindowLevel, difference_limit};
+use crate::ui::window_level::{INTERVALS, WindowLevel, Windows, difference_limit};
 use eframe::egui;
 use ndarray::Array2;
 
@@ -49,7 +49,7 @@ pub struct CompareView {
     // Cache keys
     cached_slice_index: Option<usize>,
     cached_colormap: Option<Colormap>,
-    cached_window_level: Option<(f32, f32)>,
+    cached_window_level: Option<[(f32, f32); 2]>,
 
     // Difference range (symmetric around zero)
     diff_max: f32,
@@ -216,7 +216,7 @@ impl CompareView {
         orig_slice: &Array2<f32>,
         proc_slice: &Array2<f32>,
         colormap: Colormap,
-        window_level: &WindowLevel,
+        windows: &Windows,
         keep_aspect_ratio: bool,
     ) {
         // Get image dimensions for aspect ratio calculation
@@ -231,7 +231,8 @@ impl CompareView {
         let spacing = 5.0;
 
         // Calculate panel dimensions
-        let panel_width = (available_size.x - 2.0 * spacing) / 3.0;
+        let gap = spacing + ui.spacing().item_spacing.x;
+        let panel_width = ((available_size.x - 2.0 * gap) / 3.0).max(1.0);
         let image_height =
             available_size.y - colorbar_height - label_height - status_bar_height - 3.0 * spacing;
 
@@ -363,15 +364,31 @@ impl CompareView {
 
         // Row 4: Colorbars
         ui.horizontal(|ui| {
-            // Shared colorbar for Original and Processed (spans 2 panels + spacing)
-            let shared_colorbar_width = panel_width * 2.0 + spacing;
-            self.draw_horizontal_colorbar(
-                ui,
-                shared_colorbar_width,
-                colorbar_height,
-                colormap,
-                window_level,
-            );
+            if let Some(processed) = &windows.separate {
+                self.draw_horizontal_colorbar(
+                    ui,
+                    panel_width,
+                    colorbar_height,
+                    colormap,
+                    &windows.original,
+                );
+                ui.add_space(spacing);
+                self.draw_horizontal_colorbar(
+                    ui,
+                    panel_width,
+                    colorbar_height,
+                    colormap,
+                    processed,
+                );
+            } else {
+                self.draw_horizontal_colorbar(
+                    ui,
+                    panel_width * 2.0 + gap,
+                    colorbar_height,
+                    colormap,
+                    &windows.original,
+                );
+            }
             ui.add_space(spacing);
 
             // Difference colorbar (RdBu)
@@ -572,11 +589,12 @@ impl CompareView {
                 egui::StrokeKind::Middle,
             );
 
-            // Labels row
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("{:.2}", window_level.min)).small());
-                ui.add_space(width - 80.0);
-                ui.label(egui::RichText::new(format!("{:.2}", window_level.max)).small());
+            ui.set_width(width);
+            ui.columns_const(|[left, right]| {
+                left.small(format!("{:.2}", window_level.min));
+                right.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                    ui.small(format!("{:.2}", window_level.max));
+                });
             });
         });
     }
@@ -631,9 +649,10 @@ impl CompareView {
         orig: &Array2<f32>,
         proc: &Array2<f32>,
         colormap: Colormap,
-        window_level: &WindowLevel,
+        windows: &Windows,
     ) -> f32 {
-        let wl_key = (window_level.min, window_level.max);
+        let wl_key = windows.limits();
+        let [original, processed] = windows.pair();
         let needs_update = self.cached_slice_index != Some(self.current_slice)
             || self.cached_colormap != Some(colormap)
             || self.cached_window_level != Some(wl_key)
@@ -647,7 +666,7 @@ impl CompareView {
             let orig_rgba: Vec<u8> = orig
                 .iter()
                 .flat_map(|&val| {
-                    let normalized = window_level.normalize(val);
+                    let normalized = original.normalize(val);
                     let lut_index = (normalized * 255.0) as usize;
                     let [r, g, b] = lut[lut_index.min(255)];
                     [r, g, b, 255]
@@ -665,7 +684,7 @@ impl CompareView {
             let proc_rgba: Vec<u8> = proc
                 .iter()
                 .flat_map(|&val| {
-                    let normalized = window_level.normalize(val);
+                    let normalized = processed.normalize(val);
                     let lut_index = (normalized * 255.0) as usize;
                     let [r, g, b] = lut[lut_index.min(255)];
                     [r, g, b, 255]
@@ -934,5 +953,29 @@ mod difference_tests {
         assert_eq!(difference_lut_index(-1.0, 0.0), 0);
         assert_eq!(difference_lut_index(0.0, 0.0), 127);
         assert_eq!(difference_lut_index(1.0, 0.0), 255);
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    #[test]
+    fn processed_window_refreshes_the_texture_without_changing_difference() {
+        let mut view = CompareView::new();
+        let ctx = egui::Context::default();
+        let mut windows = Windows::default();
+        let orig = ndarray::array![[0., 1.]];
+        let proc = ndarray::array![[0., 2.]];
+        let map = crate::ui::ColormapSelector::default().current();
+        let limit = view.prepare_textures(&ctx, &orig, &proc, map, &windows);
+        let texture = view.processed_texture.as_ref().unwrap().id();
+        windows.set_linked(false, true);
+        windows.edit(true).set_data_range(0., 2.);
+        assert_eq!(
+            view.prepare_textures(&ctx, &orig, &proc, map, &windows),
+            limit
+        );
+        assert_ne!(view.processed_texture.as_ref().unwrap().id(), texture);
+        assert_eq!(view.cached_window_level, Some([(0., 1.), (0., 2.)]));
     }
 }

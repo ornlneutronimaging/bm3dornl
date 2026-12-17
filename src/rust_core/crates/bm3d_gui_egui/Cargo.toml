@@ -46,6 +46,9 @@ env_logger = { version = "0.11", default-features = false }
 [target.'cfg(not(windows))'.dependencies]
 hdf5-metno-sys = { version = "0.12", features = ["threadsafe"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 

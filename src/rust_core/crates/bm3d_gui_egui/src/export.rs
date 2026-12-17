@@ -8,6 +8,7 @@ use std::sync::{
     mpsc,
 };
 mod destination;
+mod sequence;
 pub use destination::SaveRequest;
 
 const TIFF_GRAY32_FLOAT_BYTES_PER_PIXEL: u64 = std::mem::size_of::<f32>() as u64;
@@ -38,6 +39,7 @@ impl SaveDataType {
 pub enum SaveFormat {
     #[default]
     Tiff,
+    Sequence,
     Hdf5,
 }
 
@@ -45,13 +47,14 @@ impl SaveFormat {
     pub fn name(&self) -> &'static str {
         match self {
             SaveFormat::Tiff => "TIFF Stack",
+            SaveFormat::Sequence => "TIFF sequence",
             SaveFormat::Hdf5 => "HDF5",
         }
     }
 
     pub fn extension(&self) -> &'static str {
         match self {
-            SaveFormat::Tiff => "tiff",
+            SaveFormat::Tiff | SaveFormat::Sequence => "tiff",
             SaveFormat::Hdf5 => "h5",
         }
     }
@@ -124,7 +127,8 @@ fn export(
     processed: Option<&Volume3D>,
     progress: &Progress,
 ) -> Outcome {
-    let mut data = original.raw_data();
+    request.protect_inputs(original)?;
+    let mut data = original.detector.disk_order(original.raw_data());
     let mut subtract = None;
     let mut info = None;
     if request.data_type != SaveDataType::Original {
@@ -133,7 +137,7 @@ fn export(
         if let Some(metadata) = &mut info {
             metadata["output"] = request.data_type.name().into();
         }
-        let result = volume.raw_data();
+        let result = original.detector.disk_order(volume.raw_data());
         if result.dim() != data.dim() {
             return Err("The volumes have different shapes.".into());
         }
@@ -149,10 +153,14 @@ fn export(
         subtract,
         progress,
     };
+    if request.format == SaveFormat::Sequence {
+        return sequence::save(&request.path, original, &planes);
+    }
     let staging = request.stage()?;
-    match request.format {
-        SaveFormat::Tiff => save_as_tiff(&planes, staging.path(), should_use_bigtiff(data.dim()))?,
-        SaveFormat::Hdf5 => save_as_hdf5(&planes, staging.path(), &request.hdf5_dataset_path)?,
+    if request.format == SaveFormat::Tiff {
+        save_as_tiff(&planes, staging.path(), should_use_bigtiff(data.dim()))?;
+    } else {
+        save_as_hdf5(&planes, staging.path(), &request.hdf5_dataset_path)?;
     }
     request.publish(staging, &planes)
 }
@@ -204,8 +212,12 @@ fn should_use_bigtiff(dim: (usize, usize, usize)) -> bool {
 }
 
 fn save_as_tiff(planes: &Planes<'_>, path: &Path, big: bool) -> Result<(), String> {
-    use tiff::encoder::TiffEncoder;
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    encode_tiff(planes, file, big)
+}
+
+fn encode_tiff(planes: &Planes<'_>, file: std::fs::File, big: bool) -> Result<(), String> {
+    use tiff::encoder::TiffEncoder;
     let mut writer = std::io::BufWriter::new(file);
     if big {
         let mut encoder = TiffEncoder::new_big(&mut writer).map_err(|e| e.to_string())?;
