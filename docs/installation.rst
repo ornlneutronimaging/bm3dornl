@@ -27,9 +27,10 @@ processor. Both options below work without administrator rights.
   To remove it, close the app and choose **Settings → Apps →
   Installed apps → BM3DORNL → Uninstall**.
 * **Portable zip** (releases after 0.12.1). Use **Extract All** on
-  ``bm3dornl-<version>-windows-<arch>.zip``, open the extracted folder and
-  run ``bm3dornl.exe``. To remove it, delete that folder after moving out
-  any files you saved there.
+  ``bm3dornl-<version>-windows-<arch>.zip``. In the destination, open the
+  inner ``bm3dornl-<version>-windows-<arch>`` folder and run
+  ``bm3dornl.exe``. To remove it, delete the destination folder after
+  moving out any files you saved there.
 
 SmartScreen may say **Windows protected your PC** for the installer or
 the app. Check the filename under **More info** before choosing **Run

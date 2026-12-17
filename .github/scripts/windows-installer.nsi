@@ -103,7 +103,6 @@ Section
     ${EndIf}
     WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP}"
-    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\bm3dornl.exe"
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
@@ -116,6 +115,10 @@ Section
     ${EndIf}
     File /oname=bm3dornl.exe "bm3dornl-gui.exe"
     File /oname=LICENSE.txt "LICENSE"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+    ${If} ${Errors}
+        !insertmacro StopWith "Could not record the installed version."
+    ${EndIf}
     CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\bm3dornl.exe"
     ${If} ${Errors}
         !insertmacro StopWith "Could not create the BM3DORNL Start menu shortcut."
@@ -153,13 +156,13 @@ Section "Uninstall"
         ${EndIf}
     ${EndIf}
     ClearErrors
-    DeleteRegKey HKCU "${UNINSTALL_KEY}"
-    ${If} ${Errors}
-        !insertmacro StopWith "Could not remove the uninstall registry entry."
-    ${EndIf}
     Delete "$INSTDIR\Uninstall.exe"
     ${If} ${Errors}
         !insertmacro StopWith "Could not remove the uninstaller at $INSTDIR\Uninstall.exe."
+    ${EndIf}
+    DeleteRegKey HKCU "${UNINSTALL_KEY}"
+    ${If} ${Errors}
+        !insertmacro StopWith "Could not remove the uninstall registry entry."
     ${EndIf}
     RMDir "$INSTDIR"
 SectionEnd

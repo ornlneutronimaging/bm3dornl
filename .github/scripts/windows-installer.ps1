@@ -73,6 +73,12 @@ try {
     if (!(Test-Path $shortcut) -or !(Test-Path $key)) { throw 'Locked uninstall changed registration' }
     if ((Get-Content $license) -ne 'upgrade marker') { throw 'Locked upgrade changed files' }
 } finally { $handle.Dispose() }
+Set-ItemProperty $key DisplayVersion 'old'
+$handle = [IO.File]::Open($uninstaller, 'Open', 'Read', 'Read')
+try {
+    Test-SetupExit $installer $false
+    if ((Get-ItemProperty $key).DisplayVersion -ne 'old') { throw 'Failed upgrade changed the version' }
+} finally { $handle.Dispose() }
 Test-SetupExit $installer $true
 if ((Get-FileHash $exe).Hash -ne (Get-FileHash bm3dornl-gui.exe).Hash) { throw 'Wrong program' }
 if ((Get-FileHash $license).Hash -ne (Get-FileHash LICENSE).Hash) { throw 'Upgrade failed' }
@@ -84,6 +90,11 @@ $handle = [IO.File]::Open($license, 'Open', 'Read', 'None')
 try {
     Test-SetupExit $uninstaller $false
     if (!(Test-Path $key) -or !(Test-Path $uninstaller)) { throw 'Cannot retry removal' }
+} finally { $handle.Dispose() }
+$handle = [IO.File]::Open($uninstaller, 'Open', 'Read', 'Read')
+try {
+    Test-SetupExit $uninstaller $false
+    if (!(Test-Path $key) -or !(Test-Path $uninstaller)) { throw 'Cannot retry removal of the uninstaller' }
 } finally { $handle.Dispose() }
 Test-SetupExit $uninstaller $true
 Assert-Absent @($exe, $uninstaller, $key, $license)
