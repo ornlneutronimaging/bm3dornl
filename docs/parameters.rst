@@ -306,24 +306,23 @@ define this multiplier in equation (8) without prescribing its numeric value,
 and Section 4.1 describes the filtering profile and scale selection.
 
 In a 24-case paired sweep from 2 to 10 across a Shepp–Logan phantom and
-stationary and moving discs at 500 and 5,000 incident counts, 6 gave a
-0.36% lower mean sinogram root mean square error (RMSE) than 3.5. All of
-that gain came from the four 5,000-count Shepp–Logan cases, while the
-other 20 cases got slightly worse in aggregate, including all three
-500-count groups. Stripes placed more than 64 columns from any wall improve
-gradually as the threshold rises toward 6, whereas stripes touching a
-stationary wall are governed by the wall rule rather than the threshold.
-On weak measured slice 10, one of four injected stripe placements jumped
-sharply at 6 and above because a broad-run guard cancelled the correction
-across that region, while the other placements improved slightly. Keeping
-3.5 avoids low-count and placement-dependent regressions across mixed scans.
+stationary and moving discs at 500 and 5,000 incident counts, together with
+six injected stripe placements on three measured slices, thresholds 4, 4.5
+and 5 each reduced the injected stripe residual on all six measured
+placements. At 5, the mean phantom sinogram root mean square error (RMSE)
+dropped slightly from 0.024066 to 0.023998, while 8 of the 24 phantom cases
+worsened (concentrated in the 500-count groups); at 6 and above, placement
+160/390 on weak measured slice 10 worsened sharply when a broad-run guard
+cancelled the correction across that region. Because the gains above 3.5 are
+small and uneven across exposure levels and the measured evidence is too
+limited to justify changing the default, **3.5** is retained.
 
 The sweep pairs striped and unstriped projections with shared Poisson noise
 and scores overall column bias, near-wall and far-from-wall injected bands,
 and disturbance on unstriped controls. Run the 480-call phantom sweep with
 ``pixi run python benchmarks/multiscale_threshold.py`` (or summarize saved
 output with ``--summary``). Passing ``--data`` with optional ``sino.npy``
-and ``tomostack_small.h5`` scan fixtures adds 120 calls.
+and ``tomostack_small.h5`` scan fixtures adds 130 calls.
 
 Example Usage
 -------------

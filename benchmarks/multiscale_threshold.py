@@ -2,7 +2,7 @@
 
 Without --data this runs 480 multiscale filter calls (24 phantom cases across
 10 thresholds, striped and unstriped). Supplying --data with sino.npy and
-tomostack_small.h5 adds 120 calls across the simulated and measured scans.
+tomostack_small.h5 adds 130 calls across the simulated and measured scans.
 """
 
 import argparse
