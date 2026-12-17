@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- BM4D runs about 8 to 9% faster with the same output (#223).
+
 ## 0.14.0 - 2026-12-16
 
 > **BM4D is a prototype in this release.** It reduces random noise in
