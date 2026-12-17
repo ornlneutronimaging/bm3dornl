@@ -591,3 +591,46 @@ fn binned_level_count_and_reference_phase_survive_edge_crops() {
         assert!(outer.start.iter().all(|n| n.is_multiple_of(6)));
     }
 }
+
+#[test]
+fn crop_sequence_save_keeps_a_destination_that_appears() {
+    use crate::export::hooks::{self, Hook};
+    let mut source = input();
+    source.sequence = true;
+    source.inputs = (0..8).map(|i| format!("scan_{i:03}.tif").into()).collect();
+    let crop = source
+        .crop(Bounds {
+            start: [2, 1, 3],
+            end: [5, 4, 6],
+        })
+        .unwrap();
+    let mut preview = Preview::new(crop.clone(), crop.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crop");
+    hooks::add(&path, Hook::Occupy);
+    let req = SaveRequest::new(
+        path.clone(),
+        SaveDataType::Processed,
+        SaveFormat::Sequence,
+        String::new(),
+    )
+    .unwrap();
+    preview.save.start(req, crop.clone(), Some(crop), false);
+    let ctx = egui::Context::default();
+    wait(|| {
+        preview.poll_export(&ctx);
+        !preview.save.saving()
+    });
+    assert!(!preview.save.completed());
+    assert_eq!(path.read_dir().unwrap().count(), 0);
+    let staged: Vec<_> = dir
+        .path()
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|entry| entry != &path)
+        .collect();
+    assert_eq!(staged.len(), 1);
+    assert!(staged[0].join("scan_004.tif").is_file());
+    assert_eq!(staged[0].read_dir().unwrap().count(), 3);
+}
