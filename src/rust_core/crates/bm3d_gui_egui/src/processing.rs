@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 
+pub(crate) const SCALE_COUNT: &str = "scale_count";
 const REUSE_VOLUME_SIGMA_ENV: &str = "BM3D_REUSE_VOLUME_SIGMA";
 
 fn resolve_reuse_volume_sigma() -> bool {
@@ -130,8 +131,12 @@ impl ProcessingManager {
         }));
     }
 
+    pub fn cancel_requested(&self) -> bool {
+        self.cancel_flag.load(Ordering::Relaxed)
+    }
+
     pub fn cancelling(&self) -> bool {
-        self.is_processing() && self.cancel_flag.load(Ordering::Relaxed)
+        self.is_processing() && self.cancel_requested()
     }
 
     pub fn request_cancel(&self) {
@@ -300,6 +305,7 @@ fn process_volume_worker(
     cancel_flag: Arc<AtomicBool>,
 ) {
     let mut config = config;
+    let full = input.full_data();
     let input = input.raw_data();
     let shape = input.shape();
     let num_slices = shape[slice_axis];
@@ -316,7 +322,7 @@ fn process_volume_worker(
         && num_slices > 0
         && resolve_reuse_volume_sigma()
     {
-        let first_slice = input.index_axis(Axis(slice_axis), 0);
+        let first_slice = full.index_axis(Axis(slice_axis), 0);
         let estimated = estimate_noise_sigma(first_slice).max(1e-3);
         config.bm3d_config.sigma_random = estimated;
     }

@@ -73,14 +73,17 @@ impl AxisMapping {
 pub struct Volume3D {
     /// Raw data stored as f32, shape is [D0, D1, D2]
     data: Arc<Storage>,
+    pub(crate) intensity: Arc<std::sync::OnceLock<bm3d_core::bm4d::Bm4dIntensity<f32>>>,
+    offset: [usize; 3],
     pub detector: super::Detector,
     pub sequence: bool,
     pub(crate) targets: Arc<super::hdf5_sources::TargetNames>,
     pub(crate) source_access: super::SourceAccess,
     pub(crate) input_ids: Arc<[super::FileId]>,
     pub inputs: Arc<[std::path::PathBuf]>,
-    pub(crate) bm4d_info: Option<serde_json::Value>,
+    pub(crate) run_info: Option<serde_json::Value>,
     intensity_span: Option<f64>,
+    pub(crate) first_nonfinite: Option<[usize; 3]>,
     /// Current axis mapping
     axis_mapping: AxisMapping,
     /// Original shape before any permutation
@@ -96,14 +99,17 @@ impl Volume3D {
         let original_shape = [shape[0], shape[1], shape[2]];
         Self {
             data,
+            intensity: Arc::default(),
+            offset: [0; 3],
             detector: super::Detector::default(),
             sequence: false,
             targets: Arc::default(),
             source_access: super::SourceAccess::Known,
             input_ids: Arc::default(),
             inputs: Arc::default(),
-            bm4d_info: None,
+            run_info: None,
             intensity_span: None,
+            first_nonfinite: None,
             axis_mapping: AxisMapping::default(),
             original_shape,
         }
@@ -112,14 +118,18 @@ impl Volume3D {
     /// Measure the intensity span of a loaded volume.
     pub fn from_input(data: impl Into<Storage>) -> Self {
         let mut volume = Self::new(data);
-        let (min, max) = volume
-            .raw_data()
-            .iter()
-            .copied()
-            .filter(|v| v.is_finite())
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), v| {
-                (min.min(v), max.max(v))
-            });
+        let (mut min, mut max) = (f32::INFINITY, f32::NEG_INFINITY);
+        let mut first_nonfinite = None;
+        for (i, &v) in volume.raw_data().iter().enumerate() {
+            if v.is_finite() {
+                min = min.min(v);
+                max = max.max(v);
+            } else if first_nonfinite.is_none() {
+                let [_, rows, cols] = volume.original_shape;
+                first_nonfinite = Some([i / cols / rows, i / cols % rows, i % cols]);
+            }
+        }
+        volume.first_nonfinite = first_nonfinite;
         volume.intensity_span = (min <= max).then(|| f64::from(max) - f64::from(min));
         volume
     }
@@ -139,9 +149,33 @@ impl Volume3D {
         self.axis_mapping
     }
 
+    pub fn full_data(&self) -> ArrayView3<'_, f32> {
+        self.data.view()
+    }
+
     /// Get reference to raw data array.
     pub fn raw_data(&self) -> ArrayView3<'_, f32> {
-        self.data.view()
+        let [z, y, x] = self.offset;
+        let [d, h, w] = self.original_shape;
+        self.data
+            .view()
+            .slice_move(ndarray::s![z..z + d, y..y + h, x..x + w])
+    }
+
+    pub fn crop(&self, bounds: super::Bounds) -> Result<Self, String> {
+        if !bounds.fits(self.original_shape) {
+            return Err("Region lies outside the volume.".into());
+        }
+        let mut cropped = self.clone();
+        cropped.intensity_span = None;
+        cropped.original_shape = bounds.size();
+        cropped.offset = std::array::from_fn(|a| self.offset[a] + bounds.start[a]);
+        Ok(cropped)
+    }
+
+    pub fn sequence_paths(&self) -> Option<&[std::path::PathBuf]> {
+        let first = self.offset[0];
+        self.inputs.get(first..first + self.original_shape[0])
     }
 
     /// Set new axis mapping.

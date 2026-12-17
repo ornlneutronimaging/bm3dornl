@@ -25,8 +25,9 @@ pub use reference::{
     bm4d_denoise_with_adaptation as bm4d_denoise_reference_with_adaptation, run_bm4d_stage,
 };
 pub use streaming::{
-    Bm4dRun, bm4d_denoise, bm4d_denoise_streaming, bm4d_denoise_streaming_with_adaptation,
-    bm4d_denoise_streaming_with_info, bm4d_denoise_with_adaptation,
+    Bm4dIntensity, Bm4dRun, bm4d_denoise, bm4d_denoise_streaming, bm4d_denoise_streaming_in_range,
+    bm4d_denoise_streaming_with_adaptation, bm4d_denoise_streaming_with_info,
+    bm4d_denoise_with_adaptation,
 };
 
 /// Search window edge on a level whose coarse scales come from a binned level.
@@ -105,6 +106,13 @@ impl<F: Bm3dFloat> Bm4dStageParams<F> {
             search_window: 11,
             match_threshold: F::from_f64_c(match_threshold * 1000.0 / (255.0 * 255.0)),
         }
+    }
+
+    /// Maximum input distance for a voxel receiving contributions from matched cubes.
+    pub fn halo(&self) -> usize {
+        (self.search_window / 2)
+            .saturating_mul(2)
+            .saturating_add(self.cube_size.saturating_sub(1))
     }
 
     /// Check that the stage cube fits along every volume axis.
@@ -211,6 +219,17 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
             }
         }
         adapted
+    }
+
+    /// Count the binned levels supported by the shape and noise policy.
+    pub fn binned_levels(&self, mut adaptation: Bm4dAdaptation, mut shape: [usize; 3]) -> usize {
+        let mut count = 0;
+        while reference::multiscale_applies(self, adaptation, shape.into()) {
+            count += 1;
+            shape = shape.map(|n| n / 2);
+            adaptation = adaptation.for_binned_level();
+        }
+        count
     }
 
     /// Validate both stages and the noise parameters.

@@ -560,7 +560,7 @@ fn sequence_preserves_source_order_values_and_run_settings() {
     assert_eq!(input.raw_data()[[0, 0, 0]], 3.);
     assert_eq!(input.raw_data()[[1, 2, 1]], 14.);
     let mut result = Volume3D::new(&input.raw_data() * 0.25);
-    result.bm4d_info = Some(serde_json::json!({"detail":0.5}));
+    result.run_info = Some(serde_json::json!({"detail":0.5}));
     for (kind, scale) in [
         (SaveDataType::Original, 1.),
         (SaveDataType::Processed, 0.25),
@@ -1227,6 +1227,15 @@ fn missing_virtual_sources_and_later_targets_stay_reserved() {
     assert_blocked(&input, &dir.join("slices"), SaveFormat::Sequence);
     assert!(input.source_access == SourceAccess::NoSave);
     assert!(input.targets.check(&dir.join("PRESENT.H5")).is_err());
+    let crop = input
+        .crop(crate::data::Bounds {
+            start: [1, 0, 0],
+            end: [3, 3, 4],
+        })
+        .unwrap();
+    assert!(crop.source_access == SourceAccess::NoSave);
+    assert_blocked(&crop, &results.join("raw.h5"), SaveFormat::Hdf5);
+    assert_blocked(&crop, &results.join("separate.h5"), SaveFormat::Hdf5);
     assert_blocked(&input, &results.join("separate.h5"), SaveFormat::Hdf5);
     assert_eq!(load().raw_data(), input.raw_data());
 }
