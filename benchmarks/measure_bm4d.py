@@ -25,7 +25,7 @@ def make_volume(path, shape):
             (plane + noise).astype("f").tofile(f)
 
 
-def run(root, shape, method, work):
+def run(root, shape, method, work, threads):
     from bm3dornl import bm4d_denoise, bm3d_ring_artifact_removal, bm3d_rust
 
     path = root / ("x".join(map(str, shape)) + ".raw")
@@ -56,7 +56,7 @@ def run(root, shape, method, work):
         json.dumps(
             dict(
                 method=method,
-                threads=int(os.environ["RAYON_NUM_THREADS"]),
+                threads=threads,
                 shape=shape,
                 sec=elapsed,
                 rss=peak / 1024,
@@ -75,7 +75,16 @@ if __name__ == "__main__":
     p.add_argument("root", type=Path)
     p.add_argument("method", choices=["bm3d", "bm4d"])
     p.add_argument("shape", nargs=3, type=int)
+    p.add_argument(
+        "--threads",
+        type=int,
+        default=os.environ.get("RAYON_NUM_THREADS"),
+        help="worker threads (default: RAYON_NUM_THREADS)",
+    )
     a = p.parse_args()
+    if a.threads is None or a.threads < 1:
+        p.error("set --threads or RAYON_NUM_THREADS to a positive integer")
+    os.environ["RAYON_NUM_THREADS"] = str(a.threads)
     a.root.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=a.root) as work:
-        run(a.root, tuple(a.shape), a.method, work)
+        run(a.root, tuple(a.shape), a.method, work, a.threads)

@@ -74,8 +74,7 @@ def cases():
         yield i, a, opts
 
 
-def compare(directory, save):
-    threads = int(os.environ["RAYON_NUM_THREADS"])
+def compare(directory, save, threads):
     with TemporaryDirectory() as work:
         for i, a, params in cases():
             if i >= 30 and threads != [1, 4, 9][i % 3]:
@@ -125,7 +124,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("action", choices=["save", "check"])
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=os.environ.get("RAYON_NUM_THREADS"),
+        help="worker threads: 1, 4 or 9 (default: RAYON_NUM_THREADS)",
+    )
     args = parser.parse_args()
+    if args.threads not in (1, 4, 9):
+        parser.error("set --threads or RAYON_NUM_THREADS to 1, 4 or 9")
+    os.environ["RAYON_NUM_THREADS"] = str(args.threads)
     if args.action == "save":
         args.directory.mkdir(exist_ok=True)
-    compare(args.directory, args.action == "save")
+    compare(args.directory, args.action == "save", args.threads)
