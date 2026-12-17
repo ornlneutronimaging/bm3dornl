@@ -1521,3 +1521,53 @@ fn failed_permission_change_after_the_move_reports_the_saved_folder() {
     assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn owner_unreadable_umask_still_saves_sequences() {
+    use super::sequence::hooks::{self, Hook};
+    use std::os::unix::fs::PermissionsExt;
+    const CHILD: &str = "BM3D_TEST_UNREADABLE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // A process-wide umask would affect unrelated tests.
+        let result = std::process::Command::new("sh")
+            .args(["-c", "umask 0400; exec \"$0\" --exact \"$1\""])
+            .arg(std::env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    }
+    let mode = |path: &Path| path.metadata().unwrap().permissions().mode();
+    let open = |path: &Path| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let dir = tempfile::tempdir().unwrap();
+    open(dir.path());
+    let volume = Volume3D::new(Array3::zeros((3, 4, 5)));
+    let regular = dir.path().join("regular");
+    std::fs::create_dir(&regular).unwrap();
+    let folder = dir.path().join("slices");
+    let req = difference(folder.clone(), SaveFormat::Sequence);
+    assert_eq!(
+        export(req, &volume, Some(&volume), &Progress::default()).unwrap(),
+        ExportStatus::Saved(folder.clone())
+    );
+    assert_eq!(mode(&folder), mode(&regular));
+    open(&folder);
+    assert_eq!(folder.read_dir().unwrap().count(), 3);
+    let unsupported = dir.path().join("unsupported");
+    hooks::add(&unsupported, Hook::Unsupported);
+    let req = difference(unsupported.clone(), SaveFormat::Sequence);
+    let ExportStatus::Retained { saved, .. } =
+        export(req, &volume, Some(&volume), &Progress::default()).unwrap()
+    else {
+        panic!("Missing recovery path")
+    };
+    assert!(unsupported.symlink_metadata().is_err());
+    assert_eq!(mode(&saved) & 0o777, 0o700);
+    assert_eq!(saved.read_dir().unwrap().count(), 3);
+    open(&regular);
+}

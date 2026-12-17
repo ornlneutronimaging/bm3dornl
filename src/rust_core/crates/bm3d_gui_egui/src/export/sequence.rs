@@ -132,6 +132,13 @@ mod stage {
     ///
     /// The directory handle and the mode a new folder in the same parent would get.
     pub(super) fn open(path: &Path) -> io::Result<(File, u32)> {
+        // A umask can remove owner read, which opening the folder needs.
+        let created = path.symlink_metadata()?;
+        if !created.is_dir() {
+            return Err(io::Error::other("The staging folder is not a directory."));
+        }
+        let private = Permissions::from_mode(0o700 | (created.mode() & 0o2000));
+        std::fs::set_permissions(path, private)?;
         let dir = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -197,20 +204,28 @@ mod stage {
         if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o777) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: `name` is NUL-terminated and `dir` is an open descriptor.
-        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
-        let mode = if fd < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            // SAFETY: `fd` is a new descriptor that nothing else owns.
-            unsafe { File::from_raw_fd(fd) }
-                .metadata()
-                .map(|meta| meta.mode() & 0o7777)
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // fstatat needs no read permission on the probe, which the umask may remove.
+        // SAFETY: `stat` is writable and `name` is NUL-terminated.
+        let status = unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
         };
+        let error = io::Error::last_os_error();
         // SAFETY: `name` is NUL-terminated and `dir` is an open descriptor.
         unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
-        mode
+        if status != 0 {
+            return Err(error);
+        }
+        // SAFETY: fstatat succeeded and filled `stat`.
+        let mode = unsafe { stat.assume_init() }.st_mode;
+        #[cfg(not(target_os = "linux"))]
+        let mode = u32::from(mode);
+        Ok(mode & 0o7777)
     }
 }
 
