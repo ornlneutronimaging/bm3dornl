@@ -6,24 +6,26 @@ BM3DORNL includes a standalone GUI for processing tomography data.
 Installation
 ------------
 
-Install a released binary for Linux x86_64, macOS Apple Silicon, or Windows x64
-and ARM64:
+See :doc:`installation` for the Windows installer and portable zip, the
+Apple Silicon disk image and Homebrew cask, and unsigned app warnings.
+These standalone options work without Python.
+
+For Linux x86_64, macOS Apple Silicon, or Windows x64 and ARM64, you can
+also install the GUI with Python.
 
 .. code-block:: bash
 
     # Install with the main package
-    pip install bm3dornl[gui]
+    pip install "bm3dornl[gui]"
 
     # Or install separately
     pip install bm3dornl-gui
 
-On Windows, releases after 0.12.1 also have a portable zip that needs no Python.
-See :doc:`installation`.
-
 For a clone, use Pixi. Follow the README's
 `How to install <https://github.com/ornlneutronimaging/bm3dornl#how-to-install>`_
 section.
-Pixi does not run on Windows; :doc:`installation` gives the Windows build steps.
+The project's Pixi environment targets Linux and macOS.
+See :doc:`installation` for Windows build steps.
 
 .. code-block:: bash
 
@@ -32,7 +34,7 @@ Pixi does not run on Windows; :doc:`installation` gives the Windows build steps.
 Launching
 ---------
 
-The released binary installs a ``bm3dornl-gui`` command:
+The Python wheel installs a ``bm3dornl-gui`` command:
 
 .. code-block:: bash
 

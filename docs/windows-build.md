@@ -17,8 +17,8 @@ Sphinx docs.
    `windows-11-arm` (ARM64). No cross-compiling in CI.
 5. Link the MSVC runtime statically (`+crt-static` plus
    `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`) so users need no VC++ Redistributable.
-6. A release ships a portable zip per arch, the `bm3dornl-gui` wheel and the
-   `bm3dornl` wheels. Add an installer and code signing after testers confirm it runs.
+6. Each architecture has a per-user installer, a portable zip, the
+   `bm3dornl-gui` wheel and the `bm3dornl` wheels. The builds are unsigned.
 
 ## What CI verifies
 
@@ -122,9 +122,9 @@ can be started by hand (`workflow_dispatch`) on any branch.
 | Workflow | Job | Runners | Produces | Goes to |
 |---|---|---|---|---|
 | `build.yml` (called by `release.yml`) | `windows` | `windows-latest` x64, `windows-11-arm` ARM64 | `bm3dornl` wheels cp312 to cp314, `win_amd64` / `win_arm64` | PyPI, GitHub release |
-| `gui.yml` | `build-windows` | same | `bm3dornl-<ver>-windows-<arch>.zip` (portable exe) and the `bm3dornl-gui` bin wheel | zip to the GitHub release, wheel to PyPI (`bm3dornl-gui`) |
+| `gui.yml` | `build-windows` | same | `bm3dornl-<ver>-windows-<arch>.zip`, `bm3dornl-<ver>-windows-<arch>-setup.exe` and the `bm3dornl-gui` wheel | all three to GitHub, wheel to PyPI |
 
-The GUI job builds once with maturin. The zip and the wheel ship the same stripped exe.
+The GUI job builds once with maturin. The zip, installer and wheel ship the same stripped exe.
 Each job smoke-tests what it built: each library wheel runs a small denoise under its own
 Python, and the exe and the installed GUI wheel run `--help`.
 
@@ -150,21 +150,18 @@ To build test zips without a release, run "GUI Build" from the Actions tab on th
 and download the `gui-windows-x64` / `gui-windows-arm64` artifacts. The publish and
 release-upload jobs only run on a tag.
 
-Not done yet: code signing (below) and an installer.
+## Per-user installer
 
-## Packaging options
+The `gui-windows-installer-x64` and `gui-windows-installer-arm64` artifacts
+contain NSIS installers. The installer runs as a 32-bit Unicode program and
+checks the native Windows architecture before unpacking the matching GUI.
+The GUI itself runs natively. NSIS and its zlib compressor use the
+[zlib/libpng license](https://nsis.sourceforge.io/License).
 
-| Option | Effort | Pros | Cons |
-|---|---|---|---|
-| Portable zip per arch | done (release CI) | No install, no admin, easy to test | User picks the right arch; no Start menu entry |
-| `bm3dornl-gui` wheel (`pip install bm3dornl[gui]`) | done (release CI) | Same channel as Linux/macOS today | Needs Python |
-| Inno Setup installer | medium | Per-user install, Start menu, one installer can carry both arches (`ArchitecturesAllowed`) | Script to maintain |
-| MSI via cargo-wix | medium | Standard for IT-managed machines | One MSI per arch, WiX toolchain |
-| MSIX | high | Clean install/uninstall | Must be signed; awkward outside the Store |
-| winget | after an installer exists | `winget install bm3dornl` | Manifest PR to microsoft/winget-pkgs; better with signed binaries |
-
-Recommendation: zip now for testers; Inno Setup or MSI once testers confirm the zip on
-x64 and ARM64; winget after signing.
+The silent smoke test checks the installed executable's hash against the wheel,
+the license, the Start menu shortcut and the current user's uninstall entry.
+It runs the uninstaller and checks that the installation directory, shortcut
+and registry entry are gone.
 
 ## Code signing and SmartScreen
 
@@ -181,8 +178,14 @@ x64 and ARM64; winget after signing.
 
 ## Test checklist
 
-Get the zips from a "GUI Build" run's artifacts (or the release). Record pass or fail
-and what you saw for each line.
+Get the installers and zips from the build artifacts or release. On each
+architecture, use a standard account and record the results.
+
+- [ ] Check the unsigned download prompt and confirm that the wrong-architecture installer stops before writing files.
+- [ ] Install without elevation, launch BM3DORNL from Start and open a small synthetic TIFF.
+- [ ] Close the app, reinstall and check for one shortcut and one Installed apps entry.
+- [ ] Uninstall from Settings. Check that the shortcut and program files are gone and saved user files remain.
+- [ ] Extract the portable zip and launch the GUI independently.
 
 ### Parallels, Windows 11 ARM64 (`bm3dornl-<ver>-windows-arm64.zip`)
 

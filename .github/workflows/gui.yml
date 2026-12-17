@@ -179,6 +179,38 @@ jobs:
           Copy-Item bm3dornl-gui.exe "$name/bm3dornl.exe"
           Copy-Item LICENSE "$name/LICENSE.txt"
           Compress-Archive -Path $name -DestinationPath "$name.zip"
+          "SETUP_NAME=$name-setup.exe" >> $env:GITHUB_ENV
+
+      - name: Build per-user installer
+        shell: pwsh
+        run: |
+          $version = python -c "import tomllib; print(tomllib.load(open('src/rust_core/Cargo.toml', 'rb'))['workspace']['package']['version'])"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" /WX /NOCD /DARCH=${{ matrix.arch }} "/DVERSION=$version" .github/scripts/windows-installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Rename-Item -LiteralPath bm3dornl-installer.exe -NewName $env:SETUP_NAME
+
+      - name: Check installer and uninstaller
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\BM3DORNL'
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'BM3DORNL.lnk'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BM3DORNL'
+          foreach ($path in $dir, $shortcut, $key) {
+            if (Test-Path -LiteralPath $path) { throw "Existing installation at $path" }
+          }
+          $setup = Start-Process -FilePath ".\$env:SETUP_NAME" -ArgumentList '/S' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Setup failed: $($setup.ExitCode)" }
+          $exe = Join-Path $dir 'bm3dornl.exe'
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash bm3dornl-gui.exe).Hash) { throw 'Unexpected installed executable' }
+          if (!(Test-Path $shortcut) -or !(Test-Path "$dir\LICENSE.txt")) { throw 'Missing shortcut or license' }
+          $uninstaller = Join-Path $dir 'Uninstall.exe'
+          if ((Get-ItemProperty $key).UninstallString -ne "`"$uninstaller`"") { throw 'Invalid uninstall command' }
+          $remove = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          if ($remove.ExitCode -ne 0) { throw "Uninstall failed: $($remove.ExitCode)" }
+          foreach ($path in $dir, $shortcut, $key) {
+            if (Test-Path -LiteralPath $path) { throw "Uninstall left $path" }
+          }
 
       - name: Smoke test the wheel install
         shell: pwsh
@@ -189,6 +221,13 @@ jobs:
           Get-Content help-wheel.txt
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
           if (-not (Select-String -Path help-wheel.txt -Pattern 'Usage' -Quiet)) { Write-Error 'no usage text'; exit 1 }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-windows-installer-${{ matrix.arch }}
+          path: "*-setup.exe"
+          if-no-files-found: error
 
       - name: Upload zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
