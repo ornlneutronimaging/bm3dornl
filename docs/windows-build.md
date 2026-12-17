@@ -122,7 +122,8 @@ can be started by hand (`workflow_dispatch`) on any branch.
 | Workflow | Job | Runners | Produces | Goes to |
 |---|---|---|---|---|
 | `build.yml` (called by `release.yml`) | `windows` | `windows-latest` x64, `windows-11-arm` ARM64 | `bm3dornl` wheels cp312 to cp314, `win_amd64` / `win_arm64` | PyPI, GitHub release |
-| `gui.yml` | `build-windows` | same | `bm3dornl-<ver>-windows-<arch>.zip`, `bm3dornl-<ver>-windows-<arch>-setup.exe` and the `bm3dornl-gui` wheel | all three to GitHub, wheel to PyPI |
+| `gui.yml` | `build-windows` | same | `bm3dornl-<ver>-windows-<arch>.zip` and the `bm3dornl-gui` wheel | both to GitHub, wheel to PyPI |
+| `gui.yml` | `build-installers` | same | `bm3dornl-<ver>-windows-<arch>-setup.exe` | GitHub release |
 
 The GUI job builds once with maturin. The zip, installer and wheel ship the same stripped exe.
 Each job smoke-tests what it built: each library wheel runs a small denoise under its own
@@ -152,16 +153,17 @@ release-upload jobs only run on a tag.
 
 ## Per-user installer
 
-The `gui-windows-installer-x64` and `gui-windows-installer-arm64` artifacts
+The `gui-installer-windows-x64` and `gui-installer-windows-arm64` artifacts
 contain NSIS installers. The installer runs as a 32-bit Unicode program and
 checks the native Windows architecture before unpacking the matching GUI.
 The GUI itself runs natively. NSIS and its zlib compressor use the
 [zlib/libpng license](https://nsis.sourceforge.io/License).
 
-The silent smoke test checks the installed executable's hash against the wheel,
-the license, the Start menu shortcut and the current user's uninstall entry.
-It runs the uninstaller and checks that the installation directory, shortcut
-and registry entry are gone.
+Both jobs verify the SHA-256 of NSIS 3.13 before installing it. Packaging
+uses the executable from the portable zip. The PR check uses a native Windows
+executable as a fixture. Both run silent install, upgrade and removal checks,
+including locked files, unrelated user data and a redirected shortcut.
+Installer jobs run independently of wheel, zip and Homebrew publication.
 
 ## Code signing and SmartScreen
 

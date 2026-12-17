@@ -85,7 +85,8 @@ or use `brew install --cask ornlneutronimaging/bm3dornl/bm3dornl`.
 The [cask](https://github.com/ornlneutronimaging/homebrew-bm3dornl/blob/main/Casks/bm3dornl.rb)
 removes quarantine attributes from the app.
 
-Both platforms ship unsigned builds. Only proceed for a trusted download
+Both platforms ship unsigned builds. If the release shows a SHA-256 digest,
+compare it with your download and stop if they differ. Only proceed for a trusted download
 if your policy permits it. For SmartScreen, choose **More info → Run anyway**
 if offered. For an unverified Mac developer, try opening the app first,
 then use **System Settings → Privacy & Security → Open Anyway**.

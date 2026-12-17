@@ -7,7 +7,10 @@ Standalone GUI
 Windows and Apple Silicon Macs can run the GUI without Python. Download
 the file for your computer from the **Assets** list on the
 `BM3DORNL releases page <https://github.com/ornlneutronimaging/bm3dornl/releases>`_.
-The Windows and macOS downloads are unsigned. Only continue past a warning
+The Windows and macOS downloads are unsigned. If the release lists a SHA-256
+digest, compare it with the output of ``Get-FileHash <filename>`` in PowerShell
+or ``shasum -a 256 <filename>`` in Terminal on macOS. Stop if they differ.
+Only continue past a warning
 if you trust the source and your organization's policy permits it.
 
 Windows

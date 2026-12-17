@@ -5,6 +5,7 @@ AllowSkipFiles off
 
 !include "MUI2.nsh"
 !include "x64.nsh"
+!include "Win\COM.nsh"
 
 !define APP "BM3DORNL"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\BM3DORNL"
@@ -14,7 +15,7 @@ AllowSkipFiles off
 Name "${APP} (${ARCH})"
 OutFile "bm3dornl-installer.exe"
 InstallDir "$LOCALAPPDATA\Programs\BM3DORNL"
-VIProductVersion "${VERSION}.0"
+VIProductVersion "${NUMERIC_VERSION}"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileDescription" "${APP} installer (${ARCH})"
 VIAddVersionKey "FileVersion" "${VERSION}"
@@ -40,8 +41,61 @@ Function .onInit
     ${EndUnless}
 FunctionEnd
 
+!macro CheckShortcut
+    StrCpy $4 ""
+    StrCpy $0 0
+    !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+    ${If} $0 != 0
+        StrCpy $1 0
+        ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
+        ${If} $1 != 0
+            ${IPersistFile::Load} $1 '("$SMPROGRAMS\${APP}.lnk",0).r2'
+            ${If} $2 == 0
+                ${IShellLink::GetPath} $0 '(.r4,${NSIS_MAX_STRLEN},0,0).r2'
+            ${EndIf}
+            ${IUnknown::Release} $1 ""
+        ${EndIf}
+        ${IUnknown::Release} $0 ""
+    ${EndIf}
+!macroend
+
+!macro StopWith message
+    MessageBox MB_ICONSTOP|MB_OK "${message}" /SD IDOK
+    SetErrorLevel 1
+    Abort
+!macroend
+
 Section
     SetShellVarContext current
+    ReadRegStr $5 HKCU "${UNINSTALL_KEY}" "UninstallString"
+    ${If} $5 == '"$INSTDIR\Uninstall.exe"'
+        ${IfNot} ${FileExists} "$INSTDIR\Uninstall.exe"
+            !insertmacro StopWith "Cannot verify the existing BM3DORNL installation."
+        ${EndIf}
+    ${Else}
+        ${If} $5 != ""
+            !insertmacro StopWith "Remove the existing BM3DORNL installation before continuing."
+        ${EndIf}
+        ${If} ${FileExists} "$INSTDIR\*.*"
+            System::Call 'shlwapi::PathIsDirectoryEmptyW(w "$INSTDIR") i.r0'
+            ${If} $0 == 0
+                !insertmacro StopWith "The installation folder contains other files. Move them before installing BM3DORNL."
+            ${EndIf}
+        ${EndIf}
+    ${EndIf}
+    ${If} ${FileExists} "$SMPROGRAMS\${APP}.lnk"
+        !insertmacro CheckShortcut
+        ${If} $4 != "$INSTDIR\bm3dornl.exe"
+            !insertmacro StopWith "Another Start menu shortcut uses the name BM3DORNL."
+        ${EndIf}
+    ${EndIf}
+    ${If} ${FileExists} "$INSTDIR\bm3dornl.exe"
+        System::Call 'kernel32::CreateFileW(w "$INSTDIR\bm3dornl.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
+        ${If} $0 == -1
+            !insertmacro StopWith "Close BM3DORNL and run setup again."
+        ${EndIf}
+        System::Call 'kernel32::CloseHandle(p r0)'
+    ${EndIf}
     ClearErrors
     SetOutPath "$INSTDIR"
     IfErrors 0 +2
@@ -64,13 +118,33 @@ SectionEnd
 
 Section "Uninstall"
     SetShellVarContext current
+    ReadRegStr $5 HKCU "${UNINSTALL_KEY}" "UninstallString"
+    ${If} $5 != '"$INSTDIR\Uninstall.exe"'
+        !insertmacro StopWith "Cannot verify this installation. Run the registered uninstaller."
+    ${EndIf}
+    ${If} ${FileExists} "$SMPROGRAMS\${APP}.lnk"
+        !insertmacro CheckShortcut
+        ${If} $4 == "$INSTDIR\bm3dornl.exe"
+            ClearErrors
+            Delete "$SMPROGRAMS\${APP}.lnk"
+            IfErrors retry
+        ${EndIf}
+    ${EndIf}
     ClearErrors
-    Delete "$INSTDIR\bm3dornl.exe"
-    IfErrors 0 +2
-    Abort "Close BM3DORNL and try uninstalling again."
-    Delete "$INSTDIR\LICENSE.txt"
-    Delete "$SMPROGRAMS\${APP}.lnk"
-    DeleteRegKey HKCU "${UNINSTALL_KEY}"
+    ${If} ${FileExists} "$INSTDIR\bm3dornl.exe"
+        Delete "$INSTDIR\bm3dornl.exe"
+        IfErrors retry
+    ${EndIf}
+    ${If} ${FileExists} "$INSTDIR\LICENSE.txt"
+        Delete "$INSTDIR\LICENSE.txt"
+        IfErrors retry
+    ${EndIf}
     Delete "$INSTDIR\Uninstall.exe"
+    IfErrors retry
+    DeleteRegKey HKCU "${UNINSTALL_KEY}"
     RMDir "$INSTDIR"
+    Goto done
+retry:
+    !insertmacro StopWith "Close BM3DORNL and any open installation files, then retry removal."
+done:
 SectionEnd
