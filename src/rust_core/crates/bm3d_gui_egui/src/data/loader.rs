@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use tiff::ColorType;
 use tiff::decoder::{Decoder, DecodingResult};
@@ -166,6 +166,7 @@ fn load_hdf5_dataset_with_progress(
     dataset_path: &str,
     done: &AtomicUsize,
     total: &AtomicUsize,
+    cancel: &AtomicBool,
 ) -> Result<Volume3D, DataLoadError> {
     let source = File::open(path)?;
     let id = FileId::read(&source)?;
@@ -203,6 +204,7 @@ fn load_hdf5_dataset_with_progress(
     let reader = dataset.as_reader();
     let mut i0 = 0usize;
     while i0 < n {
+        check_cancel(cancel)?;
         let i1 = (i0 + block).min(n);
         let slab =
             read_hdf5_slab(&reader, i0..i1).map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
@@ -247,6 +249,7 @@ enum LoadSource {
 /// total stays 0 while unknown (TIFF page counts).
 pub struct LoadingJob {
     rx: Receiver<Result<Volume3D, DataLoadError>>,
+    cancel: Arc<AtomicBool>,
     done: Arc<AtomicUsize>,
     total: Arc<AtomicUsize>,
     /// The file (or folder) being loaded, shown next to the bar and kept
@@ -254,7 +257,18 @@ pub struct LoadingJob {
     pub source: PathBuf,
 }
 
+fn check_cancel(cancel: &AtomicBool) -> Result<(), DataLoadError> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(DataLoadError::IoError("Load cancelled.".into()))
+    } else {
+        Ok(())
+    }
+}
+
 impl LoadingJob {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
     pub fn start_hdf5(path: PathBuf, dataset: String) -> Self {
         Self::start(LoadSource::Hdf5 { path, dataset }, Detector::AsIs)
     }
@@ -276,19 +290,29 @@ impl LoadingJob {
             LoadSource::TiffStack(path) => path.clone(),
             LoadSource::TiffSequence(folder) => folder.clone(),
         };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = cancel.clone();
         let thread_done = Arc::clone(&done);
         let thread_total = Arc::clone(&total);
         std::thread::spawn(move || {
             let result = match &source {
-                LoadSource::Hdf5 { path, dataset } => {
-                    load_hdf5_dataset_with_progress(path, dataset, &thread_done, &thread_total)
-                }
+                LoadSource::Hdf5 { path, dataset } => load_hdf5_dataset_with_progress(
+                    path,
+                    dataset,
+                    &thread_done,
+                    &thread_total,
+                    &thread_cancel,
+                ),
                 LoadSource::TiffStack(path) => {
-                    load_tiff_stack_with_progress(path, &thread_done, detector)
+                    load_tiff_stack_with_progress(path, &thread_done, &thread_cancel, detector)
                 }
-                LoadSource::TiffSequence(folder) => {
-                    load_tiff_sequence(folder, &thread_done, &thread_total, detector)
-                }
+                LoadSource::TiffSequence(folder) => load_tiff_sequence(
+                    folder,
+                    &thread_done,
+                    &thread_total,
+                    &thread_cancel,
+                    detector,
+                ),
             };
             let _ = tx.send(result.map(|mut volume| {
                 if let LoadSource::TiffStack(path) = source {
@@ -299,6 +323,7 @@ impl LoadingJob {
         });
         Self {
             rx,
+            cancel,
             done,
             total,
             source: source_path,
@@ -325,16 +350,28 @@ impl LoadingJob {
 /// Shape will be [num_pages, height, width].
 #[cfg(test)]
 pub fn load_tiff_stack(path: &Path) -> Result<Volume3D, DataLoadError> {
-    load_tiff_stack_with_progress(path, &AtomicUsize::new(0), Detector::AsIs)
+    load_tiff_stack_with_progress(
+        path,
+        &AtomicUsize::new(0),
+        &AtomicBool::new(false),
+        Detector::AsIs,
+    )
+}
+
+fn open_tiff(path: &Path) -> Result<(File, FileId), DataLoadError> {
+    let error = |err| DataLoadError::IoError(format!("Cannot open {}: {err}", path.display()));
+    let file = File::open(path).map_err(error)?;
+    let id = FileId::read(&file).map_err(error)?;
+    Ok((file, id))
 }
 
 fn load_tiff_stack_with_progress(
     path: &Path,
     done: &AtomicUsize,
+    cancel: &AtomicBool,
     detector: Detector,
 ) -> Result<Volume3D, DataLoadError> {
-    let file = File::open(path).map_err(|e| DataLoadError::IoError(e.to_string()))?;
-    let id = FileId::read(&file)?;
+    let (file, id) = open_tiff(path)?;
     let reader = BufReader::new(file);
     let mut decoder = Decoder::new(reader).map_err(|e| DataLoadError::TiffError(e.to_string()))?;
 
@@ -344,6 +381,7 @@ fn load_tiff_stack_with_progress(
     let mut height = 0usize;
 
     loop {
+        check_cancel(cancel)?;
         let (w, h) = decoder
             .dimensions()
             .map_err(|e| DataLoadError::TiffError(e.to_string()))?;
@@ -418,25 +456,26 @@ fn load_tiff_sequence(
     folder: &Path,
     done: &AtomicUsize,
     total: &AtomicUsize,
+    cancel: &AtomicBool,
     detector: Detector,
 ) -> Result<Volume3D, DataLoadError> {
-    // Read directory and collect TIFF files
-    let entries = fs::read_dir(folder).map_err(|e| DataLoadError::IoError(e.to_string()))?;
-
-    let mut tiff_paths: Vec<_> = entries
-        .map(|entry| entry.map(|e| e.path()))
-        .collect::<std::io::Result<Vec<_>>>()?
-        .into_iter()
-        .filter(|p| {
-            p.extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| {
-                    let lower = ext.to_lowercase();
-                    lower == "tif" || lower == "tiff"
-                })
-                .unwrap_or(false)
-        })
-        .collect();
+    let mut tiff_paths = Vec::new();
+    let folder_error =
+        |err| DataLoadError::IoError(format!("Cannot read {}: {err}", folder.display()));
+    for entry in fs::read_dir(folder).map_err(folder_error)? {
+        check_cancel(cancel)?;
+        let path = entry.map_err(folder_error)?.path();
+        if crate::is_tiff(&path)
+            && path
+                .metadata()
+                .map_err(|err| {
+                    DataLoadError::IoError(format!("Cannot inspect {}: {err}", path.display()))
+                })?
+                .is_file()
+        {
+            tiff_paths.push(path);
+        }
+    }
 
     if tiff_paths.is_empty() {
         return Err(DataLoadError::TiffError(
@@ -459,10 +498,9 @@ fn load_tiff_sequence(
 
     let mut ids = Vec::with_capacity(tiff_paths.len());
     for (idx, path) in tiff_paths.iter().enumerate() {
-        let file = File::open(path).map_err(|e| {
-            DataLoadError::IoError(format!("Failed to open {:?}: {}", path.file_name(), e))
-        })?;
-        ids.push(FileId::read(&file)?);
+        check_cancel(cancel)?;
+        let (file, id) = open_tiff(path)?;
+        ids.push(id);
         let reader = BufReader::new(file);
         let mut decoder = Decoder::new(reader).map_err(|e| {
             DataLoadError::TiffError(format!("Failed to decode {:?}: {}", path.file_name(), e))
@@ -714,7 +752,9 @@ mod tests {
 
         let done = AtomicUsize::new(0);
         let total = AtomicUsize::new(0);
-        let via_blocks = load_hdf5_dataset_with_progress(&path, "vol", &done, &total).unwrap();
+        let via_blocks =
+            load_hdf5_dataset_with_progress(&path, "vol", &done, &total, &AtomicBool::new(false))
+                .unwrap();
         let via_bulk = load_hdf5_dataset(&path, "vol").unwrap();
 
         assert_eq!(total.load(Ordering::Relaxed), n);

@@ -10,6 +10,7 @@ use std::sync::{
 mod destination;
 mod sequence;
 pub use destination::SaveRequest;
+pub(crate) use destination::SettingsTarget;
 #[cfg(test)]
 pub(crate) use sequence::hooks;
 pub(crate) use sequence::{SLICE_ADVICE, UNSAFE_DRIVE};

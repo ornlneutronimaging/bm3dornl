@@ -2,7 +2,8 @@ use super::loader::DataLoadError;
 use bm3d_io::VolumeWriter;
 use ndarray::{ArrayView2, ArrayView3, Axis};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Detector {
     #[default]
     AsIs,

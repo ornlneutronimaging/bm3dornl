@@ -1319,6 +1319,14 @@ fn verify_untraceable_index(index: &Path, candidate: &str) {
     let output = index.with_file_name("return.h5");
     app.processed_volume = Some(input.clone());
     assert_launcher_refused(&mut app, &output);
+    let settings = index.with_file_name("settings.toml");
+    assert_eq!(
+        SettingsTarget::select(&settings, Some(&input))
+            .err()
+            .unwrap(),
+        UNKNOWN_SOURCES
+    );
+    assert!(!settings.exists());
     assert_eq!(load().raw_data(), input.raw_data());
     app.setup_volume(Volume3D::new(Array3::zeros((2, 3, 4))));
     assert!(app.error.is_none() && !app.saving_blocked());

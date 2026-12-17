@@ -2,6 +2,7 @@ mod bounds;
 pub use bounds::Bounds;
 mod detector;
 mod hdf5_sources;
+pub(crate) use hdf5_sources::TargetNames;
 mod identity;
 pub(crate) use identity::FileId;
 mod loader;

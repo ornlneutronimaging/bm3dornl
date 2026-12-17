@@ -3,10 +3,12 @@
 
 #[cfg(test)]
 mod app_tests;
+mod batch;
 mod data;
 mod export;
 mod processing;
 mod region;
+mod settings;
 mod ui;
 
 // A subprocess can inherit another test's HDF5 file lock across exec.
@@ -40,6 +42,7 @@ bm3dornl-gui — BM3D and BM4D volume denoising and ring removal
 
 USAGE:
   bm3dornl-gui [OPTIONS] [FILE]
+  bm3dornl-gui --batch settings.toml --output DIR [--dataset PATH] [--use-region] [--dry-run] INPUT...
 
 ARGS:
   FILE  Volume to open on startup: an HDF5 file (.h5/.hdf5/.nxs) or a
@@ -57,6 +60,10 @@ OPTIONS:
                              file path. Symbolic links are rejected.
   --detector <NAME>          Orient TIFF pages for timepix, ccd, qhy or as-is
                              (default). HDF5 inputs retain their stored axes.
+  --batch <FILE>             Run without a window using TOML settings
+  --output <DIR>             Write new processed files here
+  --dry-run                  Check inputs and list outputs without filtering
+  --use-region               Process only the saved test box
   -h, --help                 Show this help
 ";
 
@@ -108,7 +115,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
 /// Print an argument error and the usage text to stderr, then exit with code 2.
 fn usage_error(message: &str) -> ! {
     attach_parent_console(Stream::Stderr);
-    eprintln!("{message}\n\n{USAGE}");
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{message}\n\n{USAGE}");
     std::process::exit(2);
 }
 
@@ -146,7 +154,16 @@ fn attach_parent_console(stream: Stream) {
 #[cfg(not(windows))]
 fn attach_parent_console(_stream: Stream) {}
 
+fn is_tiff(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
+}
+
 fn main() -> eframe::Result<()> {
+    if std::env::args_os().skip(1).any(|arg| arg == "--batch") {
+        std::process::exit(batch::main(std::env::args_os().skip(1)));
+    }
     let Options {
         file: startup_file,
         dataset: startup_dataset,
@@ -200,6 +217,8 @@ enum DisplayMode {
 }
 
 struct App {
+    settings_job: Option<settings::SettingsJob>,
+    pending_settings: bool,
     region: Option<region::RegionDialog>,
     pending_region: bool,
     last_region: Option<data::Bounds>,
@@ -260,6 +279,8 @@ fn scan_label(done: usize, depth: usize) -> String {
 impl Default for App {
     fn default() -> Self {
         Self {
+            settings_job: None,
+            pending_settings: false,
             region: None,
             pending_region: false,
             last_region: None,
@@ -411,8 +432,14 @@ impl App {
         self.processing_manager.reset();
         self.region = None;
         self.pending_region = false;
-        self.last_region = None;
         self.projections = None;
+        let invalid_region = self.volume.is_none()
+            && self
+                .last_region
+                .is_some_and(|bounds| !bounds.fits(volume.original_shape()));
+        if self.volume.is_some() || invalid_region {
+            self.last_region = None;
+        }
         self.windows = Windows::default();
         self.save_dialog = SaveDialog::default();
         let shape = volume.original_shape();
@@ -420,9 +447,16 @@ impl App {
 
         self.windows.original.update(&volume, 0);
         if volume.source_access == data::SourceAccess::NoSave {
+            let reason = if invalid_region {
+                "Saving is unavailable. The saved region also exceeds the input shape."
+            } else {
+                "Saving is unavailable."
+            };
+            self.error = Some(ErrorNotice::new(reason, data::UNKNOWN_SOURCES));
+        } else if invalid_region {
             self.error = Some(ErrorNotice::new(
-                "Saving is unavailable.",
-                data::UNKNOWN_SOURCES,
+                "Saved region exceeds the input shape.",
+                "Select a new test region.",
             ));
         }
         self.volume = Some(volume);
@@ -536,7 +570,8 @@ impl App {
     }
 
     fn can_start_job(&self) -> bool {
-        self.region.is_none()
+        self.settings_job.is_none()
+            && self.region.is_none()
             && !self.save_dialog.is_open
             && !self.processing_manager.is_processing()
             && self.loading.is_none()
@@ -925,6 +960,7 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_settings(ctx);
         self.save_dialog.poll_export(ctx);
         if let Some(dialog) = &mut self.region {
             dialog.logic(ctx);
@@ -939,6 +975,16 @@ impl eframe::App for App {
                 ctx.request_repaint();
             }
             return;
+        }
+        if self.settings_job.is_some() {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.label("Waiting for settings…");
+            });
+            return;
+        }
+        let save_settings = std::mem::take(&mut self.pending_settings);
+        if save_settings {
+            ui.memory_mut(|m| m.stop_text_input());
         }
         self.handle_shortcuts(ctx);
 
@@ -1049,6 +1095,7 @@ impl eframe::App for App {
                         });
                     },
                 );
+                self.settings_controls(ui);
                 if let Some(path) = &self.file_path {
                     ui.separator();
                     ui.label(format!(
@@ -1155,6 +1202,10 @@ impl eframe::App for App {
                         self.show_processing_panel(ui, bm3d_io::available_memory)
                     });
                 });
+        }
+
+        if save_settings {
+            self.save_parameters();
         }
 
         // Main central panel
