@@ -410,6 +410,17 @@ fn read_only_umask_applies_after_encoding() {
         (expected.mode(), expected.gid())
     );
     assert_eq!(actual.mode() & 0o777, 0o555);
+    let unsupported = dir.path().join("unsupported");
+    super::sequence::hooks::add(&unsupported, super::sequence::hooks::Hook::Unsupported);
+    let req = difference(unsupported.clone(), SaveFormat::Sequence);
+    let ExportStatus::Retained { saved, .. } =
+        export(req, &volume, Some(&volume), &Progress::default()).unwrap()
+    else {
+        panic!("Missing recovery path")
+    };
+    assert!(unsupported.symlink_metadata().is_err());
+    assert_eq!(saved.read_dir().unwrap().count(), 3);
+    assert_eq!(saved.metadata().unwrap().mode() & 0o777, 0o700);
     for path in [folder, regular] {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -1464,4 +1475,49 @@ fn stage_stays_private_under_a_setgid_parent() {
         published.metadata().unwrap().permissions().mode(),
         regular.metadata().unwrap().permissions().mode()
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn replaced_stage_is_never_published_or_widened() {
+    use super::sequence::hooks::{self, Hook};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slices");
+    hooks::add(&path, Hook::SwapStage);
+    let input = Volume3D::new(Array3::zeros((2, 3, 4)));
+    let req = difference(path.clone(), SaveFormat::Sequence);
+    let error = export(req, &input, Some(&input), &Progress::default()).unwrap_err();
+    assert!(error.contains("Nothing was published"), "{error}");
+    assert!(path.symlink_metadata().is_err());
+    for entry in dir.path().read_dir().unwrap() {
+        let entry = entry.unwrap().path();
+        let mode = entry.metadata().unwrap().permissions().mode();
+        if entry.extension().is_some_and(|ext| ext == "moved") {
+            assert_eq!(mode & 0o077, 0, "{mode:o}");
+            assert_eq!(entry.read_dir().unwrap().count(), 2);
+        } else {
+            assert_eq!(entry.read_dir().unwrap().count(), 0);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_permission_change_after_the_move_reports_the_saved_folder() {
+    use super::sequence::hooks::{self, Hook};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slices");
+    hooks::add(&path, Hook::ChmodFails);
+    let input = Volume3D::new(Array3::zeros((2, 3, 4)));
+    let req = difference(path.clone(), SaveFormat::Sequence);
+    let status = export(req, &input, Some(&input), &Progress::default()).unwrap();
+    assert!(
+        matches!(status, ExportStatus::PermissionsNotSet { path: ref saved, .. } if saved == &path),
+        "{status:?}"
+    );
+    assert_eq!(path.read_dir().unwrap().count(), 2);
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
 }

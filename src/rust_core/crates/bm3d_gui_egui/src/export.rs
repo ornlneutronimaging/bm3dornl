@@ -67,8 +67,19 @@ impl SaveFormat {
 pub enum ExportStatus {
     Saved(PathBuf),
     Cancelled,
-    Retained { saved: PathBuf, error: String },
-    Conflict { requested: PathBuf, saved: PathBuf },
+    Retained {
+        saved: PathBuf,
+        error: String,
+    },
+    /// Published at `path`, which stays owner-only because its permissions could not be set.
+    PermissionsNotSet {
+        path: PathBuf,
+        error: String,
+    },
+    Conflict {
+        requested: PathBuf,
+        saved: PathBuf,
+    },
 }
 
 type Outcome = Result<ExportStatus, String>;

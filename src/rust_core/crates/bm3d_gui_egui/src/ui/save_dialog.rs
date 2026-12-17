@@ -91,6 +91,13 @@ impl SaveDialog {
                         SaveState::Completed { path }
                     }
                     Ok(ExportStatus::Cancelled) => SaveState::Idle,
+                    Ok(ExportStatus::PermissionsNotSet { path, error }) => SaveState::Error(
+                        ErrorNotice::new(
+                            format!("The slices were saved in {}.", path.display()),
+                            "Its permissions could not be set, so only you can open it. Change its permissions to share it.",
+                        )
+                        .with_details(error),
+                    ),
                     Ok(ExportStatus::Retained {saved,error}) if error.starts_with(crate::export::UNSAFE_DRIVE) => SaveState::Error(
                         ErrorNotice::new(crate::export::UNSAFE_DRIVE, format!("The slices are saved in {}. Rename it yourself.",saved.display())).with_details(error)
                     ),

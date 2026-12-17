@@ -167,6 +167,8 @@ symbolic link at that name, even one created while the slices are written.
 Some drives, such as exFAT and some network drives, cannot move a folder
 without risking replacement. There the GUI leaves the destination untouched,
 keeps every slice in the staging folder it shows, and you rename that folder.
+The kept folder stays private after you rename it, so change its
+permissions if others need to read it.
 Cancellation or an incomplete write discards staged slices.
 If publication fails, the error shows the visible recovery folder.
 **Details** includes both the requested and recovery paths.

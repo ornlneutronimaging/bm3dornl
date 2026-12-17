@@ -1,5 +1,6 @@
 use super::{ExportStatus, Outcome, Planes, Progress, Volume3D, encode_tiff, should_use_bigtiff};
 use ndarray::Axis;
+#[cfg(not(unix))]
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -19,13 +20,14 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
     let parent = path.parent().ok_or("Missing output directory.")?;
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o777));
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
     let staging = builder
         .prefix("bm3dornl-")
         .tempdir_in(parent)
         .map_err(|e| format!("Cannot create the sequence folder. {e}"))?;
+    // Every later step acts on this handle and checks that names still refer to it.
     #[cfg(unix)]
-    let permissions = private_mode(staging.path())
+    let (dir, mode) = stage::open(staging.path())
         .map_err(|e| format!("Cannot prepare the sequence folder. {e}"))?;
     let digits = (count - 1).to_string().len().max(6);
     let big = should_use_bigtiff((1, height, width));
@@ -45,8 +47,11 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
                 target.file_name().unwrap_or_default().to_string_lossy()
             )
         })?;
-        let file =
-            File::create_new(&target).map_err(|e| format!("Cannot create slice {index}. {e}"))?;
+        #[cfg(unix)]
+        let file = stage::create(&dir, target.file_name().unwrap_or_default());
+        #[cfg(not(unix))]
+        let file = File::create_new(&target);
+        let file = file.map_err(|e| format!("Cannot create slice {index}. {e}"))?;
         let single = Planes {
             data: page.insert_axis(Axis(0)),
             info: planes.info,
@@ -59,20 +64,31 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
         return Ok(ExportStatus::Cancelled);
     }
     let saved = staging.keep();
-    // The stage stays owner-only; the handle applies final permissions after the move.
+    #[cfg(test)]
+    hooks::swap_stage(path, &saved);
     #[cfg(unix)]
-    let folder = File::open(&saved);
+    stage::same(&dir, &saved).map_err(|e| format!("{e} Nothing was published."))?;
     match publish(&saved, path) {
         Ok(()) => {
             #[cfg(unix)]
-            folder
-                .and_then(|folder| folder.set_permissions(permissions))
-                .map_err(|e| {
-                    format!(
-                        "The sequence is in {}, but its permissions cannot be set. {e}",
-                        path.display()
-                    )
-                })?;
+            {
+                stage::same(&dir, path)
+                    .map_err(|e| format!("{e} Its permissions were not changed."))?;
+                #[cfg(test)]
+                let widened = if hooks::chmod_fails(path) {
+                    Err(io::ErrorKind::PermissionDenied.into())
+                } else {
+                    stage::widen(&dir, mode)
+                };
+                #[cfg(not(test))]
+                let widened = stage::widen(&dir, mode);
+                if let Err(error) = widened {
+                    return Ok(ExportStatus::PermissionsNotSet {
+                        path: path.to_owned(),
+                        error: error.to_string(),
+                    });
+                }
+            }
             Ok(ExportStatus::Saved(path.to_owned()))
         }
         Err(error) if !saved.symlink_metadata().is_ok_and(|meta| meta.is_dir()) => Err(format!(
@@ -99,20 +115,107 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
     }
 }
 
+/// Handle-based steps on the staging folder.
 #[cfg(unix)]
-fn private_mode(path: &Path) -> std::io::Result<std::fs::Permissions> {
-    use std::os::unix::fs::PermissionsExt;
-    let permissions = path.metadata()?.permissions();
-    let setgid = permissions.mode() & 0o2000;
-    // Preserve setgid so slices inherit the shared directory's group.
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700 | setgid))?;
-    // The kernel clears setgid on chmod by a user outside the folder's group.
-    if path.metadata()?.permissions().mode() & 0o2000 != setgid {
-        return Err(std::io::Error::other(
-            "The folder's group cannot be kept. Save in a folder whose group you belong to.",
-        ));
+mod stage {
+    use std::ffi::{CString, OsStr};
+    use std::fs::{File, OpenOptions, Permissions};
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::path::Path;
+
+    /// Open the new stage without following links, make it owner-only and measure the final mode.
+    ///
+    /// # Returns
+    ///
+    /// The directory handle and the mode a new folder in the same parent would get.
+    pub(super) fn open(path: &Path) -> io::Result<(File, u32)> {
+        let dir = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)?;
+        same(&dir, path)?;
+        let meta = dir.metadata()?;
+        // SAFETY: geteuid has no preconditions.
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return Err(io::Error::other(
+                "The staging folder belongs to another user.",
+            ));
+        }
+        let setgid = meta.mode() & 0o2000;
+        // Preserve setgid so slices inherit the shared directory's group.
+        dir.set_permissions(Permissions::from_mode(0o700 | setgid))?;
+        // The kernel clears setgid on chmod by a user outside the folder's group.
+        if dir.metadata()?.mode() & 0o2000 != setgid {
+            return Err(io::Error::other(
+                "The folder's group cannot be kept. Save in a folder whose group you belong to.",
+            ));
+        }
+        let mode = creation_mode(&dir)?;
+        Ok((dir, mode))
     }
-    Ok(permissions)
+
+    /// Fail unless `path` names the directory held by `dir`.
+    pub(super) fn same(dir: &File, path: &Path) -> io::Result<()> {
+        let (held, named) = (dir.metadata()?, path.symlink_metadata()?);
+        if (held.dev(), held.ino()) == (named.dev(), named.ino()) {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "{} is no longer the folder this export created.",
+                path.display()
+            )))
+        }
+    }
+
+    /// Create `name` in `dir` exclusively without following links.
+    pub(super) fn create(dir: &File, name: &OsStr) -> io::Result<File> {
+        let name = CString::new(name.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `name` is NUL-terminated and `dir` is an open descriptor.
+        let fd =
+            unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, 0o666 as libc::c_uint) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `fd` is a new descriptor that nothing else owns.
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    /// Apply `mode` to the folder held by `dir`.
+    pub(super) fn widen(dir: &File, mode: u32) -> io::Result<()> {
+        dir.set_permissions(Permissions::from_mode(mode))
+    }
+
+    // A probe inside the private stage sees the same umask and setgid rules as the parent.
+    fn creation_mode(dir: &File) -> io::Result<u32> {
+        let name = c".mode";
+        // SAFETY: `name` is NUL-terminated and `dir` is an open descriptor.
+        if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o777) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `stat` is writable and `name` is NUL-terminated.
+        let status = unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        let error = io::Error::last_os_error();
+        // SAFETY: `name` is NUL-terminated and `dir` is an open descriptor.
+        unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
+        if status != 0 {
+            return Err(error);
+        }
+        // SAFETY: fstatat succeeded and filled `stat`.
+        Ok(u32::from(unsafe { stat.assume_init() }.st_mode) & 0o7777)
+    }
 }
 
 /// Move the staged folder to `to`, failing if any entry exists there.
@@ -224,6 +327,10 @@ pub(crate) mod hooks {
         Occupy,
         /// The exclusive rename reports that it is not supported.
         Unsupported,
+        /// Another process replaces the staging folder before the move.
+        SwapStage,
+        /// Restoring the published folder's permissions fails.
+        ChmodFails,
     }
 
     static HOOKS: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
@@ -233,19 +340,37 @@ pub(crate) mod hooks {
         HOOKS.lock().unwrap().push((path.to_owned(), hook));
     }
 
-    /// Apply the hooks for `path`; true when the exclusive rename should be unsupported.
-    pub(super) fn apply(path: &Path) -> bool {
+    fn registered(path: &Path) -> Vec<Hook> {
         let parent = |p: &Path| p.parent().and_then(|d| d.canonicalize().ok());
-        let hooks: Vec<Hook> = HOOKS
+        HOOKS
             .lock()
             .unwrap()
             .iter()
             .filter(|(p, _)| p.file_name() == path.file_name() && parent(p) == parent(path))
             .map(|(_, hook)| *hook)
-            .collect();
+            .collect()
+    }
+
+    /// Apply the hooks for `path`; true when the exclusive rename should be unsupported.
+    pub(super) fn apply(path: &Path) -> bool {
+        let hooks = registered(path);
         if hooks.contains(&Hook::Occupy) {
             std::fs::create_dir(path).unwrap();
         }
         hooks.contains(&Hook::Unsupported)
+    }
+
+    /// Move the stage aside and put a different folder at its name.
+    pub(super) fn swap_stage(path: &Path, stage: &Path) {
+        if registered(path).contains(&Hook::SwapStage) {
+            std::fs::rename(stage, stage.with_extension("moved")).unwrap();
+            std::fs::create_dir(stage).unwrap();
+        }
+    }
+
+    /// True when restoring the published folder's permissions should fail.
+    #[cfg(unix)]
+    pub(super) fn chmod_fails(path: &Path) -> bool {
+        registered(path).contains(&Hook::ChmodFails)
     }
 }
