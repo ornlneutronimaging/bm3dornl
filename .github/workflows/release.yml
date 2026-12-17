@@ -68,10 +68,24 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # Release bodies render single newlines as breaks, so wrapped lines are joined.
+      - name: Extract release notes from the changelog
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          awk -v h="## ${VERSION#v}" '
+            /^## / { if (f) exit; f = ($0 == h || index($0, h " ") == 1); next }
+            !f { next }
+            /^$/ { if (b != "") print b; if (b != "" || o) print; o = o || b != ""; b = ""; next }
+            /^(#|> *$|> *[-*#]| *[-*] )/ || b == "" || (/^>/ && b !~ /^>/) { if (b != "") { print b; o = 1 } b = $0; next }
+            { s = $0; sub(/^(> *| +)/, "", s); b = b " " s }
+            END { if (b != "") print b }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           files: dist/*
-          generate_release_notes: true
+          body_path: ${{ runner.temp }}/notes.md
           draft: false
           prerelease: ${{ contains(github.ref, 'rc') || contains(github.ref, 'alpha') || contains(github.ref, 'beta') }}
