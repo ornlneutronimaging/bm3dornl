@@ -198,7 +198,7 @@ Clone the repository, enter its directory, then run `pixi run build`,
 `pixi run test`, and `pixi run gui`, in that order.
 
 ```bash
-# Prerequisites: Pixi and a stable Rust toolchain (rustup)
+# Prerequisites: Pixi 0.84 or newer and a stable Rust toolchain (rustup)
 git clone https://github.com/ornlneutronimaging/bm3dornl.git
 cd bm3dornl
 pixi run build

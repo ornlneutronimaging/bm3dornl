@@ -63,16 +63,17 @@ git commit -m "Bump version to X.Y.Z"
 
 ## Promote and publish
 
-Promotion requires a pull request with one approval unless an administrator
-has explicit authorization to fast-forward directly. Move QA and main by
-fast-forward only. After landing on `next`, record the exact release SHA.
+Landing on `next` requires a pull request with one approval unless an
+administrator has explicit authorization to fast-forward directly.
+Record the exact release SHA on `next`. Move `qa` and `main` only by
+authorized fast-forward to that recorded commit.
 Repeat validation on that SHA if it differs from the tested commit.
 
 Before **any** tag, including a candidate, require passing release-time
 checks on the exact release SHA. Record the full results for
 `scripts/verify_bm4d_suite.py`, `scripts/verify_bm4d_estimator.py` and
-`scripts/verify_bm4d_columns.py` with the approved baselines on a suitable
-machine. The short determinism and smooth-signal checks cover only a subset.
+`scripts/verify_bm4d_columns.py`. Compare against approved baselines collected
+on the same machine. The short determinism and smooth-signal checks cover only a subset.
 Confirm that ORNL's Anaqua approval through DOE covers public distribution
 on every target channel. Stop for missing evidence or authorization.
 
@@ -102,7 +103,7 @@ Inspect the push runs for this tag and commit. Watch each matching run ID
 with `gh run watch RUN_ID --exit-status`. Check for missing runs.
 
 ```sh
-gh run list --commit "$(git rev-parse HEAD)" --event push \
+gh run list --commit "${RELEASE_SHA:?set the verified release SHA}" --event push \
   --json databaseId,headBranch,workflowName,status,conclusion \
   --jq '.[] | select(.headBranch == "vX.Y.Z")'
 ```
