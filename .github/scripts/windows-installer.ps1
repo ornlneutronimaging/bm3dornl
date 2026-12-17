@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $setup = Join-Path $env:RUNNER_TEMP 'nsis-3.13-setup.exe'
 $tools = Join-Path $env:RUNNER_TEMP 'nsis'
 $url = 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13-setup.exe'
-Invoke-WebRequest $url -OutFile $setup -TimeoutSec 60 -MaximumRetryCount 3 -RetryIntervalSec 5
+Invoke-WebRequest $url -OutFile $setup -UserAgent 'Wget' -TimeoutSec 60 -MaximumRetryCount 3 -RetryIntervalSec 5
 if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne 'DB9A1038BBC0E53FEF24F423FD609979BD578E942F1BE1198DB186D1C42652A3') {
     throw 'NSIS installer digest mismatch'
 }
