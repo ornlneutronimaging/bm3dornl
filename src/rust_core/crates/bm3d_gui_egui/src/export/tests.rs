@@ -832,6 +832,26 @@ fn retargeted_link_cannot_hide_the_loaded_input() {
 fn external_links_and_virtual_datasets_protect_raw_files() {
     use hdf5_metno::File;
     let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    // Prefix variables make link targets uncertain, so run without them.
+    if std::env::var_os("BM3D_KNOWN_SOURCES").is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .env_remove("HDF5_VDS_PREFIX")
+            .env_remove("HDF5_EXT_PREFIX")
+            .env("BM3D_KNOWN_SOURCES", "1")
+            .args([
+                "--exact",
+                "export::tests::external_links_and_virtual_datasets_protect_raw_files",
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let raw = dir.path().join("raw.h5");
     let shape = (3, 4, 5);
@@ -871,6 +891,27 @@ fn external_links_and_virtual_datasets_protect_raw_files() {
         assert!(export(request, &input, Some(&input), &Progress::default()).is_err());
         assert!(File::open(&raw).unwrap().dataset("pixels").is_ok());
     }
+    std::fs::copy(&raw, dir.path().join("slice_000000.tif")).unwrap();
+    let index = dir.path().join("slices.h5");
+    File::create(&index)
+        .unwrap()
+        .link_external("slice_000000.tif", "/pixels", "data")
+        .unwrap();
+    let input = loaded(crate::data::LoadingJob::start_hdf5(index, "/data".into()));
+    assert!(input.source_access == SourceAccess::Known);
+    let folder = dir.path().join("out");
+    let result = export(
+        difference(folder.clone(), SaveFormat::Sequence),
+        &input,
+        Some(&input),
+        &Progress::default(),
+    );
+    assert!(
+        matches!(result, Err(ref message) if message.contains("slice_000000.tif")
+            && message.ends_with(SLICE_ADVICE)),
+        "{result:?}"
+    );
+    assert!(!folder.exists());
 }
 
 #[test]

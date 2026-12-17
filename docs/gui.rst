@@ -168,7 +168,8 @@ be replaced. Cancellation or an incomplete write discards staged slices.
 If publication fails, the error shows the visible recovery folder.
 **Details** includes both the requested and recovery paths.
 On Unix the finished folder inherits normal creation permissions and group
-rules from its parent. Single-file saves and launcher
+rules from its parent. If you are not in the group of a folder that passes
+its group to new files, the sequence save stops. Single-file saves and launcher
 returns also reject overwriting an input file. This includes renamed inputs,
 their replacements and HDF5 files supplying linked or virtual datasets.
 An HDF5 input also reserves the filenames declared by external links,

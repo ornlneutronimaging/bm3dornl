@@ -108,6 +108,9 @@ impl SaveDialog {
                             saved.display()
                         )),
                     ),
+                    Err(message) if message.ends_with(crate::export::SLICE_ADVICE) => SaveState::Error(
+                        ErrorNotice::new("Could not save the TIFF sequence.",message),
+                    ),
                     Err(message) if matches!(message.as_str(), crate::data::TARGET_CONFLICT | crate::data::UNKNOWN_SOURCES) => SaveState::Error(
                         ErrorNotice::new("Could not save the volume.",message),
                     ),
