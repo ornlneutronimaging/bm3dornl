@@ -52,6 +52,28 @@ fn measure<F: Bm3dFloat + Default>((name, truth, v, peak): &Case) -> String {
     let after = if !name.starts_with("scan_") {
         let (cfg, ad) = Bm4dOptions::<F>::default().resolve();
         let out = bm4d_denoise_with_adaptation(input.view(), &cfg, ad, None).unwrap();
+        if let Some(folder) = std::env::var_os("BM4D_OUTPUT_BYTES") {
+            let dir = std::path::Path::new(&folder);
+            let id: String = name.bytes().map(|b| format!("{b:02x}")).collect();
+            let filename = dir.join(format!("{id}.{typ}"));
+            let mut bytes = Vec::with_capacity(out.len() * size_of::<F>());
+            for &sample in &out {
+                if size_of::<F>() == 4 {
+                    bytes.extend_from_slice(&sample.to_f32().unwrap().to_le_bytes());
+                } else {
+                    bytes.extend_from_slice(&sample.to_f64().unwrap().to_le_bytes());
+                }
+            }
+            if std::env::var_os("BM4D_COMPARE_BYTES").is_some() {
+                let expected = std::fs::read(filename).unwrap();
+                assert!(expected == bytes, "Output bytes differ for {name} ({typ})");
+            } else {
+                std::fs::File::create_new(filename)
+                    .unwrap()
+                    .write_all(&bytes)
+                    .unwrap();
+            }
+        }
         mse(&out)
     } else {
         before

@@ -288,7 +288,28 @@ if __name__ == "__main__":
         action="store_true",
         help="hash automatic outputs at the current Rayon thread count",
     )
+    byte_mode = parser.add_mutually_exclusive_group()
+    byte_mode.add_argument(
+        "--save-outputs", type=Path, help="Save full output bytes to a fresh directory"
+    )
+    byte_mode.add_argument(
+        "--check-outputs", type=Path, help="Check each output against the saved bytes"
+    )
     args = parser.parse_args()
+    if args.save_outputs or args.check_outputs:
+        if args.compare_only or args.identity or args.determinism:
+            parser.error("Output byte checks require the full volume suite")
+        if args.save_outputs:
+            args.save_outputs.mkdir()
+        elif not args.check_outputs.is_dir():
+            parser.error("Missing output directory")
+        os.environ["BM4D_OUTPUT_BYTES"] = str(
+            (args.save_outputs or args.check_outputs).resolve()
+        )
+        if args.check_outputs:
+            os.environ["BM4D_COMPARE_BYTES"] = "1"
+        else:
+            os.environ.pop("BM4D_COMPARE_BYTES", None)
     if args.baseline and overlaps(args.baseline, args.output):
         parser.error("choose a separate output for each build")
     report = args.output.with_suffix(".comparison.csv")
