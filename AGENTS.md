@@ -10,7 +10,7 @@ Rust backend (PyO3 + maturin), plus a standalone egui GUI.
 
 ## Environment & commands (Pixi)
 
-This is a **Pixi** project — run everything through `pixi run`. Do NOT use bare
+Use Pixi 0.84 or newer (CI pins 0.86.0). This is a **Pixi** project — run everything through `pixi run`. Do NOT use bare
 `pip install` / `maturin` / `cargo` for the Python package outside the pixi env, and do
 NOT add `sys.path` hacks (`bm3dornl` is installed editable).
 
@@ -78,8 +78,10 @@ skip tests.
 ## Releases
 
 Claude Code users: see the `release` skill (`.claude/skills/release/`). In short:
-`pixi run version-{minor,patch}` → refresh `Cargo.lock` (a build does it; `version.py` does
-not) → roll `CHANGELOG.md` → validate → commit → promote `next → qa → main` → tag `vX.Y.Z`,
-which triggers PyPI + crates.io + GitHub release via `.github/workflows/release.yml`.
+`pixi run version-{minor,patch}` → `pixi lock` → `pixi run build` → `pixi lock --check`.
+Check and stage both `pixi.lock` and `src/rust_core/Cargo.lock` with the metadata
+and changelog. Complete release checks, stakeholder acceptance and distribution
+approval before a lightweight stable tag. The tag triggers the library and GUI
+workflows, including PyPI, crates.io, GitHub and Homebrew.
 Versioning is pre-1.0 semver: behavior/feature changes → **minor**, backward-compatible
 fixes → **patch**.

@@ -92,18 +92,19 @@ jobs:
           run-install: false
 
       - name: Install locked environment
-        run: pixi install --locked
+        run: pixi install --locked --skip bm3dornl
 
       - name: Build and test
         run: |
-          pixi run --locked build
-          pixi run --locked test-python -v
+          pixi run --locked --no-install python -m pip install --no-index --no-build-isolation --config-settings=build-args=--locked -e .
+          pixi run --locked --no-install python -c 'from pathlib import Path; from bm3dornl import bm3d_rust; assert Path(bm3d_rust.__file__).parent.samefile("src/bm3dornl")'
+          pixi run --locked --no-install test-python -v
 
       - name: Check BM4D determinism and smooth signals
         working-directory: scripts
         env:
           RAYON_NUM_THREADS: "2"
         run: |
-          pixi run --locked python verify_bm4d_suite.py "$RUNNER_TEMP/parallel.json" --determinism
-          RAYON_NUM_THREADS=1 pixi run --locked python verify_bm4d_suite.py "$RUNNER_TEMP/serial.json" --determinism --baseline "$RUNNER_TEMP/parallel.json"
-          pixi run --locked python -c 'from verify_bm4d_estimator import waves; waves()'
+          pixi run --locked --no-install python verify_bm4d_suite.py "$RUNNER_TEMP/parallel.json" --determinism
+          RAYON_NUM_THREADS=1 pixi run --locked --no-install python verify_bm4d_suite.py "$RUNNER_TEMP/serial.json" --determinism --baseline "$RUNNER_TEMP/parallel.json"
+          pixi run --locked --no-install python -c 'from verify_bm4d_estimator import waves; waves()'

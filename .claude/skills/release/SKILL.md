@@ -63,23 +63,36 @@ git commit -m "Bump version to X.Y.Z"
 
 ## Promote and publish
 
-Use the approved promotion path through `next`, `qa` and `main`. For authorized
-admin fast-forwards, push one branch at a time. Check Test on each branch,
-Windows GUI where triggered and Build Wheels on main. Stop if a branch
-diverges or a check fails. Verify the three remote tips equal the release SHA.
+Promotion requires a pull request with one approval unless an administrator
+has explicit authorization to fast-forward directly. Move QA and main by
+fast-forward only. After landing on `next`, record the exact release SHA.
+Repeat validation on that SHA if it differs from the tested commit.
+
+Before **any** tag, including a candidate, require passing release-time
+checks on the exact release SHA. Record the full results for
+`scripts/verify_bm4d_suite.py`, `scripts/verify_bm4d_estimator.py` and
+`scripts/verify_bm4d_columns.py` with the approved baselines on a suitable
+machine. The short determinism and smooth-signal checks cover only a subset.
+Confirm that ORNL's Anaqua approval through DOE covers public distribution
+on every target channel. Stop for missing evidence or authorization.
+
+On the normal path, fast-forward `qa` to that SHA and obtain stakeholder
+acceptance before moving `main`. Use only lightweight tags. A candidate tag
+also starts public publication here. Do not push one unless both Python
+package versions and the publishing workflows support the candidate and
+preserve the final version for stable publication. Otherwise arrange QA on
+the untagged commit. For a direct scientist request, an explicitly approved
+express release may skip candidate QA and stakeholder acceptance. Both
+paths require the full checks and public distribution approval.
+
+Verify Test on promoted branches, Windows GUI where triggered and Build
+Wheels on main. Stop on divergence or failure. Confirm main and next point
+to the verified SHA, and QA too on the normal path. After explicit publish
+authorization, use the recorded commit for the stable tag.
 
 ```sh
-git push origin HEAD:next
-git push origin HEAD:qa
-git push origin HEAD:main
-git rev-parse HEAD
 git ls-remote origin refs/heads/next refs/heads/qa refs/heads/main
-```
-
-Publishing is irreversible. After authorization, tag the verified commit.
-
-```sh
-git tag -a vX.Y.Z HEAD -m "vX.Y.Z"
+git tag vX.Y.Z "${RELEASE_SHA:?set the verified release SHA}"
 git push origin refs/tags/vX.Y.Z
 ```
 
@@ -114,8 +127,9 @@ for package in bm3dornl bm3dornl-gui; do
 done
 curl -fsSL -A bm3dornl-release-check https://crates.io/api/v1/crates/bm3d_core/X.Y.Z | jq '.version.num'
 gh api repos/ornlneutronimaging/homebrew-bm3dornl/contents/Casks/bm3dornl.rb -H 'Accept: application/vnd.github.raw+json'
-gh release download vX.Y.Z --pattern bm3dornl-X.Y.Z-macos-arm64.dmg
-shasum -a 256 bm3dornl-X.Y.Z-macos-arm64.dmg
+scratch=$(mktemp -d) || exit 1
+gh release download vX.Y.Z --dir "$scratch" --pattern bm3dornl-X.Y.Z-macos-arm64.dmg
+shasum -a 256 "$scratch/bm3dornl-X.Y.Z-macos-arm64.dmg"
 curl -fsSL https://bm3dornl.readthedocs.io/en/stable/ | grep -F 'X.Y.Z'
 ```
 

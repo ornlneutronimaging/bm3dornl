@@ -54,8 +54,9 @@ def test_bm4d_info(precision, tmp_path):
 
 def test_bm4d_return_info_requires_boolean():
     x = np.ones((8, 8, 8))
-    with pytest.raises(TypeError, match="return_info"):
+    with pytest.raises(TypeError) as error:
         bm4d_denoise(x, return_info=1)
+    assert str(error.value) == "return_info must be a bool"
     result, info = bm4d_denoise(x, return_info=np.bool_(True))
     assert info["method"] == "BM4D"
     np.testing.assert_array_equal(result, bm4d_denoise(x, return_info=np.bool_(False)))

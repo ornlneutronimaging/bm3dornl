@@ -39,82 +39,34 @@ def read_version() -> str:
     return match.group(1)
 
 
-def write_cargo_version(version: str) -> None:
-    """Write version to workspace Cargo.toml."""
-    content = CARGO_WORKSPACE.read_text()
-    new_content = re.sub(
-        r'(\[workspace\.package\]\s*\n\s*version\s*=\s*)"[^"]+"',
-        f'\\1"{version}"',
-        content,
-    )
-    CARGO_WORKSPACE.write_text(new_content)
-    print(f"  Updated {CARGO_WORKSPACE.relative_to(REPO_ROOT)}")
-
-
-def sync_python_main(version: str) -> None:
-    """Sync version to main pyproject.toml (package version + optional dep)."""
-    content = PYTHON_MAIN.read_text()
-
-    # Update [project].version
-    new_content = re.sub(
-        r'^(version\s*=\s*)"[^"]+"',
-        f'\\1"{version}"',
-        content,
-        flags=re.MULTILINE,
-    )
-
-    # Update optional dependency: gui = ["bm3dornl-gui==X.Y.Z"]
-    new_content = re.sub(
-        r'(gui\s*=\s*\["bm3dornl-gui)==[^"]+("\])',
-        f"\\1=={version}\\2",
-        new_content,
-    )
-
-    PYTHON_MAIN.write_text(new_content)
-    print(f"  Updated {PYTHON_MAIN.relative_to(REPO_ROOT)}")
-
-
-def sync_python_gui(version: str) -> None:
-    """Sync version to GUI pyproject.toml."""
-    content = PYTHON_GUI.read_text()
-    new_content = re.sub(
-        r'^(version\s*=\s*)"[^"]+"',
-        f'\\1"{version}"',
-        content,
-        flags=re.MULTILINE,
-    )
-    PYTHON_GUI.write_text(new_content)
-    print(f"  Updated {PYTHON_GUI.relative_to(REPO_ROOT)}")
-
-
-def sync_release_docs(version: str) -> None:
-    """Update the software citation and the core dependency example."""
-    for path, pattern in (
-        (REPO_ROOT / "CITATION.cff", r'^(version: )"[^"]+"$'),
+def sync_all(version: str) -> None:
+    """Validate all release fields before writing the workspace version."""
+    project = r'^(version\s*=\s*")[^"]+(")$'
+    fields = [
+        (CARGO_WORKSPACE, r'(\[workspace\.package\]\s*\n\s*version\s*=\s*")[^"]+(")'),
+        (PYTHON_MAIN, project),
+        (PYTHON_MAIN, r'^(gui\s*=\s*\["bm3dornl-gui==)[^"]+("\])$'),
+        (PYTHON_GUI, project),
+        (REPO_ROOT / "CITATION.cff", r'^(version: ")[^"]+(")$'),
         (
             CARGO_WORKSPACE.parent / "crates/bm3d_core/README.md",
-            r'^(bm3d_core = )"[^"]+"$',
+            r'^(bm3d_core = ")[^"]+(")$',
         ),
-    ):
-        content, count = re.subn(
-            pattern,
-            rf'\g<1>"{version}"',
-            path.read_text(encoding="utf-8"),
-            flags=re.MULTILINE,
+    ]
+    updates = {}
+    for path, pattern in fields:
+        if path not in updates:
+            updates[path] = path.read_text(encoding="utf-8")
+        updates[path], count = re.subn(
+            pattern, rf"\g<1>{version}\g<2>", updates[path], flags=re.MULTILINE
         )
         if count != 1:
-            raise ValueError(f"Expected one version entry in {path}, found {count}")
-        path.write_text(content, encoding="utf-8")
+            raise ValueError(
+                f"Expected one match for {pattern} in {path}, found {count}"
+            )
+    for path, text in updates.items():
+        path.write_text(text, encoding="utf-8")
         print(f"  Updated {path.relative_to(REPO_ROOT)}")
-
-
-def sync_all(version: str) -> None:
-    """Sync release metadata to the workspace version."""
-    print(f"Syncing version {version}...")
-    sync_python_main(version)
-    sync_python_gui(version)
-    sync_release_docs(version)
-    print("Done!")
 
 
 def bump_version(version: str, component: str) -> str:
@@ -153,11 +105,6 @@ def cmd_bump(component: str) -> None:
     new_version = bump_version(old_version, component)
 
     print(f"Bumping {component} version: {old_version} -> {new_version}")
-    print()
-
-    # Update Cargo.toml first
-    print("Updating Cargo workspace...")
-    write_cargo_version(new_version)
     print()
 
     sync_all(new_version)

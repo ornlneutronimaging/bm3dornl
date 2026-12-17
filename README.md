@@ -180,7 +180,7 @@ Optimizations:
 Development
 -----------
 
-Use Pixi for every command in a clone. See [How to install](#how-to-install)
+Use Pixi 0.84 or newer in a clone. CI pins Pixi 0.86.0. See [How to install](#how-to-install)
 for the install policy. Pixi supplies Python, Maturin, HDF5, and the other
 build dependencies. It does not supply Rust: install a stable Rust toolchain
 with [rustup](https://rustup.rs) first, so that `cargo` is on your PATH.
@@ -211,6 +211,10 @@ first only when you want to create the environment separately.
 
 The first `pixi run gui` compiles the GUI application, which takes a few
 minutes; later runs start immediately.
+
+After a version bump, run `pixi lock`, `pixi run build` and `pixi lock --check`.
+Review the GUI pin in `pixi.lock` and the workspace versions in
+`src/rust_core/Cargo.lock`. Stage both locks with the release metadata.
 
 ### Optional: test-data submodule
 
