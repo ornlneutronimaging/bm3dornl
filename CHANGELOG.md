@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.14.0 - 2026-12-15
+## 0.14.0 - 2026-12-16
+
+> **BM4D is a prototype in this release.** It reduces random noise in
+> reconstructed volumes and removes streaks and rings less well than BM3D. For
+> streaks and rings, use the BM3D **Streak** or **Multiscale Streak** method.
+> BM4D can leave bright lines within about four planes of strong dark streaks,
+> up to about 11% of the streak's strength in one test scan. Check those planes
+> in the original volume. BM4D is also slower (about 2 to 4 times in our tests)
+> and can remove very small pores or soften fine detail in very noisy scans. Its
+> results and settings may change in later releases.
 
 ### Added
 
@@ -48,7 +57,8 @@
 ### Fixed
 
 - With automatic sigma, BM4D reduces bright echoes it can introduce beside
-  strong dark streaks. Faint echoes can remain.
+  strong dark streaks. Some echoes remain; see Known limitations in the guide
+  "Denoising a reconstructed volume" (#218).
 - BM4D reduces errors in automatic noise estimates near flat regions,
   smooth gradients and boundaries between materials (#209, #212).
 - Python validates BM4D `detail` values. The GUI applies pending edits

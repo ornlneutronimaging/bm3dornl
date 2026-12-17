@@ -52,15 +52,20 @@ seams in perpendicular views. Use Generic mode to filter a chosen plane.
 
 .. note::
 
-   **Known limitations.** At 0.5 s exposure, BM4D can remove pores and
+   **Known limitations.** BM4D is a prototype in this release. It reduces
+   random noise in reconstructed volumes and removes streaks and rings
+   less well than BM3D.
+
+   At 0.5 s exposure, BM4D can remove pores and
    small inclusions less than about 10 voxels across in noisy regions.
    It can also soften fine detail inside broad noisy regions.
    Check the original volume before measuring small features.
 
-   Faint echoes can remain beside strong dark streaks. The filter may
+   Bright echoes can remain beside strong dark streaks. The filter may
    reduce them less where a streak fades gradually. With automatic sigma,
-   these echoes occur mostly within three planes of the streak. Check
-   those planes in the original volume.
+   these echoes occur mostly within four planes of the streak and reached
+   about 11% of its strength in one test scan. Check those planes in the
+   original volume.
 
 The CPU filter accepts sigma in the original data units and estimates it from
 the volume when omitted. The estimate follows changes of the noise level along
