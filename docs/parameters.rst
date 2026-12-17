@@ -260,13 +260,19 @@ the larger typical angular scatter of the two sides after vertical binning.
 Changes in the supplied ``sigma_random`` do not change this test.
 
 Near such a step, a stripe must leave a level and return to it, or rejoin
-the same slope. The departure must exceed the angular standard deviation
-in each affected column. Weak stripes can therefore remain. The filter
-keeps a multi-column BM3D correction that agrees with that trend within
-the measured noise. Otherwise it estimates the missing level from the
-two flanks. A thin layer between different levels, a stripe
-touching a wall and a stripe cut off by the detector boundary may be
-indistinguishable. The filter leaves ambiguous transitions alone.
+the same slope. The departure must stand out from column-median noise (about
+four standard deviations of adjacent median differences after vertical
+binning) and exceed any excess angular scatter above twice the flanking noise
+variance. The filter keeps a multi-column BM3D correction that agrees with
+that trend within the measured noise; otherwise it estimates the missing
+level from the two flanks. Within 32 columns of a detected wall, intervals
+that fail either test—stripes weaker than the column-median noise tolerance
+or features with elevated angular variance—do not fall back to the ordinary
+BM3D estimate; they are left as the input so the wall cannot smear, and
+blend linearly back to the ordinary multiscale correction between 32 and 64
+columns. A thin layer between different levels, a stripe touching a wall and
+a stripe cut off by the detector boundary may be indistinguishable. The
+filter leaves ambiguous transitions alone.
 
 With an eight-column patch and three active scales, a coarse patch spans
 64 detector columns. Protection is strongest within 32 columns of the
@@ -280,9 +286,13 @@ protection does not activate and the ordinary multiscale correction runs
 unchanged, which can still smear the edge.
 
 A thin static feature surrounded by matching levels can look exactly like
-a stripe. If a stripe reaches the other side's level, the shorter of two
-possible departures is treated as the stripe. Equal lengths are left
-alone. Inspect these cases in the original data.
+a stripe. If a single stripe matches the other side's level within the
+median noise tolerance, the shorter of the two intervals is treated as the
+stripe—which can fill a narrower clean gap next to the wall—and equal
+lengths are left alone. Chains of three or more alternating intervals are
+resolved against their outer background when both ends share that trend,
+and left alone when the outer background is ambiguous. Inspect these cases
+in the original data.
 
 Example Usage
 -------------

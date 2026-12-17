@@ -159,6 +159,44 @@ def control_cases():
                     )
 
 
+def weak_stripe_cases():
+    views, cols = 1200, 384
+    bin_factor = 5
+    for contrast, noise, mult, seed in product(
+        (0.05, 0.2), (0.01, 0.02, 0.03), (0.25, 0.5, 0.75, 1.0, 2.0), range(3)
+    ):
+        sigma_b = noise / np.sqrt(bin_factor)
+        amp = mult * sigma_b
+        truth = np.zeros((views, cols))
+        truth[:, :128] = contrast
+        noisy = truth + np.random.default_rng(300 + seed).normal(
+            0.0, noise, truth.shape
+        )
+        x = noisy.copy()
+        x[:, 138:140] -= amp
+        x = x.astype(np.float32)
+        for sigma in (0.0, 0.01, 0.03):
+            y = remove(x, sigma, logged=True)
+            in_edge = (x[:, 127] - x[:, 128]).mean() / contrast
+            out_edge = (y[:, 127] - y[:, 128]).mean() / contrast
+            in_stripe = np.abs((x - truth)[:, 138:140].mean(axis=0)).mean()
+            out_stripe = np.abs((y - truth)[:, 138:140].mean(axis=0)).mean()
+            yield (
+                contrast,
+                noise,
+                round(sigma_b, 6),
+                mult,
+                round(amp, 6),
+                seed,
+                sigma,
+                in_edge,
+                out_edge,
+                in_stripe,
+                out_stripe,
+                rms(y - truth),
+            )
+
+
 if __name__ == "__main__":
     suites = {
         "edges": (
@@ -172,6 +210,10 @@ if __name__ == "__main__":
         "controls": (
             control_cases,
             "case seed noise sigma edge_index input_edge edge max_change rmse stripe",
+        ),
+        "weak_stripes": (
+            weak_stripe_cases,
+            "contrast noise sigma_binned mult amplitude seed sigma input_edge edge input_stripe stripe rmse",
         ),
     }
     parser = argparse.ArgumentParser(description=__doc__)

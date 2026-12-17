@@ -57,3 +57,37 @@ def test_can_wall_survives_as_a_separate_layer(kernel):
     x[:, 129:] = -0.2
     filtered = remove(x, num_scales=3, sigma_random=0.1, log_domain_input=True)
     np.testing.assert_array_equal(filtered[:, 120:140], x[:, 120:140])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("second_stripe", [-0.035, -0.055])
+def test_pair_of_stripes_near_wall_does_not_fill_the_gap(
+    kernel, reverse, second_stripe
+):
+    precision, remove = kernel
+    x = np.zeros((64, 256), dtype=precision)
+    x[:, :128] = 0.2
+    x[:, 140:144] -= 0.035
+    x[:, 146:150] += second_stripe
+    x += np.random.default_rng(17).normal(0, 0.01, x.shape)
+    if reverse:
+        x = x[:, ::-1].copy()
+    filtered = remove(x, num_scales=3, log_domain_input=True)
+    if reverse:
+        filtered = filtered[:, ::-1]
+        x = x[:, ::-1]
+    np.testing.assert_allclose(filtered[:, 144:146], x[:, 144:146], atol=1e-6)
+    np.testing.assert_allclose(filtered[:, 140:144].mean(axis=0), 0.0, atol=0.008)
+    np.testing.assert_allclose(filtered[:, 146:150].mean(axis=0), 0.0, atol=0.008)
+
+
+def test_weak_stripe_with_vertical_binning_is_corrected_near_wall(kernel):
+    precision, remove = kernel
+    x = np.zeros((1200, 256), dtype=precision)
+    x[:, :128] = 0.05
+    x[:, 138:140] -= 0.01
+    x += np.random.default_rng(23).normal(0, 0.03, x.shape)
+    filtered = remove(x, num_scales=3, log_domain_input=True)
+    profile = filtered.mean(axis=0)
+    assert profile[127] - profile[128] > 0.045
+    assert np.abs(profile[138:140]).mean() < 0.004
