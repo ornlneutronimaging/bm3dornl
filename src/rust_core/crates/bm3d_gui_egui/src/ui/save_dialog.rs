@@ -326,6 +326,42 @@ mod tests {
     }
 
     #[test]
+    fn dialog_sequence_save_keeps_a_destination_that_appears() {
+        use crate::export::hooks::{self, Hook};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slices");
+        hooks::add(&path, Hook::Occupy);
+        let request = SaveRequest::new(
+            path.clone(),
+            crate::export::SaveDataType::Processed,
+            SaveFormat::Sequence,
+            String::new(),
+        )
+        .unwrap();
+        let volume = Volume3D::new(ndarray::Array3::zeros((2, 3, 4)));
+        let mut dialog = SaveDialog::default();
+        dialog.start(request, volume.clone(), Some(volume), false);
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        while dialog.saving() {
+            dialog.poll_export(&ctx);
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(matches!(dialog.state, SaveState::Error(_)));
+        assert_eq!(path.read_dir().unwrap().count(), 0);
+        let staged: Vec<_> = dir
+            .path()
+            .read_dir()
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| entry != &path)
+            .collect();
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].read_dir().unwrap().count(), 2);
+    }
+
+    #[test]
     fn hidden_export_vetoes_close_and_only_returns_after_success() {
         let ctx = egui::Context::default();
         let mut app = crate::App::default();

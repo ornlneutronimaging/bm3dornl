@@ -1377,3 +1377,48 @@ fn plain_dataset_and_simple_link_allow_new_exports() {
         );
     }
 }
+
+#[test]
+fn sequence_publication_never_replaces_a_destination_that_appears() {
+    use super::sequence::hooks::{self, Hook};
+    for unsupported in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slices");
+        hooks::add(&path, Hook::Occupy);
+        if unsupported {
+            hooks::add(&path, Hook::Unsupported);
+        }
+        let input = Volume3D::new(Array3::zeros((2, 3, 4)));
+        let req = difference(path.clone(), SaveFormat::Sequence);
+        let ExportStatus::Retained { saved, .. } =
+            export(req, &input, Some(&input), &Progress::default()).unwrap()
+        else {
+            panic!("Missing recovery path")
+        };
+        assert_eq!(path.read_dir().unwrap().count(), 0);
+        assert_eq!(saved.read_dir().unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn unsupported_exclusive_rename_copies_slices_into_a_new_folder() {
+    use super::sequence::hooks::{self, Hook};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slices");
+    hooks::add(&path, Hook::Unsupported);
+    let input = Volume3D::new(Array3::from_elem((2, 3, 4), 0.5));
+    let req = difference(path.clone(), SaveFormat::Sequence);
+    assert_eq!(
+        export(req, &input, Some(&input), &Progress::default()).unwrap(),
+        ExportStatus::Saved(path.clone())
+    );
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    for i in 0..2 {
+        assert_eq!(
+            load_tiff_stack(&path.join(format!("slice_{i:06}.tif")))
+                .unwrap()
+                .original_shape(),
+            [1, 3, 4]
+        );
+    }
+}

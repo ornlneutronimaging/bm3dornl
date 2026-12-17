@@ -11,6 +11,8 @@ mod destination;
 mod sequence;
 pub use destination::SaveRequest;
 pub(crate) use sequence::SLICE_ADVICE;
+#[cfg(test)]
+pub(crate) use sequence::hooks;
 
 const TIFF_GRAY32_FLOAT_BYTES_PER_PIXEL: u64 = std::mem::size_of::<f32>() as u64;
 const CLASSIC_TIFF_SAFETY_MARGIN_BYTES: u64 = 64 * 1024 * 1024;

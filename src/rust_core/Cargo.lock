@@ -534,6 +534,7 @@ dependencies = [
  "hdf5-metno",
  "hdf5-metno-sys",
  "image",
+ "libc",
  "ndarray",
  "rfd",
  "same-file",

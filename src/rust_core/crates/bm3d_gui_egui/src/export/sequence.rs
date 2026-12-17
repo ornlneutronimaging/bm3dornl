@@ -1,6 +1,7 @@
 use super::{ExportStatus, Outcome, Planes, Progress, Volume3D, encode_tiff, should_use_bigtiff};
 use ndarray::Axis;
 use std::fs::File;
+use std::io;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -58,12 +59,7 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
     let publish = || -> std::io::Result<()> {
         #[cfg(unix)]
         std::fs::set_permissions(&saved, permissions)?;
-        match path.symlink_metadata() {
-            Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
-        }
-        std::fs::rename(&saved, path)
+        publish(&saved, path)
     };
     match publish() {
         Ok(()) => Ok(ExportStatus::Saved(path.to_owned())),
@@ -97,4 +93,174 @@ fn private_mode(path: &Path) -> std::io::Result<std::fs::Permissions> {
         ));
     }
     Ok(permissions)
+}
+
+/// Move the staged folder to `to`, failing if any entry exists there.
+fn publish(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    let simulated = hooks::apply(to);
+    #[cfg(not(test))]
+    let simulated = false;
+    let result = if simulated {
+        Err(io::ErrorKind::Unsupported.into())
+    } else {
+        rename_exclusive(from, to)
+    };
+    match result {
+        Err(error) if unsupported(&error) => copy_exclusive(from, to),
+        result => result,
+    }
+}
+
+/// True when the file system or kernel lacks an exclusive rename.
+fn unsupported(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    let codes = [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP];
+    #[cfg(windows)]
+    let codes = {
+        use windows_sys::Win32::Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        };
+        [
+            ERROR_INVALID_FUNCTION,
+            ERROR_INVALID_PARAMETER,
+            ERROR_NOT_SUPPORTED,
+        ]
+        .map(|c| c as i32)
+    };
+    #[cfg(not(any(unix, windows)))]
+    let codes: [i32; 0] = [];
+    error.kind() == io::ErrorKind::Unsupported
+        || error
+            .raw_os_error()
+            .is_some_and(|code| codes.contains(&code))
+}
+
+/// Create `to` and copy each slice with exclusive creation, then remove `from`.
+fn copy_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::create_dir(to)?;
+    let mut created = Vec::new();
+    let mut copy = || -> io::Result<()> {
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            let mut output = File::create_new(&target)?;
+            created.push(target);
+            io::copy(&mut File::open(entry.path())?, &mut output)?;
+            output.sync_all()?;
+        }
+        Ok(())
+    };
+    if let Err(error) = copy() {
+        for target in &created {
+            let _ = std::fs::remove_file(target);
+        }
+        let _ = std::fs::remove_dir(to);
+        return Err(error);
+    }
+    // The export is complete at `to`; a leftover staging folder holds only copies.
+    let _ = std::fs::remove_dir_all(from);
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::ErrorKind::InvalidInput.into())
+}
+
+#[cfg(target_os = "linux")]
+fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: Both paths are NUL-terminated and outlive the call.
+    let status = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: Both paths are NUL-terminated and outlive the call.
+    let status = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let wide = |path: &Path| -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let (from, to) = (wide(from), wide(to));
+    // Flags 0 omit MOVEFILE_REPLACE_EXISTING, so an existing destination fails.
+    // SAFETY: Both buffers are NUL-terminated UTF-16 and outlive the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]
+fn rename_exclusive(_from: &Path, _to: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// An event simulated at the publication step of one destination.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Hook {
+        /// Another process creates an empty folder at the destination.
+        Occupy,
+        /// The exclusive rename reports that it is not supported.
+        Unsupported,
+    }
+
+    static HOOKS: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
+
+    /// Register `hook` for the destination `path`.
+    pub(crate) fn add(path: &Path, hook: Hook) {
+        HOOKS.lock().unwrap().push((path.to_owned(), hook));
+    }
+
+    /// Apply the hooks for `path`; true when the exclusive rename should be unsupported.
+    pub(super) fn apply(path: &Path) -> bool {
+        let parent = |p: &Path| p.parent().and_then(|d| d.canonicalize().ok());
+        let hooks: Vec<Hook> = HOOKS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p.file_name() == path.file_name() && parent(p) == parent(path))
+            .map(|(_, hook)| *hook)
+            .collect();
+        if hooks.contains(&Hook::Occupy) {
+            std::fs::create_dir(path).unwrap();
+        }
+        hooks.contains(&Hook::Unsupported)
+    }
 }

@@ -162,9 +162,12 @@ together if needed. Each BM4D result or difference slice includes the run
 settings in its TIFF image description.
 
 The folder appears only when all slices are ready. Choose a new name
-outside the input folder. Existing folders, files and symbolic links are
-refused at the final check. An empty folder created after that check may
-be replaced. Cancellation or an incomplete write discards staged slices.
+outside the input folder. The save never replaces a folder, file or
+symbolic link at that name, even one created while the slices are written.
+Some file systems, such as exFAT and some network drives, cannot move a
+folder without risking replacement. There the GUI creates the new folder
+and copies the slices into it, so the folder appears before it is complete.
+Cancellation or an incomplete write discards staged slices.
 If publication fails, the error shows the visible recovery folder.
 **Details** includes both the requested and recovery paths.
 On Unix the finished folder inherits normal creation permissions and group
