@@ -9,8 +9,6 @@ so there ``None`` means ``step_size``. Every entry point rejects 0 with a
 ValueError.
 """
 
-import inspect
-
 import numpy as np
 import pytest
 
@@ -127,37 +125,6 @@ def test_explicit_search_step_is_used(mode, dim):
         )
 
 
-# --- 3D path: the stride each stack kernel gets ------------------------------
-#
-# The 3D path calls two stack kernels. These tests read the stride of each
-# call.
-
-STACK_KERNELS = ("bm3d_hard_thresholding_stack", "bm3d_wiener_filtering_stack")
-
-
-def record_stack_search_steps(monkeypatch):
-    """Wrap both stack kernels and record the search stride of each call.
-
-    The wrappers call through to the real kernels. A kernel binding uses
-    ``step_size`` when ``search_step`` is ``None`` or not passed.
-    """
-    seen = {name: [] for name in STACK_KERNELS}
-    for name in STACK_KERNELS:
-        real = getattr(bm3d_rust, name)
-
-        def spy(*args, _real=real, _name=name, **kwargs):
-            bound = inspect.signature(_real).bind(*args, **kwargs).arguments
-            search_step = bound.get("search_step")
-            seen[_name].append(
-                bound["step_size"] if search_step is None else search_step
-            )
-            return _real(*args, **kwargs)
-
-        monkeypatch.setattr(bm3d_rust, name, spy)
-    return seen
-
-
-# mode -> [(keyword arguments, stride both stack kernels must use)]
 STACK_SEARCH_STEPS = {
     "generic": [({}, 1), ({"step_size": 2}, 1), ({"search_step": 4}, 4)],
     "streak": [({}, 4), ({"step_size": 2}, 2), ({"search_step": 1}, 1)],
@@ -166,17 +133,14 @@ STACK_SEARCH_STEPS = {
 
 
 @pytest.mark.parametrize("mode", STACK_SEARCH_STEPS)
-def test_stack_path_gives_both_kernels_the_resolved_search_step(monkeypatch, mode):
-    seen = record_stack_search_steps(monkeypatch)
+def test_stack_search_step_per_mode(mode):
     image = noisy_step_edges(SHAPES["3d"])
     for kwargs, expected in STACK_SEARCH_STEPS[mode]:
-        for calls in seen.values():
-            calls.clear()
-        run(image, mode=mode, **kwargs)
-        assert seen == {name: [expected] for name in STACK_KERNELS}, (
-            f"3D {mode} with {kwargs}: the stack kernels got search strides {seen}, "
-            f"expected {expected} in both"
-        )
+        result = run(image, mode=mode, **kwargs)
+        explicit = dict(kwargs, search_step=expected)
+        np.testing.assert_array_equal(result, run(image, mode=mode, **explicit))
+        explicit["search_step"] = 1 if expected != 1 else 4
+        assert not np.array_equal(result, run(image, mode=mode, **explicit))
 
 
 ENTRY_POINTS = {

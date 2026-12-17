@@ -7,7 +7,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from scipy.ndimage import gaussian_filter1d
 
 from bm3dornl import __version__, bm3d_ring_artifact_removal, bm3d_rust
 
@@ -92,41 +91,6 @@ def config(api, mode):
     return cfg
 
 
-def native_stack(x, mode, sigma, search_step):
-    lo, hi = x.min(), x.max()
-    z = (x - lo) / (hi - lo)
-    maps = []
-    for plane in z:
-        rough = bm3d_rust.estimate_streak_profile_rust_f64(plane, 5.0, 1)
-        maps.append(np.abs(rough - gaussian_filter1d(rough, 20.0)) * 1.1)
-        if mode == 0:
-            plane -= bm3d_rust.estimate_streak_profile_rust_f64(plane, 3.0, 2)
-    psd = np.zeros((1, 1))
-    if mode == 0:
-        freq = np.arange(8)
-        profile = np.exp(-0.5 * (np.minimum(freq, 8 - freq) / 0.6) ** 2)
-        psd = np.tile(profile[:, None], (1, 8))
-    result = []
-    for plane, noise_map in zip(z, maps):
-        noisy = plane[None]
-        noise = sigma or bm3d_rust.estimate_noise_sigma_rust_f64(plane)
-        args = (psd, noise_map[None, None], noise)
-        kwargs = dict(
-            patch_size=8,
-            step_size=4,
-            search_window=24,
-            max_matches=16,
-            search_step=search_step or (4 if mode == 0 else 1),
-        )
-        pilot = bm3d_rust.bm3d_hard_thresholding_stack_f64(
-            noisy, noisy, *args, 2.7, **kwargs
-        )
-        result.append(
-            bm3d_rust.bm3d_wiener_filtering_stack_f64(noisy, pilot, *args, **kwargs)[0]
-        )
-    return np.array(result) * (hi - lo) + lo
-
-
 def reference(x, mode, sigma, step):
     name = "generic" if mode == 2 else "streak"
     kwargs = dict(sigma_random=sigma, search_step=step)
@@ -141,7 +105,23 @@ def reference(x, mode, sigma, step):
         return np.stack([multi(plane, **kwargs) for plane in x])
     if x.ndim == 2:
         return bm3d_rust.bm3d_ring_artifact_removal_2d_f64(x, name, **kwargs)
-    return native_stack(x, mode, sigma, step)
+    return bm3d_rust.filter_stack_f64(
+        x,
+        (x.min(), x.max()),
+        mode == 0,
+        sigma_random=sigma,
+        patch_size=8,
+        step_size=4,
+        search_window=24,
+        max_matches=16,
+        threshold=None,
+        streak_sigma_smooth=3.0,
+        streak_iterations=2,
+        sigma_map_smoothing=20.0,
+        streak_sigma_scale=1.1,
+        psd_width=0.6,
+        search_step=step or (4 if mode == 0 else 1),
+    )
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -252,10 +232,35 @@ def test_larger_config_preserves_extension(api):
     assert cfg.prefix.struct_size == ct.sizeof(Config)
     assert cfg.prefix.threshold == 3.5
     assert cfg.extra == 99
+    cfg.prefix.struct_size = ct.sizeof(cfg)
+    layout = Layout(1, 16, 48, 48, 0, 48, 0)
+    image = np.ones((16, 48), dtype=np.float32)
+    data = image.ctypes.data
+    assert (
+        api.bm3dornl_image_f32(ct.byref(cfg.prefix), layout, data, data, None, None)
+        == 0
+    )
+    assert cfg.extra == 99
+
+
+@pytest.mark.parametrize("kind", ["image", "stack"])
+def test_one_plane_in_place_ignores_plane_stride(api, kind):
+    cfg = config(api, 0)
+    run = getattr(api, f"bm3dornl_{kind}_f32")
+    src = np.random.default_rng(17).random((16, 48), dtype=np.float32)
+    expected = np.empty_like(src)
+    layout = Layout(1, 16, 48, 48, 0, 48, 768)
+    assert (
+        run(ct.byref(cfg), layout, src.ctypes.data, expected.ctypes.data, None, None)
+        == 0
+    )
+    assert run(ct.byref(cfg), layout, src.ctypes.data, src.ctypes.data, None, None) == 0
+    assert src.tobytes() == expected.tobytes()
 
 
 def test_c_api_errors(api):
     cfg = config(api, 0)
+    assert api.bm3dornl_abi_version() == 1
     assert api.bm3dornl_version().decode() == __version__
     assert api.bm3dornl_config_init(None, ct.sizeof(cfg), 0) == 1
     assert api.bm3dornl_config_init(ct.byref(cfg), ct.sizeof(cfg) - 1, 0) == 4

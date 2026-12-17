@@ -39,7 +39,9 @@ typedef struct {
     double filter_strength;
 } bm3dornl_config;
 
-/* Strides count elements. Columns are contiguous. Images have one plane. */
+#define BM3DORNL_CONFIG_V1_SIZE (offsetof(bm3dornl_config, filter_strength) + sizeof(double))
+
+/* Frozen by-value ABI 1 layout. Strides count elements. Columns are contiguous. */
 typedef struct {
     size_t planes;
     size_t rows;
@@ -53,12 +55,14 @@ typedef struct {
 /* Called synchronously at zero and after each plane. Return nonzero to cancel before the next plane. */
 typedef int32_t (*bm3dornl_progress)(size_t completed, size_t total, void *user);
 
+uint32_t bm3dornl_abi_version(void);
+
 /* Both strings are immutable and owned by the library. */
 const char *bm3dornl_version(void);
 const char *bm3dornl_status_string(int32_t status);
 int32_t bm3dornl_config_init(bm3dornl_config *config, size_t size, uint32_t mode);
 
-/* Borrow aligned, disjoint buffers for the call. Exact in-place use requires identical strides.
+/* Borrow aligned, disjoint buffers for the call. In-place use requires matching active strides.
    The callback and user pointer may be NULL. Callbacks must not throw or access the buffers. */
 int32_t bm3dornl_image_f32(const bm3dornl_config *config, bm3dornl_layout layout,
                            const float *input, float *output, bm3dornl_progress progress, void *user);

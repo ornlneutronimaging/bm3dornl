@@ -2,12 +2,10 @@
 """Denoising functions using Rust backend."""
 
 import numpy as np
-from scipy.ndimage import gaussian_filter1d
 from . import bm3d_rust
 from .bm3d_rust import estimate_streak_profile_rust
 
 DEFAULT_SINGLE_SCALE_THRESHOLD = 2.7
-# sigma_random at or below this value, in float32, is estimated from the data.
 AUTO_SIGMA_MAX = np.float32(1e-6)
 
 
@@ -216,10 +214,6 @@ def bm3d_ring_artifact_removal(
                 search_step=search_step,
             )
 
-    # =========================================================================
-    # 3D Case: Python-orchestrated batch processing
-    # =========================================================================
-
     # Resolve progress callback for 3D processing
     _progress_cb = None
     _progress_bar = None
@@ -285,28 +279,8 @@ def bm3d_ring_artifact_removal(
     d_min = float(sinogram.min())
     d_max = float(sinogram.max())
 
-    # --- Spatially Adaptive BM3D Setup Helpers ---
-    def compute_slice_map(slice_img):
-        streak_profile_rough = estimate_streak_profile(
-            slice_img, sigma_smooth=5.0, iterations=1
-        )
-        profile_smooth = gaussian_filter1d(streak_profile_rough, sigma_map_smoothing)
-        streak_signal = streak_profile_rough - profile_smooth
-        sigma_streak_1d = np.abs(streak_signal).astype(np.float32)
-        return np.tile(sigma_streak_1d * streak_sigma_scale, (slice_img.shape[0], 1))
-
-    # Prepare PSD (Shared)
-    sigma_psd = np.zeros((1, 1), dtype=np.float32)
-    if mode == "streak" and patch_size > 0:
-        if psd_width <= 0:
-            raise ValueError("psd_width must be > 0")
-        sigma_psd = np.zeros((patch_size, patch_size), dtype=np.float32)
-        y_coords = np.arange(patch_size)
-        freq_dist = np.minimum(y_coords, patch_size - y_coords)
-        psd_profile = np.exp(-0.5 * (freq_dist / psd_width) ** 2)
-        for x in range(patch_size):
-            sigma_psd[:, x] = psd_profile
-        sigma_psd = sigma_psd.astype(np.float32)
+    if mode == "streak" and psd_width <= 0:
+        raise ValueError("psd_width must be > 0")
 
     # Output allocation
     output_result = np.empty_like(sinogram)
@@ -316,7 +290,6 @@ def bm3d_ring_artifact_removal(
     # Validate sigma_map if provided (before creating progress bar)
     sigma_map_full = None
     map_is_off = False
-    auto_sigma = np.float32(sigma_random) <= AUTO_SIGMA_MAX
     if sigma_map is not None:
         sigma_map_full = np.ascontiguousarray(sigma_map, dtype=np.float32)
         if sigma_map_full.ndim != 3:
@@ -334,104 +307,42 @@ def bm3d_ring_artifact_removal(
     if _use_tqdm:
         _progress_bar = tqdm(total=n_slices, desc="BM3D", unit="slice")
 
-    def denoise_chunk(z, sigma_map_chunk, sigma, first_slice):
-        """Run both BM3D passes on `z` at one sigma; `first_slice` is its stack index."""
-        yhat_ht = bm3d_rust.bm3d_hard_thresholding_stack(
-            z,
-            z,
-            sigma_psd,
-            sigma_map_chunk,
-            sigma,
-            DEFAULT_SINGLE_SCALE_THRESHOLD if threshold is None else threshold,
-            patch_size,
-            step_size,
-            search_window,
-            max_matches,
-            search_step=search_step,
-        )
-
-        rust_cb = None
-        if _progress_bar is not None:
-
-            def rust_cb(current, total, _bar=_progress_bar):
-                _bar.update(1)
-        elif _progress_cb is not None:
-
-            def rust_cb(current, total, _cb=_progress_cb, _bs=first_slice, _n=n_slices):
-                _cb(_bs + current, _n)
-
-        return bm3d_rust.bm3d_wiener_filtering_stack(
-            z,
-            yhat_ht,
-            sigma_psd,
-            sigma_map_chunk,
-            sigma,
-            patch_size,
-            step_size,
-            search_window,
-            max_matches,
-            progress_callback=rust_cb,
-            search_step=search_step,
-        )
-
-    # Process in batches to control memory usage
     try:
         for i in range(0, n_slices, batch_size):
             end = min(i + batch_size, n_slices)
+            chunk_map = sigma_map_full
+            if chunk_map is not None and not map_is_off:
+                chunk_map = chunk_map[i:end]
 
-            # 1. Extract and Normalize Chunk
-            chunk = sinogram[i:end].astype(np.float32)
+            callback = None
+            if _progress_bar is not None:
 
-            z_chunk = chunk
-            # Normalize
-            if d_max > d_min:
-                z_chunk = (chunk - d_min) / (d_max - d_min)
+                def callback(done, total):
+                    _progress_bar.update(1)
+            elif _progress_cb is not None:
 
-            # 2. Sigma Map Chunk
-            if sigma_map_full is not None:
-                chunk_map = sigma_map_full if map_is_off else sigma_map_full[i:end]
-            else:
-                # Compute per slice
-                c_n, c_h, c_w = z_chunk.shape
-                chunk_map = np.zeros((c_n, c_h, c_w), dtype=np.float32)
-                for k in range(c_n):
-                    chunk_map[k] = compute_slice_map(z_chunk[k])
+                def callback(done, total, start=i):
+                    _progress_cb(start + done, n_slices)
 
-            chunk_map = np.ascontiguousarray(chunk_map, dtype=np.float32)
-
-            # 3. Streak Pre-Subtraction
-            if mode == "streak":
-                for k in range(z_chunk.shape[0]):
-                    prof = estimate_streak_profile(
-                        z_chunk[k],
-                        sigma_smooth=streak_sigma_smooth,
-                        iterations=streak_iterations,
-                    )
-                    corr = np.tile(prof, (z_chunk[k].shape[0], 1))
-                    z_chunk[k] -= corr
-
-            # 4. Run Rust Stack Processing
-            if auto_sigma:
-                yhat_final_chunk = np.empty_like(z_chunk)
-                for k in range(z_chunk.shape[0]):
-                    slice_k = np.ascontiguousarray(z_chunk[k : k + 1])
-                    sigma_k = float(bm3d_rust.estimate_noise_sigma_rust(slice_k[0]))
-                    map_k = chunk_map if map_is_off else chunk_map[k : k + 1]
-                    result = denoise_chunk(slice_k, map_k, sigma_k, i + k)
-                    yhat_final_chunk[k] = result[0]
-            else:
-                yhat_final_chunk = denoise_chunk(z_chunk, chunk_map, sigma_random, i)
-
-            # 5. Denormalize and Store
-            if d_max > d_min:
-                yhat_final_chunk = yhat_final_chunk * (d_max - d_min) + d_min
-
-            output_result[i:end] = yhat_final_chunk
-
-            # Clean up large temps
-            del z_chunk
-            del chunk_map
-            del yhat_final_chunk
+            output_result[i:end] = bm3d_rust.filter_stack(
+                np.ascontiguousarray(sinogram[i:end], dtype=np.float32),
+                (d_min, d_max),
+                mode == "streak",
+                sigma_random=sigma_random,
+                patch_size=patch_size,
+                step_size=step_size,
+                search_window=search_window,
+                max_matches=max_matches,
+                threshold=threshold,
+                streak_sigma_smooth=streak_sigma_smooth,
+                streak_iterations=streak_iterations,
+                sigma_map_smoothing=sigma_map_smoothing,
+                streak_sigma_scale=streak_sigma_scale,
+                psd_width=psd_width,
+                search_step=search_step,
+                sigma_map=chunk_map,
+                progress_callback=callback,
+            )
     finally:
         if _progress_bar is not None:
             _progress_bar.close()

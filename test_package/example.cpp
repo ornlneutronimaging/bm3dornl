@@ -34,6 +34,24 @@ int main() {
         std::fprintf(stderr, "%s\n", bm3dornl_status_string(status));
         return 1;
     }
+    constexpr size_t height = 3;
+    std::vector<float> projections(rows * height * cols);
+    for (size_t angle = 0; angle < rows; ++angle) {
+        for (size_t y = 0; y < height; ++y) {
+            std::copy_n(input.data() + angle * cols, cols,
+                        projections.data() + (angle * height + y) * cols);
+        }
+    }
+    const bm3dornl_layout stack{height, rows, cols, height * cols, cols, height * cols, cols};
+    status = bm3dornl_stack_f32(&cfg, stack, projections.data(), projections.data(), nullptr, nullptr);
+    if (status != BM3DORNL_OK) {
+        std::fprintf(stderr, "%s\n", bm3dornl_status_string(status));
+        return 1;
+    }
+    for (size_t y = 0; y < height; ++y) {
+        if (!(projections[y * cols + 15] > input[15])) return 1;
+    }
+
     std::printf("bm3dornl %s: %.6f -> %.6f\n", bm3dornl_version(), input[15], output[15]);
     return std::all_of(output.begin(), output.end(), [](float v) { return std::isfinite(v); })
            && output[15] > input[15] ? 0 : 1;

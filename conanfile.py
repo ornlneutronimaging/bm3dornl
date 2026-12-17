@@ -60,7 +60,7 @@ class Bm3dornl(ConanFile):
         self.cpp_info.set_property("cmake_find_mode", "none")
         self.cpp_info.builddirs = ["lib/cmake/bm3dornl"]
         self.cpp_info.libs = [
-            "bm3dornl.dll"
+            "bm3dornl_abi1.dll"
             if self.settings.os == "Windows" and self.options.shared
-            else "bm3dornl"
+            else "bm3dornl_abi1"
         ]

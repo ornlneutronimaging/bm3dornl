@@ -36,76 +36,31 @@ def test_default_equals_explicit_zero_for_multiscale():
     np.testing.assert_array_equal(default, explicit)
 
 
-def record_stack_kernels(monkeypatch):
-    """Replace the estimator and both stack kernels; return the recorded calls."""
-    calls = {"estimates": 0, "hard": [], "wiener": []}
-    estimates = iter([0.011, 0.022, 0.033, 0.044])
-
-    def fake_estimate(image):
-        assert image.ndim == 2
-        calls["estimates"] += 1
-        return next(estimates)
-
-    def fake_hard(noisy, pilot, psd, sigma_map, sigma, *args, **kwargs):
-        calls["hard"].append((noisy.shape[0], sigma))
-        return noisy.copy()
-
-    def fake_wiener(noisy, pilot, psd, sigma_map, sigma, *args, **kwargs):
-        calls["wiener"].append((noisy.shape[0], sigma))
-        callback = kwargs.get("progress_callback")
-        if callback is not None:
-            for k in range(noisy.shape[0]):
-                callback(k + 1, noisy.shape[0])
-        return noisy.copy()
-
-    monkeypatch.setattr(
-        bm3d_module.bm3d_rust, "estimate_noise_sigma_rust", fake_estimate
-    )
-    monkeypatch.setattr(
-        bm3d_module.bm3d_rust, "bm3d_hard_thresholding_stack", fake_hard
-    )
-    monkeypatch.setattr(
-        bm3d_module.bm3d_rust, "bm3d_wiener_filtering_stack", fake_wiener
-    )
-    return calls
-
-
-def test_stack_default_estimates_sigma_for_each_slice(monkeypatch):
-    calls = record_stack_kernels(monkeypatch)
+def test_stack_default_estimates_sigma_for_each_slice():
     stack = np.stack([structured_sinogram(s) for s in range(3)])
     progress = []
-
-    bm3d_ring_artifact_removal(
+    actual = bm3d_ring_artifact_removal(
         stack, batch_size=2, progress=lambda done, total: progress.append((done, total))
     )
-
-    assert calls["estimates"] == 3
-    assert calls["hard"] == [(1, 0.011), (1, 0.022), (1, 0.033)]
-    assert calls["wiener"] == calls["hard"]
     assert progress == [(1, 3), (2, 3), (3, 3)]
-
-
-def test_stack_estimates_on_the_normalized_streak_subtracted_slice(monkeypatch):
-    stack = np.stack([structured_sinogram(s) for s in range(2)])
-    seen = []
-    real_estimate = bm3d_module.bm3d_rust.estimate_noise_sigma_rust
-
-    def recording_estimate(image):
-        seen.append(image.copy())
-        return real_estimate(image)
-
-    monkeypatch.setattr(
-        bm3d_module.bm3d_rust, "estimate_noise_sigma_rust", recording_estimate
+    np.testing.assert_array_equal(
+        actual, bm3d_ring_artifact_removal(stack, batch_size=1)
     )
-    bm3d_ring_artifact_removal(stack)
 
+
+def test_stack_estimates_on_the_normalized_streak_subtracted_slice():
+    stack = np.stack([structured_sinogram(s) for s in range(3)])
     low, high = float(stack.min()), float(stack.max())
-    for image, slice_ in zip(seen, stack, strict=True):
-        normalized = (slice_ - low) / (high - low)
-        profile = bm3d_module.estimate_streak_profile(
-            normalized, sigma_smooth=3.0, iterations=2
-        )
-        np.testing.assert_allclose(image, normalized - profile, atol=1e-6)
+    actual = bm3d_ring_artifact_removal(stack)
+    estimates = []
+    for i, image in enumerate(stack):
+        normalized = (image - low) / (high - low)
+        profile = bm3d_module.estimate_streak_profile(normalized, 3.0, 2)
+        sigma = bm3d_module.bm3d_rust.estimate_noise_sigma_rust(normalized - profile)
+        estimates.append(sigma)
+        expected = bm3d_ring_artifact_removal(stack, sigma_random=sigma)
+        np.testing.assert_array_equal(actual[i], expected[i])
+    assert len(set(estimates)) == len(stack)
 
 
 def test_shared_sigma_map_serves_every_slice_and_batch():
@@ -126,11 +81,13 @@ def test_sigma_map_with_too_few_slices_is_rejected_for_any_batch_size():
             bm3d_ring_artifact_removal(stack, sigma_map=short, batch_size=batch_size)
 
 
-def test_stack_and_2d_agree_on_the_auto_cutoff(monkeypatch):
-    calls = record_stack_kernels(monkeypatch)
+def test_stack_and_2d_agree_on_the_auto_cutoff():
     stack = np.stack([structured_sinogram(s) for s in range(2)])
-    bm3d_ring_artifact_removal(stack, sigma_random=1.00000001e-6)
-    assert calls["estimates"] == 2
+    for data in (stack, stack[0]):
+        np.testing.assert_array_equal(
+            bm3d_ring_artifact_removal(data, sigma_random=1.00000001e-6),
+            bm3d_ring_artifact_removal(data),
+        )
 
 
 @pytest.mark.parametrize("shape", [(48, 64), (2, 48, 64)])
@@ -151,15 +108,13 @@ def test_nan_input_does_not_abort_the_default_stack_call():
     assert out.shape == stack.shape
 
 
-def test_stack_with_manual_sigma_does_not_estimate(monkeypatch):
-    calls = record_stack_kernels(monkeypatch)
+def test_stack_manual_sigma_is_independent_of_batch_size():
     stack = np.stack([structured_sinogram(s) for s in range(3)])
-
-    bm3d_ring_artifact_removal(stack, sigma_random=0.05, batch_size=2)
-
-    assert calls["estimates"] == 0
-    assert calls["hard"] == [(2, 0.05), (1, 0.05)]
-    assert calls["wiener"] == calls["hard"]
+    actual = bm3d_ring_artifact_removal(stack, sigma_random=0.05, batch_size=2)
+    np.testing.assert_array_equal(
+        actual, bm3d_ring_artifact_removal(stack, sigma_random=0.05, batch_size=1)
+    )
+    assert not np.array_equal(actual, bm3d_ring_artifact_removal(stack))
 
 
 def test_stack_default_improves_the_input_and_a_high_manual_sigma_damages_it():

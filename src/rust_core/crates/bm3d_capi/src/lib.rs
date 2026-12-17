@@ -1,5 +1,4 @@
-mod stack;
-
+use bm3d_core::stack::filter_stack_plane;
 use bm3d_core::{
     Bm3dConfig, Bm3dFloat, Bm3dPlans, MultiscaleConfig, RingRemovalMode,
     multiscale_bm3d_streak_removal_with_plans,
@@ -10,6 +9,8 @@ use std::ffi::{c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
+const ABI_VERSION: u32 = 1;
+const CONFIG_V1_SIZE: usize = std::mem::offset_of!(Config, filter_strength) + size_of::<f64>();
 const STREAK: u32 = 0;
 const MULTISCALE: u32 = 1;
 const GENERIC: u32 = 2;
@@ -53,6 +54,11 @@ pub struct Layout {
     input_plane_stride: usize,
     output_row_stride: usize,
     output_plane_stride: usize,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bm3dornl_abi_version() -> u32 {
+    ABI_VERSION
 }
 
 #[unsafe(no_mangle)]
@@ -101,7 +107,31 @@ fn check_pointer<T>(p: *const T) -> Result<(), i32> {
 pub unsafe extern "C" fn bm3dornl_config_init(config: *mut Config, size: usize, mode: u32) -> i32 {
     boundary(|| {
         check_pointer(config)?;
-        if size < size_of::<Config>() || !matches!(mode, STREAK | MULTISCALE | GENERIC) {
+        let defaults = Config::defaults(size, mode)?;
+        unsafe { copy_config_prefix(&defaults, config, defaults.struct_size) };
+        Ok(())
+    })
+}
+
+// Negotiate only complete field groups, leaving missing extensions at their defaults.
+fn config_size<T>(size: usize) -> Result<usize, i32> {
+    if size < CONFIG_V1_SIZE {
+        return Err(CONFIG);
+    }
+    Ok(if size >= size_of::<T>() {
+        size_of::<T>()
+    } else {
+        CONFIG_V1_SIZE
+    })
+}
+
+unsafe fn copy_config_prefix<T: Copy>(source: *const T, target: *mut T, size: usize) {
+    unsafe { ptr::copy_nonoverlapping(source.cast::<u8>(), target.cast::<u8>(), size) };
+}
+
+impl Config {
+    fn defaults(size: usize, mode: u32) -> Result<Self, i32> {
+        if !matches!(mode, STREAK | MULTISCALE | GENERIC) {
             return Err(CONFIG);
         }
         let multi = MultiscaleConfig::<f64>::default();
@@ -110,8 +140,8 @@ pub unsafe extern "C" fn bm3dornl_config_init(config: *mut Config, size: usize, 
         } else {
             Bm3dConfig::default()
         };
-        let defaults = Config {
-            struct_size: size_of::<Config>(),
+        Ok(Self {
+            struct_size: config_size::<Self>(size)?,
             mode,
             patch_size: base.patch_size as u32,
             step_size: base.step_size as u32,
@@ -124,13 +154,36 @@ pub unsafe extern "C" fn bm3dornl_config_init(config: *mut Config, size: usize, 
             sigma_random: base.sigma_random,
             threshold: base.threshold,
             filter_strength: multi.filter_strength,
-        };
-        unsafe { config.write(defaults) };
-        Ok(())
-    })
-}
+        })
+    }
 
-impl Config {
+    unsafe fn from_caller(cfg: *const Self) -> Result<Self, i32> {
+        check_pointer(cfg)?;
+        let size = unsafe { cfg.cast::<usize>().read() };
+        if size < CONFIG_V1_SIZE {
+            return Err(CONFIG);
+        }
+        let mode = unsafe { ptr::addr_of!((*cfg).mode).read() };
+        let mut config = Self::defaults(size, mode)?;
+        let supported = config.struct_size;
+        unsafe { copy_config_prefix(cfg, &mut config, supported) };
+        config.struct_size = supported;
+        Ok(config)
+    }
+
+    fn base<F: Bm3dFloat>(&self) -> Bm3dConfig<F> {
+        Bm3dConfig {
+            sigma_random: F::from_f64_c(self.sigma_random),
+            patch_size: self.patch_size as usize,
+            step_size: self.step_size as usize,
+            search_window: self.search_window as usize,
+            max_matches: self.max_matches as usize,
+            search_step: (self.search_step != 0).then_some(self.search_step as usize),
+            threshold: F::from_f64_c(self.threshold),
+            ..Default::default()
+        }
+    }
+
     fn resolve<F: Bm3dFloat>(
         &self,
         layout: Layout,
@@ -160,16 +213,7 @@ impl Config {
             threshold,
             debin_iterations: self.debin_iterations as usize,
             log_domain_input: self.log_domain_input == 1,
-            bm3d_config: Bm3dConfig {
-                sigma_random: F::from_f64_c(self.sigma_random),
-                patch_size: patch,
-                step_size: self.step_size as usize,
-                search_window: self.search_window as usize,
-                max_matches: self.max_matches as usize,
-                search_step: (self.search_step != 0).then_some(self.search_step as usize),
-                threshold,
-                ..Default::default()
-            },
+            bm3d_config: self.base(),
         };
         config.validate().map_err(|_| CONFIG)?;
         Ok((mode, config))
@@ -204,7 +248,7 @@ impl Layout {
         let output_end = self.end(output, self.output_row_stride, self.output_plane_stride)?;
         let identical = ptr::eq(input, output)
             && self.input_row_stride == self.output_row_stride
-            && self.input_plane_stride == self.output_plane_stride;
+            && (self.planes == 1 || self.input_plane_stride == self.output_plane_stride);
         if !identical && input.addr() < output_end && output.addr() < input_end {
             return Err(OVERLAP);
         }
@@ -228,12 +272,8 @@ impl<F: Bm3dFloat> Buffers<F> {
     ) -> Result<(), i32> {
         let l = self.layout;
         l.validate(self.input, self.output, stack)?;
-        check_pointer(cfg)?;
-        // Read only the size prefix until the caller's allocation covers ABI 1.
-        if unsafe { cfg.cast::<usize>().read() } < size_of::<Config>() {
-            return Err(CONFIG);
-        }
-        let (mode, settings) = unsafe { cfg.read() }.resolve::<F>(l)?;
+        let config = unsafe { Config::from_caller(cfg)? };
+        let (mode, settings) = config.resolve::<F>(l)?;
         let base = &settings.bm3d_config;
         let notify = |done| {
             if progress.is_some_and(|callback| callback(done, l.planes, user) != 0)
@@ -264,6 +304,8 @@ impl<F: Bm3dFloat> Buffers<F> {
                 }
             }
         }
+        let bounds = (lo.to_f64().unwrap(), hi.to_f64().unwrap());
+        let stack_config = config.base::<f64>();
         let plans = Bm3dPlans::new(base.patch_size, base.max_matches);
         for p in 0..l.planes {
             // Copy the entire plane before any writes so exact in-place calls are safe.
@@ -282,7 +324,7 @@ impl<F: Bm3dFloat> Buffers<F> {
                 if !(hi - lo).is_finite() {
                     return Err(NONFINITE);
                 }
-                stack::filter(image, lo, hi, mode, base, &plans)
+                filter_stack_plane(image, bounds, mode, &stack_config, None, &plans)
             } else {
                 bm3d_ring_artifact_removal_with_plans(image.view(), mode, base, &plans)
             }
@@ -376,6 +418,7 @@ mod tests {
             threshold: f64 => "double",
             filter_strength: f64 => "double"
         );
+        assert_eq!(size_of::<Layout>(), 7 * size_of::<usize>());
         record!(Layout, "bm3dornl_layout",
             planes: usize => "size_t",
             rows: usize => "size_t",
@@ -385,6 +428,38 @@ mod tests {
             output_row_stride: usize => "size_t",
             output_plane_stride: usize => "size_t"
         );
+    }
+
+    #[test]
+    fn abi_one_preserves_future_defaults() {
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Future {
+            prefix: Config,
+            extra: u64,
+        }
+
+        let size = config_size::<Future>(CONFIG_V1_SIZE).unwrap();
+        assert_eq!(size, CONFIG_V1_SIZE);
+        assert_eq!(
+            config_size::<Future>(size_of::<Future>()),
+            Ok(size_of::<Future>())
+        );
+        let mut caller = Future {
+            prefix: Config::defaults(CONFIG_V1_SIZE, STREAK).unwrap(),
+            extra: 99,
+        };
+        let mut future = Future {
+            prefix: Config::defaults(CONFIG_V1_SIZE, GENERIC).unwrap(),
+            extra: 42,
+        };
+        unsafe { copy_config_prefix(&future, &mut caller, size) };
+        assert_eq!(caller.extra, 99);
+        assert_eq!(caller.prefix.mode, GENERIC);
+        caller.prefix.threshold = 1.5;
+        unsafe { copy_config_prefix(&caller, &mut future, size) };
+        assert_eq!(future.extra, 42);
+        assert_eq!(future.prefix.threshold, 1.5);
     }
 
     #[test]
@@ -404,8 +479,19 @@ mod tests {
             }
         }
         check!(
-            STREAK, MULTISCALE, GENERIC, OK, POINTER, LAYOUT, OVERLAP, CONFIG, NONFINITE,
-            CANCELLED, FILTER, PANIC
+            ABI_VERSION,
+            STREAK,
+            MULTISCALE,
+            GENERIC,
+            OK,
+            POINTER,
+            LAYOUT,
+            OVERLAP,
+            CONFIG,
+            NONFINITE,
+            CANCELLED,
+            FILTER,
+            PANIC
         );
     }
 }

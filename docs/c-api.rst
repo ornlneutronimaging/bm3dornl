@@ -9,7 +9,9 @@ Build and link
 --------------
 
 Use a native 64-bit stable Rust toolchain, CMake 3.20 or newer and a C/C++
-compiler (MSVC on Windows). These commands install a release build in a
+compiler. On Windows use MSVC with its dynamic runtime (``/MD``). If set,
+``CARGO_BUILD_TARGET`` must match the native Rust host triple.
+These commands install a release build in a
 local prefix, then configure and run a separate consumer. In a Pixi checkout
 run them inside ``pixi shell``.
 
@@ -96,14 +98,19 @@ Layout and ownership
   Plane strides are ignored for addressing a single plane.
 * The caller owns all memory and keeps it alive for the synchronous call.
   Supply aligned, readable, finite input and writable output. Exact in-place
-  use requires identical base addresses and strides. Otherwise the address
+  use requires identical base addresses and row strides. Plane strides must
+  also agree when there are multiple planes. Otherwise the address
   spans, including padding between rows and planes, must be disjoint.
   Padding is untouched. A C pointer cannot convey allocation size or lifetime.
-* Independent calls may run concurrently with separate outputs. Internal
-  workers may run in parallel. The optional callback runs on the calling
+* Independent calls may run concurrently with separate outputs. When the
+  host program runs its own worker threads, set ``RAYON_NUM_THREADS``
+  before the first call to limit internal parallelism. A different thread
+  count can change the last bits of the results.
+* The optional callback runs on the calling
   thread at zero and after each completed plane. Return nonzero to stop
   before the next plane. The final notification cannot cancel a finished run.
-  Keep the user pointer valid, leave buffers alone and never throw across C.
+  Keep the user pointer valid and leave buffers alone. A C++ callback must
+  catch its own exceptions and return nonzero to request cancellation.
 * On cancellation, completed planes remain available. A processing error
   may also leave a completed prefix. Check the return code and call
   ``bm3dornl_status_string(status)`` for a static message.
@@ -131,7 +138,8 @@ and ``mode`` unchanged. The initializer reads the core defaults. See
   ``num_scales`` is -1 for automatic selection or 0 through 3. The positive
   ``filter_strength`` scales the threshold in the pyramid. Use a positive
   ``debin_iterations`` count. See :doc:`parameters` for noise units.
-* ``patch_size`` is 1 through 64 and must fit both axes. ``step_size`` is
+* ``patch_size`` is 1 through 64. A patch larger than either image
+  dimension returns ``BM3DORNL_CONFIG``. ``step_size`` is
   1 through the patch size. Use positive ``search_window`` and 1 through
   256 for ``max_matches``. ``search_step`` zero selects the mode default.
   ``threshold`` and ``sigma_random`` must be finite and nonnegative.
@@ -139,9 +147,13 @@ and ``mode`` unchanged. The initializer reads the core defaults. See
 ``bm3dornl_version()`` returns the immutable library release string.
 The Cargo workspace, CMake package and Conan recipe share this version.
 CMake version requests select compatible patches within one minor series.
-``BM3DORNL_ABI_VERSION`` identifies the binary interface independently.
-ABI 1 keeps the layout and function signatures fixed. Configuration fields
-may be appended. Pass the caller's structure size to initialization. The
-library writes the supported prefix and records its size. Future libraries
-must accept the ABI 1 prefix and default missing fields. Breaking changes
-require a new ABI version.
+
+Compare ``bm3dornl_abi_version()`` with ``BM3DORNL_ABI_VERSION`` to check
+the binary interface. ABI 1 uses ``libbm3dornl_abi1.so`` on Linux,
+``libbm3dornl_abi1.dylib`` on macOS and ``bm3dornl_abi1.dll`` on Windows.
+The by-value ``bm3dornl_layout`` structure and function signatures are frozen.
+Breaking changes require a new ABI number and runtime name.
+
+Configuration fields may be appended. Pass the caller's structure size to
+initialization. The library writes the supported prefix and records its size.
+The minimum is ``BM3DORNL_CONFIG_V1_SIZE``. Missing fields take their defaults.
