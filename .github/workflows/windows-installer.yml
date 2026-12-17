@@ -1,0 +1,35 @@
+name: Windows installer
+
+on:
+  pull_request:
+    branches: [main, next, qa]
+    paths:
+      - .github/scripts/windows-installer.*
+      - .github/workflows/gui.yml
+      - .github/workflows/windows-gui.yml
+      - .github/workflows/windows-installer.yml
+      - resources/bm3dornl.ico
+      - LICENSE
+
+permissions:
+  contents: read
+
+jobs:
+  windows-installer:
+    name: Check installer (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compile and test installer with a native fixture
+        shell: pwsh
+        run: |
+          Copy-Item "$env:SystemRoot/System32/whoami.exe" bm3dornl-gui.exe
+          ./.github/scripts/windows-installer.ps1 -Arch ${{ matrix.arch }} -OutputName "bm3dornl-${{ matrix.arch }}-setup.exe"

@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $setup = Join-Path $env:RUNNER_TEMP 'nsis-3.13-setup.exe'
 $tools = Join-Path $env:RUNNER_TEMP 'nsis'
 $url = 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13-setup.exe'
-Invoke-WebRequest $url -OutFile $setup
+Invoke-WebRequest $url -OutFile $setup -TimeoutSec 60 -MaximumRetryCount 3 -RetryIntervalSec 5
 if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne 'DB9A1038BBC0E53FEF24F423FD609979BD578E942F1BE1198DB186D1C42652A3') {
     throw 'NSIS installer digest mismatch'
 }
@@ -56,12 +56,21 @@ Remove-Item -LiteralPath $shortcut
 Test-SetupExit $installer $true
 if (!(Test-Path $shortcut) -or $shell.CreateShortcut($shortcut).TargetPath -ne $exe) { throw 'Wrong shortcut' }
 if ((Get-ItemProperty $key).UninstallString -ne ('"' + $uninstaller + '"')) { throw 'Invalid uninstall command' }
+Remove-Item -LiteralPath $uninstaller
+Test-SetupExit $installer $true
+if (!(Test-Path $uninstaller)) { throw 'Uninstaller repair failed' }
+Remove-Item -LiteralPath $exe, $uninstaller, "$dir\LICENSE.txt"
+Remove-Item -LiteralPath $dir
+Test-SetupExit $installer $true
+if (!(Test-Path $exe) -or !(Test-Path $uninstaller)) { throw 'Missing folder repair failed' }
 Set-Content $keep 'keep'
 $license = Join-Path $dir 'LICENSE.txt'
 Set-Content $license 'upgrade marker'
 $handle = [IO.File]::Open($exe, 'Open', 'Read', 'None')
 try {
     Test-SetupExit $installer $false
+    Test-SetupExit $uninstaller $false
+    if (!(Test-Path $shortcut) -or !(Test-Path $key)) { throw 'Locked uninstall changed registration' }
     if ((Get-Content $license) -ne 'upgrade marker') { throw 'Locked upgrade changed files' }
 } finally { $handle.Dispose() }
 Test-SetupExit $installer $true

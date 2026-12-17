@@ -23,7 +23,8 @@ processor. Both options below work without administrator rights.
 * **Installer** (releases after 0.14.0). Run
   ``bm3dornl-<version>-windows-<arch>-setup.exe``. It installs in
   ``%LOCALAPPDATA%\Programs\BM3DORNL`` for your account. Open **BM3DORNL**
-  from Start. To remove it, close the app and choose **Settings → Apps →
+  from Start. To upgrade, close the app and run the newer installer.
+  To remove it, close the app and choose **Settings → Apps →
   Installed apps → BM3DORNL → Uninstall**.
 * **Portable zip** (releases after 0.12.1). Use **Extract All** on
   ``bm3dornl-<version>-windows-<arch>.zip``, open the extracted folder and

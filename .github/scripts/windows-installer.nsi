@@ -51,7 +51,7 @@ FunctionEnd
         ${If} $1 != 0
             ${IPersistFile::Load} $1 '("$SMPROGRAMS\${APP}.lnk",0).r2'
             ${If} $2 == 0
-                ${IShellLink::GetPath} $0 '(.r4,${NSIS_MAX_STRLEN},0,0).r2'
+                ${IShellLink::GetPath} $0 '(.r4,${NSIS_MAX_STRLEN},0,4).r2'
             ${EndIf}
             ${IUnknown::Release} $1 ""
         ${EndIf}
@@ -65,14 +65,20 @@ FunctionEnd
     Abort
 !macroend
 
+!macro CheckProgram
+    ${If} ${FileExists} "$INSTDIR\bm3dornl.exe"
+        System::Call 'kernel32::CreateFileW(w "$INSTDIR\bm3dornl.exe", i 0x40010000, i 0, p 0, i 3, i 0, p 0) p.r0'
+        ${If} $0 = -1
+            !insertmacro StopWith "Close BM3DORNL and check that the program file is writable before retrying."
+        ${EndIf}
+        System::Call 'kernel32::CloseHandle(p r0)'
+    ${EndIf}
+!macroend
+
 Section
     SetShellVarContext current
     ReadRegStr $5 HKCU "${UNINSTALL_KEY}" "UninstallString"
-    ${If} $5 == '"$INSTDIR\Uninstall.exe"'
-        ${IfNot} ${FileExists} "$INSTDIR\Uninstall.exe"
-            !insertmacro StopWith "Cannot verify the existing BM3DORNL installation."
-        ${EndIf}
-    ${Else}
+    ${If} $5 != '"$INSTDIR\Uninstall.exe"'
         ${If} $5 != ""
             !insertmacro StopWith "Remove the existing BM3DORNL installation before continuing."
         ${EndIf}
@@ -89,31 +95,31 @@ Section
             !insertmacro StopWith "Another Start menu shortcut uses the name BM3DORNL."
         ${EndIf}
     ${EndIf}
-    ${If} ${FileExists} "$INSTDIR\bm3dornl.exe"
-        System::Call 'kernel32::CreateFileW(w "$INSTDIR\bm3dornl.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
-        ${If} $0 == -1
-            !insertmacro StopWith "Close BM3DORNL and run setup again."
-        ${EndIf}
-        System::Call 'kernel32::CloseHandle(p r0)'
-    ${EndIf}
+    !insertmacro CheckProgram
     ClearErrors
     SetOutPath "$INSTDIR"
-    IfErrors 0 +2
-    Abort "Cannot create the installation folder at $INSTDIR."
-    File /oname=bm3dornl.exe "bm3dornl-gui.exe"
-    File /oname=LICENSE.txt "LICENSE"
-    WriteUninstaller "$INSTDIR\Uninstall.exe"
-    IfErrors 0 +2
-    Abort "Could not write the uninstaller to $INSTDIR."
-    CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\bm3dornl.exe"
+    ${If} ${Errors}
+        !insertmacro StopWith "Cannot create the installation folder at $INSTDIR."
+    ${EndIf}
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\bm3dornl.exe"
-    WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-    IfErrors 0 +2
-    Abort "Setup could not complete. Close BM3DORNL and run setup again."
+    ${If} ${Errors}
+        !insertmacro StopWith "Could not write the uninstall registry entry."
+    ${EndIf}
+    WriteUninstaller "$INSTDIR\Uninstall.exe"
+    ${If} ${Errors}
+        !insertmacro StopWith "Could not write the uninstaller to $INSTDIR."
+    ${EndIf}
+    File /oname=bm3dornl.exe "bm3dornl-gui.exe"
+    File /oname=LICENSE.txt "LICENSE"
+    CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\bm3dornl.exe"
+    ${If} ${Errors}
+        !insertmacro StopWith "Could not create the BM3DORNL Start menu shortcut."
+    ${EndIf}
 SectionEnd
 
 Section "Uninstall"
@@ -122,29 +128,38 @@ Section "Uninstall"
     ${If} $5 != '"$INSTDIR\Uninstall.exe"'
         !insertmacro StopWith "Cannot verify this installation. Run the registered uninstaller."
     ${EndIf}
+    !insertmacro CheckProgram
+    ClearErrors
+    ${If} ${FileExists} "$INSTDIR\bm3dornl.exe"
+        Delete "$INSTDIR\bm3dornl.exe"
+        ${If} ${Errors}
+            !insertmacro StopWith "Could not remove bm3dornl.exe. Close BM3DORNL and retry."
+        ${EndIf}
+    ${EndIf}
+    ${If} ${FileExists} "$INSTDIR\LICENSE.txt"
+        Delete "$INSTDIR\LICENSE.txt"
+        ${If} ${Errors}
+            !insertmacro StopWith "Could not remove LICENSE.txt. Close the file and retry."
+        ${EndIf}
+    ${EndIf}
     ${If} ${FileExists} "$SMPROGRAMS\${APP}.lnk"
         !insertmacro CheckShortcut
         ${If} $4 == "$INSTDIR\bm3dornl.exe"
             ClearErrors
             Delete "$SMPROGRAMS\${APP}.lnk"
-            IfErrors retry
+            ${If} ${Errors}
+                !insertmacro StopWith "Could not remove the BM3DORNL Start menu shortcut."
+            ${EndIf}
         ${EndIf}
     ${EndIf}
     ClearErrors
-    ${If} ${FileExists} "$INSTDIR\bm3dornl.exe"
-        Delete "$INSTDIR\bm3dornl.exe"
-        IfErrors retry
-    ${EndIf}
-    ${If} ${FileExists} "$INSTDIR\LICENSE.txt"
-        Delete "$INSTDIR\LICENSE.txt"
-        IfErrors retry
+    DeleteRegKey HKCU "${UNINSTALL_KEY}"
+    ${If} ${Errors}
+        !insertmacro StopWith "Could not remove the uninstall registry entry."
     ${EndIf}
     Delete "$INSTDIR\Uninstall.exe"
-    IfErrors retry
-    DeleteRegKey HKCU "${UNINSTALL_KEY}"
+    ${If} ${Errors}
+        !insertmacro StopWith "Could not remove the uninstaller at $INSTDIR\Uninstall.exe."
+    ${EndIf}
     RMDir "$INSTDIR"
-    Goto done
-retry:
-    !insertmacro StopWith "Close BM3DORNL and any open installation files, then retry removal."
-done:
 SectionEnd
