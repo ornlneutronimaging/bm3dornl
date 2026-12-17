@@ -12,11 +12,14 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
     let parent = path.parent().ok_or("Missing output directory.")?;
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o777));
     let staging = builder
         .prefix(".bm3dornl-")
         .tempdir_in(parent)
         .map_err(|e| format!("Cannot create the sequence folder. {e}"))?;
+    #[cfg(unix)]
+    let permissions = private_mode(staging.path())
+        .map_err(|e| format!("Cannot prepare the sequence folder. {e}"))?;
     let digits = (count - 1).to_string().len().max(6);
     let big = should_use_bigtiff((1, height, width));
     planes.write(|index, page| {
@@ -42,24 +45,34 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
     if planes.progress.cancel.load(Ordering::Relaxed) {
         return Ok(ExportStatus::Cancelled);
     }
-    publish(staging.path(), path)
-        .map_err(|e| format!("Cannot publish the sequence. Choose a new folder name. {e}"))?;
-    let _ = staging.keep();
-    Ok(ExportStatus::Saved(path.to_owned()))
+    let saved = staging.keep();
+    let publish = || -> std::io::Result<()> {
+        #[cfg(unix)]
+        std::fs::set_permissions(&saved, permissions)?;
+        match path.symlink_metadata() {
+            Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        std::fs::rename(&saved, path)
+    };
+    match publish() {
+        Ok(()) => Ok(ExportStatus::Saved(path.to_owned())),
+        Err(error) => Ok(ExportStatus::Retained {
+            saved,
+            error: error.to_string(),
+        }),
+    }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn publish(from: &Path, to: &Path) -> std::io::Result<()> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
-}
-
-#[cfg(windows)]
-fn publish(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::rename(from, to)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn publish(_: &Path, _: &Path) -> std::io::Result<()> {
-    Err(std::io::ErrorKind::Unsupported.into())
+#[cfg(unix)]
+fn private_mode(path: &Path) -> std::io::Result<std::fs::Permissions> {
+    use std::os::unix::fs::PermissionsExt;
+    let permissions = path.metadata()?.permissions();
+    // Preserve setgid so slices inherit the shared directory's group.
+    std::fs::set_permissions(
+        path,
+        std::fs::Permissions::from_mode(0o700 | (permissions.mode() & 0o2000)),
+    )?;
+    Ok(permissions)
 }

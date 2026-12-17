@@ -64,6 +64,7 @@ impl SaveFormat {
 pub enum ExportStatus {
     Saved(PathBuf),
     Cancelled,
+    Retained { saved: PathBuf, error: String },
     Conflict { requested: PathBuf, saved: PathBuf },
 }
 

@@ -91,6 +91,9 @@ impl SaveDialog {
                         SaveState::Completed { path }
                     }
                     Ok(ExportStatus::Cancelled) => SaveState::Idle,
+                    Ok(ExportStatus::Retained {saved,error}) => SaveState::Error(
+                        ErrorNotice::new("Could not publish the TIFF sequence.", format!("All slices are in {}. Move this folder to the desired location.",saved.display())).with_details(error)
+                    ),
                     Ok(ExportStatus::Conflict { requested, saved }) => SaveState::Error(
                         ErrorNotice::new(
                             "The destination changed during export. Your export was saved separately.",

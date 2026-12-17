@@ -394,6 +394,25 @@ fn read_only_umask_applies_after_encoding() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let volume = Volume3D::new(Array3::zeros((3, 4, 5)));
+    let folder = dir.path().join("slices");
+    let regular = dir.path().join("regular");
+    std::fs::create_dir(&regular).unwrap();
+    let req = difference(folder.clone(), SaveFormat::Sequence);
+    assert_eq!(
+        export(req, &volume, Some(&volume), &Progress::default()).unwrap(),
+        ExportStatus::Saved(folder.clone())
+    );
+    use std::os::unix::fs::MetadataExt;
+    let actual = folder.metadata().unwrap();
+    let expected = regular.metadata().unwrap();
+    assert_eq!(
+        (actual.mode(), actual.gid()),
+        (expected.mode(), expected.gid())
+    );
+    assert_eq!(actual.mode() & 0o777, 0o555);
+    for path in [folder, regular] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     for format in [SaveFormat::Tiff, SaveFormat::Hdf5] {
         let path = dir.path().join(format.extension());
         let result = export(
@@ -653,7 +672,7 @@ fn sequence_refuses_existing_destinations_and_input_aliases() {
 }
 
 #[test]
-fn sequence_cancel_late_conflict_and_partial_failure_leave_no_slices() {
+fn sequence_retains_only_complete_exports_on_late_conflict() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("slices");
     let request = || {
@@ -685,9 +704,22 @@ fn sequence_cancel_late_conflict_and_partial_failure_leave_no_slices() {
     let req = request();
     std::fs::create_dir(&path).unwrap();
     let input = Volume3D::new(Array3::zeros((2, 3, 4)));
-    assert!(export(req, &input, None, &Progress::default()).is_err());
+    let ExportStatus::Retained { saved, error } =
+        export(req, &input, None, &Progress::default()).unwrap()
+    else {
+        panic!("Missing recovery path")
+    };
+    assert!(!error.is_empty());
     assert_eq!(path.read_dir().unwrap().count(), 0);
-    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+    for i in 0..2 {
+        assert_eq!(
+            load_tiff_stack(&saved.join(format!("slice_{i:06}.tif")))
+                .unwrap()
+                .original_shape(),
+            [1, 3, 4]
+        );
+    }
 }
 
 #[test]

@@ -155,8 +155,11 @@ settings in its TIFF image description.
 
 The folder appears only when all slices are ready. Choose a new name
 outside the input folder. Existing folders, files and symbolic links are
-refused, including destinations that appear during export. Cancelling or
-an error discards the staged sequence. Single-file saves and launcher
+refused at the final check. An empty folder created after that check may
+be replaced. Cancellation or an incomplete write discards staged slices.
+If publication fails, the error shows where to find the complete sequence.
+On Unix the finished folder inherits normal creation permissions and group
+rules from its parent. Single-file saves and launcher
 returns also reject overwriting an input file.
 
 **Save** writes in the background and counts planes. **Difference** subtracts
