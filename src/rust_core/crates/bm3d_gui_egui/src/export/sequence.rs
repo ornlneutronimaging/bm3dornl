@@ -197,24 +197,20 @@ mod stage {
         if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o777) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-        // SAFETY: `stat` is writable and `name` is NUL-terminated.
-        let status = unsafe {
-            libc::fstatat(
-                dir.as_raw_fd(),
-                name.as_ptr(),
-                stat.as_mut_ptr(),
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `name` is NUL-terminated and `dir` is an open descriptor.
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+        let mode = if fd < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            // SAFETY: `fd` is a new descriptor that nothing else owns.
+            unsafe { File::from_raw_fd(fd) }
+                .metadata()
+                .map(|meta| meta.mode() & 0o7777)
         };
-        let error = io::Error::last_os_error();
         // SAFETY: `name` is NUL-terminated and `dir` is an open descriptor.
         unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
-        if status != 0 {
-            return Err(error);
-        }
-        // SAFETY: fstatat succeeded and filled `stat`.
-        Ok(u32::from(unsafe { stat.assume_init() }.st_mode) & 0o7777)
+        mode
     }
 }
 
