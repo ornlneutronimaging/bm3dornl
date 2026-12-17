@@ -1,5 +1,4 @@
 use super::{ExportStatus, Outcome, Planes, Progress, Volume3D, encode_tiff, should_use_bigtiff};
-use crate::data::FileId;
 use ndarray::Axis;
 use std::fs::File;
 use std::io;
@@ -8,6 +7,9 @@ use std::sync::atomic::Ordering;
 
 /// Advice ending the error for a slice name that an HDF5 input reserves.
 pub(crate) const SLICE_ADVICE: &str = "Save a single TIFF or HDF5 file instead.";
+
+/// Start of the error when the drive has no exclusive folder move.
+pub(crate) const UNSAFE_DRIVE: &str = "This drive cannot publish the folder safely.";
 
 pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Outcome {
     let (count, height, width) = planes.data.dim();
@@ -57,18 +59,35 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
         return Ok(ExportStatus::Cancelled);
     }
     let saved = staging.keep();
-    let publish = || -> std::io::Result<()> {
-        #[cfg(unix)]
-        std::fs::set_permissions(&saved, permissions)?;
-        publish(&saved, path)
-    };
-    match publish() {
-        Ok(()) => Ok(ExportStatus::Saved(path.to_owned())),
+    // The stage stays owner-only; the handle applies final permissions after the move.
+    #[cfg(unix)]
+    let folder = File::open(&saved);
+    match publish(&saved, path) {
+        Ok(()) => {
+            #[cfg(unix)]
+            folder
+                .and_then(|folder| folder.set_permissions(permissions))
+                .map_err(|e| {
+                    format!(
+                        "The sequence is in {}, but its permissions cannot be set. {e}",
+                        path.display()
+                    )
+                })?;
+            Ok(ExportStatus::Saved(path.to_owned()))
+        }
         Err(error) if !saved.symlink_metadata().is_ok_and(|meta| meta.is_dir()) => Err(format!(
             "Cannot publish the sequence or find its staging folder. {error}\nRequested path: {}\nStaging folder: {}",
             path.display(),
             saved.display()
         )),
+        Err(error) if unsupported(&error) => Ok(ExportStatus::Retained {
+            saved: saved.clone(),
+            error: format!(
+                "{UNSAFE_DRIVE} The slices are saved in {}. Rename it yourself.\nRequested path: {}\n{error}",
+                saved.display(),
+                path.display()
+            ),
+        }),
         Err(error) => Ok(ExportStatus::Retained {
             saved: saved.clone(),
             error: format!(
@@ -99,27 +118,10 @@ fn private_mode(path: &Path) -> std::io::Result<std::fs::Permissions> {
 /// Move the staged folder to `to`, failing if any entry exists there.
 fn publish(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(test)]
-    let simulated = hooks::apply(to);
-    #[cfg(not(test))]
-    let simulated = false;
-    let result = if simulated {
-        Err(io::ErrorKind::Unsupported.into())
-    } else {
-        rename_exclusive(from, to)
-    };
-    match result {
-        Err(error) if unsupported(&error) => {
-            // Owner write lets the stage be removed after the copy.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = from.metadata()?.permissions().mode() & 0o7777;
-                std::fs::set_permissions(from, std::fs::Permissions::from_mode(mode | 0o700))?;
-            }
-            copy_exclusive(from, to)
-        }
-        result => result,
+    if hooks::apply(to) {
+        return Err(io::ErrorKind::Unsupported.into());
     }
+    rename_exclusive(from, to)
 }
 
 /// True when the file system or kernel lacks an exclusive rename.
@@ -144,49 +146,6 @@ fn unsupported(error: &io::Error) -> bool {
         || error
             .raw_os_error()
             .is_some_and(|code| codes.contains(&code))
-}
-
-/// Create `to` and copy each slice with exclusive creation, then remove `from`.
-///
-/// On failure nothing at `to` is removed, and `from` keeps the complete export.
-fn copy_exclusive(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::create_dir(to)?;
-    let copy = || -> io::Result<()> {
-        #[cfg(unix)]
-        let mode = private_mode(to)?;
-        let mut written = Vec::new();
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
-            let target = to.join(entry.file_name());
-            let mut output = File::create_new(&target)?;
-            io::copy(&mut File::open(entry.path())?, &mut output)?;
-            output.sync_all()?;
-            written.push((target, FileId::read(&output)?));
-            #[cfg(test)]
-            hooks::interfere(from, to, &written);
-        }
-        // Another program can replace a slice after it is written.
-        for (target, id) in &written {
-            if FileId::read(&File::open(target)?)? != *id {
-                return Err(io::Error::other(format!(
-                    "{} changed during publication.",
-                    target.display()
-                )));
-            }
-        }
-        #[cfg(unix)]
-        std::fs::set_permissions(to, mode)?;
-        Ok(())
-    };
-    copy().map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("{error}\n{} may hold a partial copy.", to.display()),
-        )
-    })?;
-    // The export is complete at `to`; a leftover staging folder holds only copies.
-    let _ = std::fs::remove_dir_all(from);
-    Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
@@ -265,10 +224,6 @@ pub(crate) mod hooks {
         Occupy,
         /// The exclusive rename reports that it is not supported.
         Unsupported,
-        /// Another program replaces the first copied slice.
-        Replace,
-        /// Another program replaces the first copied slice and takes the other names.
-        Collide,
     }
 
     static HOOKS: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
@@ -278,41 +233,19 @@ pub(crate) mod hooks {
         HOOKS.lock().unwrap().push((path.to_owned(), hook));
     }
 
-    fn registered(path: &Path) -> Vec<Hook> {
+    /// Apply the hooks for `path`; true when the exclusive rename should be unsupported.
+    pub(super) fn apply(path: &Path) -> bool {
         let parent = |p: &Path| p.parent().and_then(|d| d.canonicalize().ok());
-        HOOKS
+        let hooks: Vec<Hook> = HOOKS
             .lock()
             .unwrap()
             .iter()
             .filter(|(p, _)| p.file_name() == path.file_name() && parent(p) == parent(path))
             .map(|(_, hook)| *hook)
-            .collect()
-    }
-
-    /// Apply the hooks for `path`; true when the exclusive rename should be unsupported.
-    pub(super) fn apply(path: &Path) -> bool {
-        let hooks = registered(path);
+            .collect();
         if hooks.contains(&Hook::Occupy) {
             std::fs::create_dir(path).unwrap();
         }
         hooks.contains(&Hook::Unsupported)
-    }
-
-    /// Apply `Replace` or `Collide` once the first slice is copied to `to`.
-    pub(super) fn interfere(from: &Path, to: &Path, written: &[(PathBuf, super::FileId)]) {
-        let hooks = registered(to);
-        let [(first, _)] = written else { return };
-        if hooks.contains(&Hook::Replace) || hooks.contains(&Hook::Collide) {
-            std::fs::remove_file(first).unwrap();
-            std::fs::write(first, b"foreign").unwrap();
-        }
-        if hooks.contains(&Hook::Collide) {
-            for entry in std::fs::read_dir(from).unwrap() {
-                let target = to.join(entry.unwrap().file_name());
-                if &target != first {
-                    std::fs::write(target, b"foreign").unwrap();
-                }
-            }
-        }
     }
 }

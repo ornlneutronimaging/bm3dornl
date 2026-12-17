@@ -410,21 +410,7 @@ fn read_only_umask_applies_after_encoding() {
         (expected.mode(), expected.gid())
     );
     assert_eq!(actual.mode() & 0o777, 0o555);
-    let copied = dir.path().join("copied");
-    super::sequence::hooks::add(&copied, super::sequence::hooks::Hook::Unsupported);
-    let req = difference(copied.clone(), SaveFormat::Sequence);
-    assert_eq!(
-        export(req, &volume, Some(&volume), &Progress::default()).unwrap(),
-        ExportStatus::Saved(copied.clone())
-    );
-    let actual = copied.metadata().unwrap();
-    assert_eq!(
-        (actual.mode(), actual.gid()),
-        (expected.mode(), expected.gid())
-    );
-    assert_eq!(copied.read_dir().unwrap().count(), 3);
-    assert_eq!(dir.path().read_dir().unwrap().count(), 3);
-    for path in [folder, regular, copied] {
+    for path in [folder, regular] {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     for format in [SaveFormat::Tiff, SaveFormat::Hdf5] {
@@ -1415,58 +1401,67 @@ fn sequence_publication_never_replaces_a_destination_that_appears() {
 }
 
 #[test]
-fn unsupported_exclusive_rename_copies_slices_into_a_new_folder() {
+fn unsupported_drive_keeps_every_slice_and_leaves_the_destination_alone() {
     use super::sequence::hooks::{self, Hook};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("slices");
     hooks::add(&path, Hook::Unsupported);
     let input = Volume3D::new(Array3::from_elem((2, 3, 4), 0.5));
     let req = difference(path.clone(), SaveFormat::Sequence);
-    assert_eq!(
-        export(req, &input, Some(&input), &Progress::default()).unwrap(),
-        ExportStatus::Saved(path.clone())
-    );
+    let ExportStatus::Retained { saved, error } =
+        export(req, &input, Some(&input), &Progress::default()).unwrap()
+    else {
+        panic!("Missing recovery path")
+    };
+    assert!(error.starts_with(super::UNSAFE_DRIVE), "{error}");
+    assert!(error.contains(&*saved.to_string_lossy()));
+    assert!(path.symlink_metadata().is_err());
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     for i in 0..2 {
         assert_eq!(
-            load_tiff_stack(&path.join(format!("slice_{i:06}.tif")))
+            load_tiff_stack(&saved.join(format!("slice_{i:06}.tif")))
                 .unwrap()
                 .original_shape(),
             [1, 3, 4]
         );
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(saved.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
 }
 
+#[cfg(unix)]
 #[test]
-fn failed_copy_fallback_keeps_foreign_files_and_the_staged_export() {
+fn stage_stays_private_under_a_setgid_parent() {
     use super::sequence::hooks::{self, Hook};
-    for (hook, foreign) in [(Hook::Replace, 1), (Hook::Collide, 2)] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("slices");
-        hooks::add(&path, Hook::Unsupported);
-        hooks::add(&path, hook);
-        let input = Volume3D::new(Array3::from_elem((2, 3, 4), 0.5));
-        let req = difference(path.clone(), SaveFormat::Sequence);
-        let ExportStatus::Retained { saved, error } =
-            export(req, &input, Some(&input), &Progress::default()).unwrap()
-        else {
-            panic!("Missing recovery path")
-        };
-        assert!(error.contains("partial copy"), "{error}");
-        let found = path
-            .read_dir()
-            .unwrap()
-            .filter(|entry| std::fs::read(entry.as_ref().unwrap().path()).unwrap() == b"foreign")
-            .count();
-        assert_eq!(found, foreign);
-        assert_eq!(path.read_dir().unwrap().count(), 2);
-        for i in 0..2 {
-            assert_eq!(
-                load_tiff_stack(&saved.join(format!("slice_{i:06}.tif")))
-                    .unwrap()
-                    .original_shape(),
-                [1, 3, 4]
-            );
-        }
-    }
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o2775)).unwrap();
+    let input = Volume3D::new(Array3::zeros((2, 3, 4)));
+    let path = dir.path().join("slices");
+    hooks::add(&path, Hook::Occupy);
+    let req = difference(path.clone(), SaveFormat::Sequence);
+    let ExportStatus::Retained { saved, .. } =
+        export(req, &input, Some(&input), &Progress::default()).unwrap()
+    else {
+        panic!("Missing recovery path")
+    };
+    let mode = saved.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "{mode:o}");
+    let regular = dir.path().join("regular");
+    std::fs::create_dir(&regular).unwrap();
+    let inherited = regular.metadata().unwrap().permissions().mode() & 0o2000;
+    assert_eq!(mode & 0o2000, inherited);
+    let published = dir.path().join("published");
+    let req = difference(published.clone(), SaveFormat::Sequence);
+    assert_eq!(
+        export(req, &input, Some(&input), &Progress::default()).unwrap(),
+        ExportStatus::Saved(published.clone())
+    );
+    assert_eq!(
+        published.metadata().unwrap().permissions().mode(),
+        regular.metadata().unwrap().permissions().mode()
+    );
 }

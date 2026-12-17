@@ -91,6 +91,9 @@ impl SaveDialog {
                         SaveState::Completed { path }
                     }
                     Ok(ExportStatus::Cancelled) => SaveState::Idle,
+                    Ok(ExportStatus::Retained {saved,error}) if error.starts_with(crate::export::UNSAFE_DRIVE) => SaveState::Error(
+                        ErrorNotice::new(crate::export::UNSAFE_DRIVE, format!("The slices are saved in {}. Rename it yourself.",saved.display())).with_details(error)
+                    ),
                     Ok(ExportStatus::Retained {saved,error}) => SaveState::Error(
                         ErrorNotice::new("Could not publish the TIFF sequence.", format!("All slices are in {}. Move this folder to the desired location.",saved.display())).with_details(error)
                     ),
