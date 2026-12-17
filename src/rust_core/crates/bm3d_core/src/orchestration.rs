@@ -20,7 +20,7 @@ use crate::noise_estimation::estimate_noise_sigma;
 use crate::pipeline::{
     Bm3dKernelConfig, Bm3dMode, check_image_size, check_step_size, run_bm3d_step,
 };
-use crate::streak::{compute_streak_sigma_map, streak_profile, streak_profiles_pair};
+use crate::streak::{compute_streak_sigma_map, streak_profile, streak_profile_and_restoration};
 
 // =============================================================================
 // Constants
@@ -422,7 +422,7 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
         (d_min, d_max, range, eps, z_norm)
     });
 
-    // Pyramid levels supply a horizontal PSD and need the smooth, unrestricted profile.
+    // Pyramid levels supply a horizontal PSD and rely on unrestricted pre-subtraction.
     let shrink_streak = matches!(
         mode,
         RingRemovalMode::Streak | RingRemovalMode::MultiscaleStreak
@@ -434,7 +434,7 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
             z_norm.view(),
             config.sigma_map_smoothing,
             config.streak_sigma_scale,
-            shrink_streak,
+            false,
         )
     });
 
@@ -457,35 +457,30 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
     });
 
     let auto_sigma = config.sigma_random <= F::from_f64_c(1e-6);
-    let mut sigma_est_source: Option<Array2<F>> = None;
+    let mut streak_restoration: Option<ndarray::Array1<F>> = None;
 
     // Step 5: Streak pre-subtraction (streak modes) or Fourier-SVD
     timed!(profile_timing, prefilter_ns, {
         if mode == RingRemovalMode::Streak || mode == RingRemovalMode::MultiscaleStreak {
-            if shrink_streak && auto_sigma {
-                // Per-column significance gating removes high-frequency jumps that
-                // the Daubechies-3 estimator relies on to gauge random noise scale.
-                let (shrunk_prof, unres_prof) = streak_profiles_pair(
+            if shrink_streak {
+                let (unres_prof, restore) = streak_profile_and_restoration(
                     z_norm.view(),
                     config.streak_sigma_smooth,
                     config.streak_iterations,
                 );
-                let mut smooth_sub = z_norm.clone();
                 for r in 0..rows {
-                    let mut row_s = z_norm.row_mut(r);
-                    let mut row_u = smooth_sub.row_mut(r);
-                    for c in 0..cols {
-                        row_s[c] -= shrunk_prof[c];
-                        row_u[c] -= unres_prof[c];
+                    let mut row = z_norm.row_mut(r);
+                    for (c, val) in row.iter_mut().enumerate() {
+                        *val -= unres_prof[c];
                     }
                 }
-                sigma_est_source = Some(smooth_sub);
+                streak_restoration = Some(restore);
             } else {
                 subtract_streak_profile(
                     &mut z_norm,
                     config.streak_sigma_smooth,
                     config.streak_iterations,
-                    shrink_streak,
+                    false,
                 );
             }
         } else if mode == RingRemovalMode::FourierSvd {
@@ -502,16 +497,11 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
     // If sigma_random is effectively 0, estimate from data.
     let sigma_random = timed!(profile_timing, sigma_estimate_ns, {
         if auto_sigma {
-            let est_view = sigma_est_source
-                .as_ref()
-                .map(|arr| arr.view())
-                .unwrap_or_else(|| z_norm.view());
-            estimate_noise_sigma(est_view)
+            estimate_noise_sigma(z_norm.view())
         } else {
             config.sigma_random
         }
     });
-    drop(sigma_est_source);
 
     // Step 6: BM3D Pass 1 - Hard Thresholding
     let search_step = config.resolved_search_step(mode);
@@ -548,7 +538,7 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
         search_step,
         use_hadamard_fast_path: config.use_hadamard_fast_path,
     };
-    let yhat_final = timed!(profile_timing, wiener_pass_ns, {
+    let mut yhat_final = timed!(profile_timing, wiener_pass_ns, {
         run_bm3d_step(
             z_norm.view(),
             yhat_ht.view(), // pilot = HT result
@@ -563,6 +553,15 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
     // Step 8: Denormalize to original range
     let output = timed!(profile_timing, denormalize_ns, {
         if range > eps {
+            if let Some(ref rest) = streak_restoration {
+                for (c, &rc) in rest.iter().enumerate() {
+                    if rc != F::zero() {
+                        for r in 0..rows {
+                            yhat_final[[r, c]] += rc;
+                        }
+                    }
+                }
+            }
             yhat_final.mapv(|x| x * range + d_min)
         } else {
             // Constant image - restore original mean/min

@@ -28,6 +28,7 @@ def stack_reference(
     dtype = stack.dtype
     suffix = "_f64" if dtype == np.float64 else ""
     profile = getattr(bm3d_rust, "estimate_streak_profile_rust" + suffix)
+    profile_pair = getattr(bm3d_rust, "estimate_streak_profile_and_restore_rust" + suffix)
     estimate = getattr(bm3d_rust, "estimate_noise_sigma_rust" + suffix)
     hard = getattr(bm3d_rust, "bm3d_hard_thresholding_stack" + suffix)
     wiener = getattr(bm3d_rust, "bm3d_wiener_filtering_stack" + suffix)
@@ -51,21 +52,26 @@ def stack_reference(
     result = np.empty_like(data)
     for i, plane in enumerate(data):
         if sigma_map is None:
-            rough = profile(plane, 5.0, 1)
+            rough = profile(plane, 5.0, 1, shrink_by_significance=False)
             noise = np.abs(rough - gaussian_filter1d(rough, sigma_map_smoothing))
             local_map = np.tile(noise * streak_sigma_scale, (1, plane.shape[0], 1))
         elif sigma_map.shape == (1, 1, 1):
             local_map = sigma_map
         else:
             local_map = sigma_map[i : i + 1]
+        restore = None
         if mode == "streak":
-            plane -= profile(plane, streak_sigma_smooth, streak_iterations)
+            unrestricted, restore = profile_pair(plane, streak_sigma_smooth, streak_iterations)
+            plane -= unrestricted
         sigma = dtype.type(sigma_random)
         if sigma <= dtype.type(1e-6):
             sigma = estimate(plane)
         noisy = plane[None]
         pilot = hard(noisy, noisy, psd, local_map, sigma, threshold, **geometry)
         result[i] = wiener(noisy, pilot, psd, local_map, sigma, **geometry)[0]
+        if restore is not None and high > low:
+            cols = np.flatnonzero(restore)
+            result[i][:, cols] += restore[None, cols]
     if high > low:
         result = result * (high - low) + low
     return result

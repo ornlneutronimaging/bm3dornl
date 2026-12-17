@@ -13,9 +13,10 @@ def estimate_streak_profile(sinogram, sigma_smooth=3.0, iterations=3):
     """
     Estimate the vertical streak profile iteratively.
 
-    Each column median update is shrunk by its angular uncertainty and gated
-    so horizontal smoothing cannot carry a correction onto an unsupported
-    column or reverse its sign.
+    Columns whose smoothed residual offset clearly exceeds their angular
+    standard error retain the full smoothed column-median estimate, while
+    noise-dominated columns are shrunk automatically according to their
+    propagated uncertainty.
 
     Parameters
     ----------

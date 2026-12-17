@@ -19,6 +19,9 @@ use bm3d_core::{Bm3dFloat, Bm3dKernelConfig, Bm3dPlans};
 use bm3d_core::{Bm3dMode, run_bm3d_step, run_bm3d_step_stack};
 use bm3d_core::{MultiscaleConfig, multiscale_bm3d_streak_removal};
 
+/// Pair of 1D NumPy arrays returned across the Python boundary.
+type PyArray1Pair<'py, T> = (Bound<'py, PyArray1<T>>, Bound<'py, PyArray1<T>>);
+
 /// Boxed progress callback: `(current, total) -> Result<(), String>`.
 type ProgressFn = Box<dyn Fn(usize, usize) -> Result<(), String>>;
 
@@ -371,6 +374,27 @@ pub fn estimate_streak_profile_py<'py>(
     Ok(result.to_pyarray(py))
 }
 
+/// Pair of `(unrestricted_profile, weak_column_restoration)` for streak removal.
+#[pyfunction]
+#[pyo3(
+    name = "estimate_streak_profile_and_restore_rust",
+    signature = (sinogram, sigma_smooth, iterations)
+)]
+pub fn estimate_streak_profile_and_restore_py<'py>(
+    py: Python<'py>,
+    sinogram: PyReadonlyArray2<'py, f32>,
+    sigma_smooth: f32,
+    iterations: usize,
+) -> PyResult<PyArray1Pair<'py, f32>> {
+    let sinogram_view = standard_layout(sinogram.as_array());
+    let (prof, rest) = bm3d_core::streak::streak_profile_and_restoration(
+        sinogram_view.view(),
+        sigma_smooth,
+        iterations,
+    );
+    Ok((prof.to_pyarray(py), rest.to_pyarray(py)))
+}
+
 /// Compute the `(1, W)` spatially adaptive streak noise map from a `[0, 1]`-normalized sinogram.
 #[pyfunction]
 #[pyo3(
@@ -614,6 +638,27 @@ pub fn estimate_streak_profile_py_f64<'py>(
         shrink_by_significance,
     );
     Ok(result.to_pyarray(py))
+}
+
+/// Pair of `(unrestricted_profile, weak_column_restoration)` for streak removal (f64 precision).
+#[pyfunction]
+#[pyo3(
+    name = "estimate_streak_profile_and_restore_rust_f64",
+    signature = (sinogram, sigma_smooth, iterations)
+)]
+pub fn estimate_streak_profile_and_restore_py_f64<'py>(
+    py: Python<'py>,
+    sinogram: PyReadonlyArray2<'py, f64>,
+    sigma_smooth: f64,
+    iterations: usize,
+) -> PyResult<PyArray1Pair<'py, f64>> {
+    let sinogram_view = standard_layout(sinogram.as_array());
+    let (prof, rest) = bm3d_core::streak::streak_profile_and_restoration(
+        sinogram_view.view(),
+        sigma_smooth,
+        iterations,
+    );
+    Ok((prof.to_pyarray(py), rest.to_pyarray(py)))
 }
 
 /// Compute the `(1, W)` spatially adaptive streak noise map (f64 precision).
@@ -1239,6 +1284,7 @@ fn bm3d_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bm3d_wiener_filtering_stack, m)?)?;
     m.add_function(wrap_pyfunction!(test_block_matching_rust, m)?)?;
     m.add_function(wrap_pyfunction!(estimate_streak_profile_py, m)?)?;
+    m.add_function(wrap_pyfunction!(estimate_streak_profile_and_restore_py, m)?)?;
     m.add_function(wrap_pyfunction!(compute_streak_sigma_map_py, m)?)?;
     m.add_function(wrap_pyfunction!(bm3d_ring_artifact_removal_2d, m)?)?;
     m.add_function(wrap_pyfunction!(multiscale_bm3d_streak_removal_2d, m)?)?;
@@ -1252,6 +1298,10 @@ fn bm3d_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bm3d_wiener_filtering_stack_f64, m)?)?;
     m.add_function(wrap_pyfunction!(test_block_matching_rust_f64, m)?)?;
     m.add_function(wrap_pyfunction!(estimate_streak_profile_py_f64, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        estimate_streak_profile_and_restore_py_f64,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(compute_streak_sigma_map_py_f64, m)?)?;
     m.add_function(wrap_pyfunction!(bm3d_ring_artifact_removal_2d_f64, m)?)?;
     m.add_function(wrap_pyfunction!(multiscale_bm3d_streak_removal_2d_f64, m)?)?;

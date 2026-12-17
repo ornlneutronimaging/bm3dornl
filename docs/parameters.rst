@@ -203,27 +203,27 @@ stacks in both ``"streak"`` and ``"generic"`` modes use local noise maps.
 Weak scans and column uncertainty
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-In single-scale ``mode="streak"``, a column median over ``N`` views carries an
-uncertainty set by the spread of the high-pass residual along the angle axis
-and its short-range angular correlation. On low-count scans that uncertainty
-can rival or exceed real detector gain variations; subtracting raw column
-medians writes random noise into constant column offsets, which ramp-filtered
-back projection concentrates into rings and spots near the rotation axis.
+In single-scale ``mode="streak"`` (the default for 2D sinograms and 3D stacks,
+and the fallback when ``multiscale=True`` selects zero pyramid scales), a column
+median over ``N`` views carries an uncertainty determined by the angular spread
+of the high-pass residual and its positive correlation across projection angles.
+On low-count scans that uncertainty can rival or exceed real detector gain
+offsets, and log-converted Poisson counts become skewed; subtracting raw column
+medians writes excess median variance and skew into constant column offsets,
+which ramp-filtered back projection concentrates into rings and spots near the
+rotation axis.
 
-Before subtraction, each column update is shrunk smoothly toward zero when its
-median residual falls below 1.5 times its estimated angular standard error, and
-horizontal smoothing across columns is gated so adjacent streaks cannot carry a
-correction onto an unsupported column or reverse its sign. The local streak
-noise map attenuates each column's streak standard deviation by the Wiener
-ratio ``|m| / hypot(m, se)`` while keeping the smooth residual baseline for
-automatic ``sigma_random`` estimation. No extra setting is required.
-
-At normal exposure, real detector stripes stand well above the column
-uncertainty and are removed as before, while quiet background columns and
-nearly stationary object edges next to dark stripes retain more of their
-contrast and receive less neighbor spill. Output values on normal-exposure
-single-scale streak runs therefore change slightly; ``mode="generic"`` and
-multiscale pyramid filtering are unchanged.
+Each slice estimates every column's standard error from the data itself, using
+positive angular autocorrelation across all view lags, a strictly positive
+pooled noise floor across columns, and finite-sample degrees-of-freedom guards
+(two or fewer effective views apply no column offset). Columns whose smoothed
+streak offset clearly exceeds their propagated standard error keep the full
+unrestricted correction bit for bit, so clear detector stripes and high-count
+columns stay untouched. Only columns where the offset is not
+clearly above its uncertainty have their excess median noise (and any global
+low-count skew shift) shrunk smoothly after filtering. No extra setting is
+required; ``mode="generic"`` and active multiscale pyramid levels (one or more
+coarse scales) are unchanged.
 
 Advanced Parameters
 -------------------

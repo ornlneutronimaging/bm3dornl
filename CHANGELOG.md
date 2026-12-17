@@ -23,6 +23,14 @@
 - Single-scale stack filtering raises `ValueError` for negative `threshold`,
   zero `search_window`, nonpositive `sigma_map_smoothing` when estimating
   a noise map, or an intensity range too wide for float32. Ctrl-C is checked after every plane, even without progress reporting.
+- **Behavior change** — Single-scale `mode="streak"` (the default for 2D
+  sinograms and 3D stacks, plus the zero-scale multiscale fallback and
+  `estimate_streak_profile`) estimates each column's uncertainty from the data
+  across all angular lags with a positive pooled noise floor and few-view
+  protection, shrinking only column corrections that are not clearly larger
+  than their uncertainty (#103). Columns with clear offsets keep the full
+  unrestricted subtraction bit for bit, while weak low-photon scans no longer
+  gain extra column error or central rings after ramp back projection.
 
 ### Fixed
 
@@ -35,15 +43,6 @@
   different levels. It corrects nearby stripes that return to the same
   level or slope within half a coarse patch. Weak or touching stripes can
   remain, and a noisy slope can hide a wall (#167).
-- Single-scale `mode="streak"` (2D and 3D stacks, plus the zero-scale
-  multiscale fallback and `estimate_streak_profile`) estimates each column's
-  median uncertainty from the angular spread and short-range correlation of
-  the residual, shrinks unsupported column updates and local streak-noise
-  weights smoothly toward zero, and prevents horizontal smoothing across
-  neighboring streaks from reversing or spilling onto unsupported columns
-  (#103). Weak low-photon scans no longer gain column bias or false central
-  peaks after ramp back projection, while normal-exposure scans keep stripe
-  removal with slightly less spill onto quiet columns and edges.
 
 ## 0.14.0 - 2026-12-16
 

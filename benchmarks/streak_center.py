@@ -45,6 +45,22 @@ def center_scores(error):
     return centered[radius <= 3].mean(), max(radial), background.std()
 
 
+def ring_error(error):
+    y, x = np.indices(error.shape)
+    r_bin = np.rint(np.hypot(y - error.shape[0] // 2, x - error.shape[1] // 2)).astype(
+        int
+    )
+    limit = error.shape[0] // 2
+    inside = r_bin < limit
+    bins = r_bin[inside]
+    counts = np.bincount(bins, minlength=limit)
+    sums = np.bincount(bins, weights=error[inside], minlength=limit)
+    radial_mean = np.divide(
+        sums, counts, out=np.zeros(limit, dtype=np.float64), where=counts > 0
+    )
+    return float(np.sqrt(np.mean(radial_mean[bins] ** 2)))
+
+
 def low_frequency(error):
     # A vertical stripe contributes to the zero angular frequency row.
     spectrum = np.fft.rfft(error.mean(axis=0), norm="forward")
@@ -84,6 +100,10 @@ def sweep():
                     rms(filtered - truth),
                     rms(before - target),
                     rms(after - target),
+                    ring_error(before - target),
+                    ring_error(after - target),
+                    rms((noisy - truth).mean(axis=0)),
+                    rms((filtered - truth).mean(axis=0)),
                     *low_frequency(noisy - truth),
                     *low_frequency(filtered - truth),
                     *low_frequency(filtered - noisy),
@@ -121,7 +141,9 @@ def shell_sweep():
                 *center_scores(error),
                 rms(image - truth),
                 rms(error),
+                ring_error(error),
                 *low_frequency(image - truth),
+                rms((image - truth).mean(axis=0)),
                 rms((image - noisy).mean(axis=0)),
                 edge(image) / edge(truth),
             )
@@ -145,7 +167,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     writer = csv.writer(sys.stdout)
     if args.shell:
-        names = "bias peak scatter sino fbp dc low stripe sharp".split()
+        names = "bias peak scatter sino fbp ring dc low col_truth stripe sharp".split()
         writer.writerow(
             ["counts", "seed", "offset", *names, *["post_" + n for n in names]]
         )
@@ -153,6 +175,7 @@ if __name__ == "__main__":
         sys.exit()
     writer.writerow(
         "offset counts seed width patch bias post_bias peak post_peak scatter "
-        "sino post_sino fbp post_fbp dc low post_dc post_low delta_dc delta_low".split()
+        "sino post_sino fbp post_fbp ring post_ring col_truth post_col_truth "
+        "dc low post_dc post_low delta_dc delta_low".split()
     )
     writer.writerows(sweep())

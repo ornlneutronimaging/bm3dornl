@@ -1,7 +1,8 @@
 use crate::{
     Bm3dConfig, Bm3dFloat, Bm3dKernelConfig, Bm3dMode, Bm3dPlans, RingRemovalMode,
-    estimate_noise_sigma, estimate_streak_profile_impl,
+    estimate_noise_sigma,
     pipeline::{KernelScratchPool, run_bm3d_step_with_scratch},
+    streak::{streak_profile, streak_profile_and_restoration},
 };
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 
@@ -32,7 +33,7 @@ fn pairwise_sum(weights: &[f64]) -> f64 {
 }
 
 fn sigma_map<F: Bm3dFloat>(image: &Array2<F>, config: &Bm3dConfig<f64>) -> Array2<F> {
-    let rough = estimate_streak_profile_impl(image.view(), F::from_f64_c(5.0), 1);
+    let rough = streak_profile(image.view(), F::from_f64_c(5.0), 1, false);
     let sigma = config.sigma_map_smoothing;
     let radius = (4.0 * sigma).round() as isize;
     let weights: Vec<_> = (-radius..=radius)
@@ -122,13 +123,18 @@ impl<'a, F: Bm3dFloat> StackFilter<'a, F> {
             }
         };
         let streak = mode == RingRemovalMode::Streak;
-        let psd = if streak {
-            let profile = estimate_streak_profile_impl(
+        let restoration = if streak {
+            let (profile, restore) = streak_profile_and_restoration(
                 image.view(),
                 F::from_f64_c(base.streak_sigma_smooth),
                 base.streak_iterations,
             );
             image -= &profile;
+            Some(restore)
+        } else {
+            None
+        };
+        let psd = if streak {
             let n = base.patch_size;
             let width = base.psd_width;
             Array2::from_shape_fn((n, n), |(i, _)| {
@@ -165,6 +171,13 @@ impl<'a, F: Bm3dFloat> StackFilter<'a, F> {
         let pilot = pass(&image, Bm3dMode::HardThreshold)?;
         let mut result = pass(&pilot, Bm3dMode::Wiener)?;
         if bounds.1 > bounds.0 {
+            if let Some(restore) = restoration {
+                for (col, &offset) in restore.iter().enumerate() {
+                    if offset != F::zero() {
+                        result.column_mut(col).mapv_inplace(|v| v + offset);
+                    }
+                }
+            }
             result.mapv_inplace(|v| v * range + lo);
         }
         Ok(result)
