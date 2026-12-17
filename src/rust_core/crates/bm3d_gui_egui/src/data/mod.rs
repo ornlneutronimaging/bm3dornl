@@ -13,3 +13,12 @@ pub use volume::{AxisMapping, Volume3D};
 
 pub(crate) const TARGET_CONFLICT: &str =
     "The input refers to a file with this name. Choose another name.";
+
+pub(crate) const UNKNOWN_SOURCES: &str = "Cannot tell which files this input reads. Open the file that holds the data directly, then save.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceAccess {
+    Known,
+    NewOnly,
+    NoSave,
+}

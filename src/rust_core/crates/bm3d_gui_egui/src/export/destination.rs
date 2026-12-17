@@ -78,9 +78,12 @@ impl SaveRequest {
     }
 
     pub(super) fn protect_inputs(&self, original: &crate::data::Volume3D) -> Result<(), String> {
+        if original.source_access == crate::data::SourceAccess::NoSave {
+            return Err(crate::data::UNKNOWN_SOURCES.into());
+        }
         original.targets.check(&self.path)?;
         if let Some(selected) = &self.replace {
-            if original.unresolved_sources {
+            if original.source_access == crate::data::SourceAccess::NewOnly {
                 return Err("Cannot identify every HDF5 source. Choose a new output file.".into());
             }
             let id = crate::data::FileId::read(selected.as_file())

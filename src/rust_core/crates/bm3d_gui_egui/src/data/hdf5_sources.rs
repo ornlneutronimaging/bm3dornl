@@ -1,4 +1,4 @@
-use super::{FileId, Volume3D};
+use super::{FileId, SourceAccess, Volume3D};
 use hdf5_metno::{Dataset, File, dataset::Layout};
 use std::{
     collections::HashSet,
@@ -33,7 +33,7 @@ pub(super) struct Sources {
     paths: Vec<PathBuf>,
     ids: Vec<FileId>,
     visited: HashSet<(PathBuf, String)>,
-    unresolved: bool,
+    access: SourceAccess,
 }
 
 // Traversal reports the declared names, including links on intermediate groups.
@@ -62,17 +62,19 @@ fn trace_links(file: &File, name: &str, targets: &mut TargetNames) -> Option<boo
     let name = CString::new(name).ok()?;
     let access = hdf5_metno::plist::DatasetAccess::try_new().ok()?;
     // SAFETY: The private access list and its callback data outlive both lookups.
-    Some(hdf5_metno::sync::sync(|| unsafe {
+    hdf5_metno::sync::sync(|| unsafe {
         let data = std::ptr::from_mut(targets).cast();
         if H5Pset_elink_cb(access.id(), Some(record_link), data) < 0
             || H5Oexists_by_name(file.id(), name.as_ptr(), access.id()) <= 0
         {
-            return false;
+            return None;
         }
         // Only the first and last file identities are available for an external chain.
-        H5Pset_nlinks(access.id(), 1) >= 0
-            && H5Oexists_by_name(file.id(), name.as_ptr(), access.id()) > 0
-    }))
+        Some(
+            H5Pset_nlinks(access.id(), 1) >= 0
+                && H5Oexists_by_name(file.id(), name.as_ptr(), access.id()) > 0,
+        )
+    })
 }
 
 // Mapping names remain readable even when the selection cannot be represented as slices.
@@ -119,12 +121,18 @@ impl Sources {
             paths: vec![path.to_owned()],
             ids: vec![id],
             visited: HashSet::new(),
-            unresolved: false,
+            access: SourceAccess::Known,
         };
         if sources.visit(file, name, dataset, 0).is_none() {
-            sources.unresolved = true;
+            sources.access = SourceAccess::NoSave;
         }
         sources
+    }
+
+    fn require_new_destination(&mut self) {
+        if self.access == SourceAccess::Known {
+            self.access = SourceAccess::NewOnly;
+        }
     }
 
     fn remember(&mut self, path: &Path) -> Option<()> {
@@ -139,12 +147,12 @@ impl Sources {
     fn visit(&mut self, file: &File, name: &str, dataset: &Dataset, depth: usize) -> Option<()> {
         let owner = PathBuf::from(dataset.filename());
         let resolved = self.remember(&owner).is_some();
-        if trace_links(file, name, &mut self.targets) != Some(true)
+        if !trace_links(file, name, &mut self.targets)?
             || !resolved
             || (owner != Path::new(&file.filename())
                 && std::env::var_os("HDF5_EXT_PREFIX").is_some())
         {
-            self.unresolved = true;
+            self.require_new_destination();
         }
         if !self.visited.insert((owner.clone(), dataset.name())) {
             return Some(());
@@ -155,21 +163,21 @@ impl Sources {
             hdf5_metno_sys::h5p::H5Pget_external_count(properties.id())
         });
         if external < 0 {
-            self.unresolved = true;
+            self.access = SourceAccess::NoSave;
         }
         for index in 0..external {
             let Some(name) = external_name(&properties, index as u32) else {
-                self.unresolved = true;
+                self.access = SourceAccess::NoSave;
                 continue;
             };
             self.targets.add(&name);
             let path = Path::new(&name);
             if !path.is_absolute() && std::env::var_os("HDF5_EXTFILE_PREFIX").is_some() {
-                self.unresolved = true;
+                self.require_new_destination();
                 continue;
             }
             if self.remember(path).is_none() {
-                self.unresolved = true;
+                self.require_new_destination();
             }
         }
         if properties.get_layout().ok()? != Layout::Virtual {
@@ -195,21 +203,24 @@ impl Sources {
                 )
             });
             let Some(filename) = filename else {
-                self.unresolved = true;
+                self.access = SourceAccess::NoSave;
                 continue;
             };
             self.targets.add(&filename);
             let Some(dataset_name) = dataset_name else {
-                self.unresolved = true;
+                self.access = SourceAccess::NoSave;
                 continue;
             };
-            // Pattern expansion and search prefixes can select a different file at read time.
-            if depth >= 32
-                || filename.contains('%')
-                || dataset_name.contains('%')
-                || std::env::var_os("HDF5_VDS_PREFIX").is_some()
-            {
-                self.unresolved = true;
+            // A redirected mapping may contain further targets we cannot trace.
+            if std::env::var_os("HDF5_VDS_PREFIX").is_some() {
+                if filename != "." && !Path::new(&filename).is_absolute() {
+                    self.access = SourceAccess::NoSave;
+                    continue;
+                }
+                self.require_new_destination();
+            }
+            if depth >= 32 || filename.contains('%') || dataset_name.contains('%') {
+                self.access = SourceAccess::NoSave;
                 continue;
             }
             let path = if filename == "." {
@@ -218,7 +229,7 @@ impl Sources {
                 owner.parent()?.join(filename)
             };
             if self.remember(&path).is_none() {
-                self.unresolved = true;
+                self.access = SourceAccess::NoSave;
                 continue;
             }
             let nested = File::open(path).ok().and_then(|file| {
@@ -229,7 +240,7 @@ impl Sources {
                 self.visit(&file, &dataset_name, &source, depth + 1)
             });
             if nested.is_none() {
-                self.unresolved = true;
+                self.access = SourceAccess::NoSave;
             }
         }
         Some(())
@@ -237,7 +248,7 @@ impl Sources {
 
     pub fn attach(self, volume: &mut Volume3D) {
         volume.targets = self.targets.into();
-        volume.unresolved_sources = self.unresolved;
+        volume.source_access = self.access;
         volume.inputs = self.paths.into();
         volume.input_ids = self.ids.into();
     }

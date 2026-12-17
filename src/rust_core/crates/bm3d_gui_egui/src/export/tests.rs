@@ -1,5 +1,5 @@
 use super::*;
-use crate::data::load_tiff_stack;
+use crate::data::{SourceAccess, UNKNOWN_SOURCES, load_tiff_stack};
 use ndarray::Array3;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -860,7 +860,7 @@ fn external_links_and_virtual_datasets_protect_raw_files() {
         let input = loaded(crate::data::LoadingJob::start_hdf5(path, "/data".into()));
         assert_eq!(input.raw_data()[[0, 0, 0]], 2.5);
         assert!(input.inputs.contains(&raw), "{:?}", input.inputs);
-        assert!(!input.unresolved_sources);
+        assert!(input.source_access == SourceAccess::Known);
         let request = SaveRequest::new(
             raw.clone(),
             SaveDataType::Processed,
@@ -874,7 +874,7 @@ fn external_links_and_virtual_datasets_protect_raw_files() {
 }
 
 #[test]
-fn unresolved_backing_restricts_existing_destinations_only() {
+fn missing_virtual_backing_refuses_new_and_existing_destinations() {
     let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("virtual.h5");
@@ -888,11 +888,14 @@ fn unresolved_backing_restricts_existing_destinations_only() {
             .unwrap();
     }
     let input = loaded(crate::data::LoadingJob::start_hdf5(path, "/data".into()));
-    assert!(input.unresolved_sources);
+    assert!(input.source_access == SourceAccess::NoSave);
     assert!(input.inputs.contains(&dir.path().join("unknown.h5")));
     let new = dir.path().join("output.h5");
     let request = || difference(new.clone(), SaveFormat::Hdf5);
-    assert!(request().protect_inputs(&input).is_ok());
+    assert_eq!(
+        request().protect_inputs(&input).unwrap_err(),
+        UNKNOWN_SOURCES
+    );
     std::fs::write(&new, b"existing").unwrap();
     assert!(request().protect_inputs(&input).is_err());
 }
@@ -959,7 +962,20 @@ fn external_prefixes_require_an_unused_output() {
             name.into(),
             "/data".into(),
         ));
-        assert!(input.unresolved_sources);
+        assert!(input.source_access == SourceAccess::NewOnly);
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("separate.h5");
+        assert!(
+            difference(out.clone(), SaveFormat::Hdf5)
+                .protect_inputs(&input)
+                .is_ok()
+        );
+        std::fs::write(&out, b"existing").unwrap();
+        assert!(
+            difference(out, SaveFormat::Hdf5)
+                .protect_inputs(&input)
+                .is_err()
+        );
         let name = if std::env::var_os("HDF5_EXTFILE_PREFIX").is_some() {
             "other/Pixels.bin"
         } else {
@@ -1017,10 +1033,15 @@ fn external_prefixes_require_an_unused_output() {
 }
 
 fn assert_blocked(input: &Volume3D, path: &Path, format: SaveFormat) {
+    let reason = if input.source_access == SourceAccess::NoSave {
+        UNKNOWN_SOURCES
+    } else {
+        crate::data::TARGET_CONFLICT
+    };
     let req = difference(path.to_owned(), format);
     let result = export(req, input, Some(input), &Progress::default());
     assert!(
-        matches!(result,Err(ref message) if message == crate::data::TARGET_CONFLICT),
+        matches!(result,Err(ref message) if message == reason),
         "{result:?}"
     );
     assert!(!path.exists());
@@ -1049,16 +1070,9 @@ fn fallback_link_keeps_reading_the_original_pixels() {
         let mut app = crate::App::default();
         app.setup_volume(original.clone());
         app.processed_volume = Some(Volume3D::new(Array3::zeros((2, 3, 4))));
-        app.return_to_main_app(&candidate);
-        let ctx = eframe::egui::Context::default();
-        let start = std::time::Instant::now();
-        while app.save_dialog.saving() {
-            app.save_dialog.poll_export(&ctx);
-            assert!(start.elapsed().as_secs() < 5);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        assert!(!candidate.exists());
+        assert_launcher_refused(&mut app, &candidate);
         assert_eq!(load().raw_data(), original.raw_data());
+        verify_untraceable_index(&index.with_file_name("nested.h5"), "raw.h5");
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -1076,8 +1090,20 @@ fn fallback_link_keeps_reading_the_original_pixels() {
         .unwrap()
         .link_external("raw.h5", "/", "link")
         .unwrap();
+    hdf5_metno::File::create(dir.join("wrapper.h5"))
+        .unwrap()
+        .link_external("raw.h5", "/data", "data")
+        .unwrap();
+    hdf5_metno::File::create(index.with_file_name("nested.h5"))
+        .unwrap()
+        .new_dataset::<f32>()
+        .shape(data.dim())
+        .virtual_map("wrapper.h5", "/data", data.dim(), .., data.dim(), ..)
+        .create("data")
+        .unwrap();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .current_dir(dir)
+        .env_remove("HDF5_VDS_PREFIX")
         .env_remove("HDF5_EXT_PREFIX")
         .env("BM3D_FALLBACK_INDEX", &index)
         .args([
@@ -1147,10 +1173,166 @@ fn missing_virtual_sources_and_later_targets_stay_reserved() {
     assert_blocked(&input, &results.join("raw.h5"), SaveFormat::Hdf5);
     assert_blocked(&input, &dir.join("PRESENT.H5"), SaveFormat::Hdf5);
     assert_blocked(&input, &dir.join("slices"), SaveFormat::Sequence);
-    let safe = difference(results.join("separate.h5"), SaveFormat::Hdf5);
-    assert!(matches!(
-        export(safe, &input, Some(&input), &Progress::default()),
-        Ok(ExportStatus::Saved(_))
-    ));
+    assert!(input.source_access == SourceAccess::NoSave);
+    assert!(input.targets.check(&dir.join("PRESENT.H5")).is_err());
+    assert_blocked(&input, &results.join("separate.h5"), SaveFormat::Hdf5);
     assert_eq!(load().raw_data(), input.raw_data());
+}
+
+fn verify_untraceable_index(index: &Path, candidate: &str) {
+    let load = || {
+        loaded(crate::data::LoadingJob::start_hdf5(
+            index.to_owned(),
+            "/data".into(),
+        ))
+    };
+    let input = load();
+    assert_eq!(input.raw_data()[[0, 1, 1]], 5.);
+    assert!(input.source_access == SourceAccess::NoSave);
+    let mut app = crate::App::default();
+    app.setup_volume(input.clone());
+    assert_eq!(
+        app.error,
+        Some(crate::ErrorNotice::new(
+            "Saving is unavailable.",
+            UNKNOWN_SOURCES
+        ))
+    );
+    assert!(app.saving_blocked());
+    assert_blocked(&input, &index.with_file_name(candidate), SaveFormat::Hdf5);
+    assert_blocked(
+        &input,
+        &index.with_file_name("separate.tif"),
+        SaveFormat::Tiff,
+    );
+    assert_blocked(
+        &input,
+        &index.with_file_name("slices"),
+        SaveFormat::Sequence,
+    );
+    let output = index.with_file_name("return.h5");
+    app.processed_volume = Some(input.clone());
+    assert_launcher_refused(&mut app, &output);
+    assert_eq!(load().raw_data(), input.raw_data());
+    app.setup_volume(Volume3D::new(Array3::zeros((2, 3, 4))));
+    assert!(app.error.is_none() && !app.saving_blocked());
+}
+
+fn assert_launcher_refused(app: &mut crate::App, output: &Path) {
+    app.return_to_main_app(output);
+    let ctx = eframe::egui::Context::default();
+    let start = std::time::Instant::now();
+    while app.save_dialog.saving() {
+        app.save_dialog.poll_export(&ctx);
+        assert!(start.elapsed().as_secs() < 5);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(!output.exists());
+}
+
+#[test]
+fn virtual_filename_pattern_reserves_future_slices() {
+    use hdf5_metno::{Dataspace, Datatype, File, plist::DatasetCreate};
+    use hdf5_metno_sys::{
+        h5d::{H5Dclose, H5Dcreate2},
+        h5p::{H5P_DEFAULT, H5Pset_virtual},
+        h5s::{H5S_SELECT_SET, H5S_UNLIMITED, H5Sselect_hyperslab},
+    };
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let index = tmp.path().join("index.h5");
+    File::create(tmp.path().join("raw_0.h5"))
+        .unwrap()
+        .new_dataset_builder()
+        .with_data(Array3::from_shape_fn((1, 3, 4), |(_, y, x)| (4 * y + x) as f32).view())
+        .create("data")
+        .unwrap();
+    {
+        let file = File::create(&index).unwrap();
+        let space = Dataspace::try_new((1.., 3, 4)).unwrap();
+        let source = Dataspace::try_new((1, 3, 4)).unwrap();
+        let ty = Datatype::from_type::<f32>().unwrap();
+        let props = DatasetCreate::try_new().unwrap();
+        // SAFETY: The three-axis selection and property list stay live through dataset creation.
+        hdf5_metno::sync::sync(|| unsafe {
+            assert_eq!(
+                H5Sselect_hyperslab(
+                    space.id(),
+                    H5S_SELECT_SET,
+                    [0; 3].as_ptr(),
+                    // Gaps keep the unlimited block count distinct from an unlimited block size.
+                    [2, 1, 1].as_ptr(),
+                    [H5S_UNLIMITED, 3, 4].as_ptr(),
+                    std::ptr::null()
+                ),
+                0
+            );
+            assert_eq!(
+                H5Pset_virtual(
+                    props.id(),
+                    space.id(),
+                    c"raw_%b.h5".as_ptr(),
+                    c"/data".as_ptr(),
+                    source.id()
+                ),
+                0
+            );
+            let id = H5Dcreate2(
+                file.id(),
+                c"data".as_ptr(),
+                ty.id(),
+                space.id(),
+                H5P_DEFAULT,
+                props.id(),
+                H5P_DEFAULT,
+            );
+            assert!(id >= 0);
+            assert_eq!(H5Dclose(id), 0);
+        });
+    }
+    verify_untraceable_index(&index, "raw_1.h5");
+}
+
+#[test]
+fn plain_dataset_and_simple_link_allow_new_exports() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let raw = dir.join("raw.h5");
+    let link = dir.join("index.h5");
+    let data = Array3::from_elem((2, 3, 4), 2.5f32);
+    hdf5_metno::File::create(&raw)
+        .unwrap()
+        .new_dataset_builder()
+        .with_data(data.view())
+        .create("data")
+        .unwrap();
+    hdf5_metno::File::create(&link)
+        .unwrap()
+        .link_external("raw.h5", "/data", "data")
+        .unwrap();
+    for index in [raw, link] {
+        let input = loaded(crate::data::LoadingJob::start_hdf5(
+            index.clone(),
+            "/data".into(),
+        ));
+        let path = index.with_extension("out.h5");
+        let req = SaveRequest::new(
+            path.clone(),
+            SaveDataType::Original,
+            SaveFormat::Hdf5,
+            "/data".into(),
+        )
+        .unwrap();
+        assert!(matches!(
+            export(req, &input, None, &Progress::default()),
+            Ok(ExportStatus::Saved(_))
+        ));
+        assert_eq!(
+            crate::data::load_hdf5_dataset(&path, "/data")
+                .unwrap()
+                .raw_data(),
+            data
+        );
+    }
 }

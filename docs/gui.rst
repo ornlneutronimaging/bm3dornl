@@ -176,9 +176,9 @@ virtual datasets and external raw storage, even if a file is missing.
 Choose a different name for the output, sequence folder and each slice.
 The check ignores case and applies in every folder, including launcher
 returns. This prevents a new file from changing what the input reads.
-If the reader cannot identify every backing file, choose a new destination.
-This applies to chains of links and to external links or raw files whose
-locations may be redirected by an HDF5 search prefix.
+If a link chain or search prefix leaves file identities uncertain, choose
+a new destination. If a nested source cannot be traced or its name is a
+pattern, saving is disabled until you open the data file directly.
 
 **Save** writes in the background and counts planes. **Difference** subtracts
 one plane at a time. Allow space in the destination folder for a full new

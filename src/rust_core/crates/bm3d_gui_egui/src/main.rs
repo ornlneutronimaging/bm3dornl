@@ -406,6 +406,12 @@ impl App {
         self.axis_mapping_widget = Some(AxisMappingWidget::new(shape));
 
         self.windows.original.update(&volume, 0);
+        if volume.source_access == data::SourceAccess::NoSave {
+            self.error = Some(ErrorNotice::new(
+                "Saving is unavailable.",
+                data::UNKNOWN_SOURCES,
+            ));
+        }
         self.volume = Some(volume);
         self.memory_warning = None;
         self.processed_volume = None;
@@ -546,6 +552,12 @@ impl App {
         }
     }
 
+    fn saving_blocked(&self) -> bool {
+        self.volume
+            .as_ref()
+            .is_some_and(|input| input.source_access == data::SourceAccess::NoSave)
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if self.save_dialog.is_open {
             if ctx.input_mut(|i| i.consume_shortcut(&CANCEL_SHORTCUT)) {
@@ -562,7 +574,10 @@ impl App {
         if self.volume.is_none() {
             return;
         }
-        if self.can_start_job() && ctx.input_mut(|i| i.consume_shortcut(&SAVE_SHORTCUT)) {
+        if !self.saving_blocked()
+            && self.can_start_job()
+            && ctx.input_mut(|i| i.consume_shortcut(&SAVE_SHORTCUT))
+        {
             self.save_dialog.open();
         }
         if self.processing_manager.is_processing()
@@ -781,6 +796,10 @@ impl App {
 
         // Save button
         ui.heading("Export");
+        if self.saving_blocked() {
+            ui.label(data::UNKNOWN_SOURCES);
+            return;
+        }
         if ui
             .add_enabled(self.can_start_job(), egui::Button::new("💾 Save..."))
             .on_hover_text(format!(
