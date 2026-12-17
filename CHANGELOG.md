@@ -8,6 +8,8 @@
   administrator rights, launch it from Start and remove it from Installed apps.
 - C and C++ programs can filter strided sinograms and stacks in float32 or
   float64 through shared or static libraries with CMake and Conan 2 support.
+- A multiscale threshold sweep scores residual stripes near walls and far
+  from walls alongside unstriped controls, retaining the 3.5 default (#116).
 
 ### Changed
 

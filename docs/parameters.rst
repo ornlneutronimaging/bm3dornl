@@ -296,6 +296,35 @@ resolved against their outer background when both ends share that trend,
 and left alone when the outer background is ambiguous. Inspect these cases
 in the original data.
 
+Choosing the multiscale threshold
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use **3.5** as a starting point. The coefficient multiplies the estimated
+standard deviation of each transformed noise coefficient.
+`Mäkinen, Marchesini and Foi (2021) <https://doi.org/10.1107/S1600577521001910>`_
+define this multiplier in equation (8) without prescribing its numeric value,
+and Section 4.1 describes the filtering profile and scale selection.
+
+In a 24-case paired sweep from 2 to 10 across a Shepp–Logan phantom and
+stationary and moving discs at 500 and 5,000 incident counts, 6 gave a
+0.36% lower mean sinogram root mean square error (RMSE) than 3.5. All of
+that gain came from the four 5,000-count Shepp–Logan cases, while the
+other 20 cases got slightly worse in aggregate, including all three
+500-count groups. Stripes placed more than 64 columns from any wall improve
+gradually as the threshold rises toward 6, whereas stripes touching a
+stationary wall are governed by the wall rule rather than the threshold.
+On weak measured slice 10, one of four injected stripe placements jumped
+sharply at 6 and above because a broad-run guard cancelled the correction
+across that region, while the other placements improved slightly. Keeping
+3.5 avoids low-count and placement-dependent regressions across mixed scans.
+
+The sweep pairs striped and unstriped projections with shared Poisson noise
+and scores overall column bias, near-wall and far-from-wall injected bands,
+and disturbance on unstriped controls. Run the 480-call phantom sweep with
+``pixi run python benchmarks/multiscale_threshold.py`` (or summarize saved
+output with ``--summary``). Passing ``--data`` with optional ``sino.npy``
+and ``tomostack_small.h5`` scan fixtures adds 120 calls.
+
 Example Usage
 -------------
 
