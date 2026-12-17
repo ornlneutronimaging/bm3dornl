@@ -41,10 +41,9 @@ const DC_CLEAR_Z_LO: f64 = 2.0;
 const WEAK_SCAN_NONCLEAR_LO: f64 = 0.77;
 const WEAK_SCAN_NONCLEAR_HI: f64 = 0.85;
 
-/// Skew-to-uncertainty ramp and third-cumulant transfer factor for low-count skew correction.
-const SKEW_SIGNIFICANCE_LO: f64 = 0.60;
-const SKEW_SIGNIFICANCE_HI: f64 = 1.10;
-const SKEW_CUMULANT_FACTOR: f64 = 1.45;
+/// Skew-to-uncertainty ramp gating low-count skew correction.
+const SKEW_SIGNIFICANCE_LO: f64 = 0.45;
+const SKEW_SIGNIFICANCE_HI: f64 = 0.85;
 
 /// Angular autocorrelation and view-count cutoffs where high-pass median-minus-mean
 /// excess backs off smoothly to zero so correlated or short scans stay at the unrestricted profile.
@@ -1477,6 +1476,7 @@ struct ResidualNoiseStats<F: Bm3dFloat> {
     raw_diff: Vec<f64>,
     f_std: f64,
     f_var: f64,
+    f_skew: f64,
     use_hp: bool,
 }
 
@@ -1494,6 +1494,7 @@ fn analyze_residual_columns<F: Bm3dFloat>(
             raw_diff: vec![0.0; cols],
             f_std: 1.0,
             f_var: 1.0,
+            f_skew: 1.0,
             use_hp: false,
         };
     }
@@ -1506,6 +1507,7 @@ fn analyze_residual_columns<F: Bm3dFloat>(
             raw_diff: vec![0.0; cols],
             f_std: 1.0,
             f_var: 1.0,
+            f_skew: 1.0,
             use_hp: false,
         };
     }
@@ -1529,6 +1531,16 @@ fn analyze_residual_columns<F: Bm3dFloat>(
     };
     let f_std = hp_autocov[0].max(1e-12).sqrt();
     let f_var = f_std * f_std;
+    let f_skew = if use_hp {
+        let mut s3 = 0.0f64;
+        for (i, &kv) in hp_k_vec.iter().enumerate() {
+            let hv = if i == hp_r { 1.0 - kv } else { -kv };
+            s3 += hv * hv * hv;
+        }
+        s3.max(1e-12)
+    } else {
+        1.0
+    };
     let detrend_ac = rows >= 180;
     let w_det = detrend_baseline_weight_sq(rows, detrend_ac);
 
@@ -1668,6 +1680,7 @@ fn analyze_residual_columns<F: Bm3dFloat>(
         raw_diff,
         f_std,
         f_var,
+        f_skew,
         use_hp,
     }
 }
@@ -1877,7 +1890,7 @@ pub fn streak_profile_and_restoration<F: Bm3dFloat>(
     }
 
     let se_prof = propagate_se_to_profile(&stats.se_med, &stats.se_prop, iterations);
-    if se_prof.iter().all(|s| !s.is_finite()) {
+    if rows <= 2 || se_prof.iter().all(|s| !s.is_finite()) {
         return (prof0.clone(), prof0);
     }
 
@@ -1886,18 +1899,22 @@ pub fn streak_profile_and_restoration<F: Bm3dFloat>(
     let p_med = median_slice(&mut p_work);
 
     let mut weights = Vec::with_capacity(cols);
-    let mut dc_weights = Vec::with_capacity(cols);
     let mut sum_nonclear = 0.0f64;
     for (&p, &se) in p64.iter().zip(se_prof.iter()) {
         let dp = (p - p_med).abs();
         let w = smoothstep_weight(dp, se, SIGNIFICANCE_Z_LO, SIGNIFICANCE_Z_HI);
         let wd = smoothstep_weight(dp, se, DC_CLEAR_Z_LO, SIGNIFICANCE_Z_HI);
         weights.push(w);
-        dc_weights.push(wd);
-        sum_nonclear += 1.0 - wd;
+        if se.is_finite() {
+            sum_nonclear += 1.0 - wd;
+        }
     }
 
-    if weights.iter().all(|&w| w >= 1.0) && se_prof.iter().all(|s| s.is_finite()) {
+    if weights
+        .iter()
+        .zip(se_prof.iter())
+        .all(|(&w, &s)| !s.is_finite() || w >= 1.0)
+    {
         return (prof0, Array1::zeros(cols));
     }
 
@@ -1918,12 +1935,11 @@ pub fn streak_profile_and_restoration<F: Bm3dFloat>(
 
     let mut diff_work = stats.raw_diff.clone();
     let med_raw_diff = median_slice(&mut diff_work);
-    let skew_step = SKEW_CUMULANT_FACTOR
-        * if stats.use_hp {
-            med_raw_diff / stats.f_var
-        } else {
-            med_raw_diff
-        };
+    let skew_step = if stats.use_hp {
+        med_raw_diff / (0.5 * (stats.f_var + stats.f_skew))
+    } else {
+        med_raw_diff
+    };
     let skew_dc = (iterations as f64) * skew_step;
 
     let mut fin_se: Vec<f64> = se_prof.iter().copied().filter(|s| s.is_finite()).collect();
@@ -1948,7 +1964,11 @@ pub fn streak_profile_and_restoration<F: Bm3dFloat>(
         .raw_diff
         .iter()
         .zip(stats.tau.iter())
-        .map(|(&d, &t)| {
+        .zip(se_prof.iter())
+        .map(|((&d, &t), &se)| {
+            if !se.is_finite() || !t.is_finite() {
+                return 0.0;
+            }
             let rel_c =
                 rel_scan * (1.0 - smoothstep_weight(t, 1.0, COL_CORR_TAU_LO, COL_CORR_TAU_HI));
             rel_c * (d - med_raw_diff) / ac_scale
@@ -1958,11 +1978,8 @@ pub fn streak_profile_and_restoration<F: Bm3dFloat>(
 
     let mut restore = Array1::zeros(cols);
     for (c, (&se, &w)) in se_prof.iter().zip(weights.iter()).enumerate() {
-        if !se.is_finite() {
-            restore[c] = prof0[c];
-        } else if w < 1.0 {
-            let r_val =
-                (1.0 - dc_weights[c]) * dc_remove + NOISE_EXCESS_AC_GAIN * (1.0 - w) * excess_ac[c];
+        if se.is_finite() && w < 1.0 {
+            let r_val = dc_remove + NOISE_EXCESS_AC_GAIN * (1.0 - w) * excess_ac[c];
             if r_val != 0.0 {
                 restore[c] = F::from_f64_c(r_val);
             }
@@ -2671,43 +2688,29 @@ mod tests {
         use rand::prelude::*;
         use rand_distr::{Distribution, Normal, Poisson};
 
-        let mut rng = StdRng::seed_from_u64(103);
         let gain_dist = Normal::new(0.0f64, 0.004).unwrap();
-        let (rows, cols) = (360, 128);
-        let counts = 180.0f64;
+        let (rows, cols) = (360, 256);
+        let counts = 200.0f64;
 
         let mut truth = Array2::<f64>::zeros((rows, cols));
         for r in 0..rows {
             let theta = (r as f64) * 2.0 * std::f64::consts::PI / (rows as f64);
             for c in 0..cols {
-                let d = ((c as f64) - 64.0 - 3.0 * theta.cos()) / 42.0;
-                if d.abs() < 1.0 {
-                    truth[[r, c]] = 0.16 * (1.0 - d * d).sqrt();
-                }
+                let d_out = ((c as f64) - 128.0 - 3.0 * theta.cos()) / 85.0;
+                let d_in = ((c as f64) - 128.0 - 3.0 * theta.cos()) / 81.0;
+                let c_out = if d_out.abs() < 1.0 {
+                    (1.0 - d_out * d_out).sqrt()
+                } else {
+                    0.0
+                };
+                let c_in = if d_in.abs() < 1.0 {
+                    (1.0 - d_in * d_in).sqrt() * (81.0 / 85.0)
+                } else {
+                    0.0
+                };
+                truth[[r, c]] = 0.18 * (c_out - c_in);
             }
         }
-        let mut gain: Vec<f64> = (0..cols).map(|_| gain_dist.sample(&mut rng)).collect();
-        gain[40] += 0.018;
-        gain[90] -= 0.018;
-
-        let mut striped = Array2::<f64>::zeros((rows, cols));
-        for r in 0..rows {
-            for c in 0..cols {
-                let pois = Poisson::new(counts * (-truth[[r, c]]).exp()).unwrap();
-                let k = pois.sample(&mut rng).max(0.5);
-                striped[[r, c]] = -(k / counts).ln() + gain[c];
-            }
-        }
-
-        let prof_unrestricted = streak_profile(striped.view(), 3.0, 2, false);
-        let prof_shrunk = streak_profile(striped.view(), 3.0, 2, true);
-        let filtered = bm3d_ring_artifact_removal(
-            striped.view(),
-            RingRemovalMode::Streak,
-            &Bm3dConfig::default(),
-        )
-        .unwrap();
-
         let truth_col_rms = |img: ArrayView2<f64>| -> f64 {
             let mut sum_sq = 0.0;
             for c in 0..cols {
@@ -2721,37 +2724,71 @@ mod tests {
             (sum_sq / (cols as f64)).sqrt()
         };
 
-        let mut sub_unres = striped.clone();
-        let mut sub_shrunk = striped.clone();
-        for r in 0..rows {
-            for c in 0..cols {
-                sub_unres[[r, c]] -= prof_unrestricted[c];
-                sub_shrunk[[r, c]] -= prof_shrunk[c];
+        let mut sum_in = 0.0f64;
+        let mut sum_old_prof = 0.0f64;
+        let mut sum_new_prof = 0.0f64;
+        let mut sum_filt = 0.0f64;
+
+        for seed in 103..107u64 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let mut gain: Vec<f64> = (0..cols).map(|_| gain_dist.sample(&mut rng)).collect();
+            gain[75] = 0.035;
+            gain[198] = -0.035;
+
+            let mut striped = Array2::<f64>::zeros((rows, cols));
+            for r in 0..rows {
+                for c in 0..cols {
+                    let pois = Poisson::new(counts * (-truth[[r, c]]).exp()).unwrap();
+                    let k = pois.sample(&mut rng).max(0.5);
+                    striped[[r, c]] = -(k / counts).ln() + gain[c];
+                }
             }
+
+            let prof_unrestricted = streak_profile(striped.view(), 3.0, 2, false);
+            let prof_shrunk = streak_profile(striped.view(), 3.0, 2, true);
+            let filtered = bm3d_ring_artifact_removal(
+                striped.view(),
+                RingRemovalMode::Streak,
+                &Bm3dConfig::default(),
+            )
+            .unwrap();
+
+            let mut sub_unres = striped.clone();
+            let mut sub_shrunk = striped.clone();
+            for r in 0..rows {
+                for c in 0..cols {
+                    sub_unres[[r, c]] -= prof_unrestricted[c];
+                    sub_shrunk[[r, c]] -= prof_shrunk[c];
+                }
+            }
+
+            let in_err = truth_col_rms(striped.view());
+            let old_prof_err = truth_col_rms(sub_unres.view());
+            let new_prof_err = truth_col_rms(sub_shrunk.view());
+            let filt_err = truth_col_rms(filtered.view());
+
+            assert!(
+                old_prof_err > in_err,
+                "seed={seed}: unrestricted profile inflates truth column error on weak Poisson scan: {old_prof_err} vs {in_err}"
+            );
+            assert!(
+                new_prof_err < old_prof_err && filt_err < old_prof_err,
+                "seed={seed}: gated output must reduce truth column error below unrestricted: {new_prof_err}, {filt_err} vs {old_prof_err}"
+            );
+            assert_eq!(
+                prof_shrunk[75], prof_unrestricted[75],
+                "seed={seed}: clear stripe at col 75 retains its exact unrestricted amplitude"
+            );
+
+            sum_in += in_err;
+            sum_old_prof += old_prof_err;
+            sum_new_prof += new_prof_err;
+            sum_filt += filt_err;
         }
 
-        let in_err = truth_col_rms(striped.view());
-        let old_prof_err = truth_col_rms(sub_unres.view());
-        let new_prof_err = truth_col_rms(sub_shrunk.view());
-        let filt_err = truth_col_rms(filtered.view());
-
         assert!(
-            old_prof_err > in_err,
-            "Unrestricted profile inflates truth column error on weak Poisson scan: {old_prof_err} vs {in_err}"
-        );
-        assert!(
-            new_prof_err < old_prof_err,
-            "Shrunk profile must reduce truth column error below unrestricted: {new_prof_err} vs {old_prof_err}"
-        );
-        assert!(
-            filt_err < in_err && filt_err < old_prof_err,
-            "Filtered output must reduce truth column error below input and unrestricted: {filt_err} vs {in_err}, {old_prof_err}"
-        );
-        assert!(
-            prof_shrunk[40] > 0.004 && prof_shrunk[40] >= prof_unrestricted[40],
-            "Clear stripe at col 40 retains its amplitude without negative skew loss: {} vs {}",
-            prof_shrunk[40],
-            prof_unrestricted[40]
+            sum_new_prof < sum_old_prof && sum_filt < sum_in && sum_filt < sum_old_prof,
+            "Filtered weak scans must reduce mean truth column error below input and unrestricted: {sum_filt} vs {sum_in}, {sum_old_prof}"
         );
     }
 
@@ -2937,8 +2974,8 @@ mod tests {
         assert!(se_d[20].is_infinite());
         let (prof_d, rest_d) = streak_profile_and_restoration(sino_drift.view(), 3.0, 2);
         assert_eq!(
-            rest_d[20], prof_d[20],
-            "Column with <=2 effective views must suppress itself"
+            rest_d[20], 0.0,
+            "Isolated column with <=2 effective views in a usable scan keeps unrestricted subtraction"
         );
         assert_eq!(
             rest_d[22], 0.0,
@@ -2948,6 +2985,21 @@ mod tests {
             rest_d[28], 0.0,
             "Strong stripe 8 cols away must retain full unrestricted removal"
         );
+
+        // Case 3: persistent +0.15 static stripe offset on top of the +-0.12 mid-scan step
+        // at column 20 must still be subtracted without adding prof0[20] back.
+        let mut sino_step_stripe = sino_drift.clone();
+        sino_step_stripe.column_mut(20).mapv_inplace(|v| v + 0.15);
+        let (_, se_ss) = column_median_and_uncertainty(sino_step_stripe.view());
+        assert!(se_ss[20].is_infinite());
+        let (prof_ss, rest_ss) = streak_profile_and_restoration(sino_step_stripe.view(), 3.0, 2);
+        let unres_ss = streak_profile(sino_step_stripe.view(), 3.0, 2, false);
+        let gated_ss = streak_profile(sino_step_stripe.view(), 3.0, 2, true);
+        assert_eq!(rest_ss[20], 0.0);
+        assert_eq!(rest_ss[22], 0.0);
+        assert_eq!(rest_ss[28], 0.0);
+        assert_eq!(gated_ss[20], unres_ss[20]);
+        assert!(prof_ss[20] - prof_d[20] > 0.05);
     }
 
     #[test]

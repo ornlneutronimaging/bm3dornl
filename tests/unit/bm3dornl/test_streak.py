@@ -151,11 +151,13 @@ def estimate_streak_profile_python(sinogram, sigma_smooth=3.0, iterations=3):
         )
         f_var = max(hp_autocov[0], 1e-12)
         f_std = float(np.sqrt(f_var))
+        f_skew = max(float(np.sum(h_hp**3)), 1e-12)
         hp = res0 - _blur_1d_axis(res0, hp_sigma, axis=0)
     else:
         hp_autocov = np.array([1.0], dtype=np.float64)
         f_var = 1.0
         f_std = 1.0
+        f_skew = 1.0
         hp = res0.copy()
 
     med_hp = np.median(hp, axis=0)
@@ -272,7 +274,8 @@ def estimate_streak_profile_python(sinogram, sigma_smooth=3.0, iterations=3):
         dtype=np.float64,
     )
 
-    if np.all(weights >= 1.0) and np.all(np.isfinite(se_prof)):
+    fin_se = np.isfinite(se_prof)
+    if np.all((~fin_se) | (weights >= 1.0)):
         return prof0.astype(np.float32)
 
     fin_tau = tau_col[np.isfinite(tau_col)]
@@ -281,20 +284,24 @@ def estimate_streak_profile_python(sinogram, sigma_smooth=3.0, iterations=3):
     rel_scan = (1.0 - _smoothstep_python(med_tau, 1.0, 1.15, 1.55)) * rows_rel
 
     med_raw_diff = float(np.median(raw_diff))
-    skew_dc = iterations * 1.45 * (med_raw_diff / f_var if use_hp else med_raw_diff)
-    med_se_prof = float(np.median(se_prof[np.isfinite(se_prof)]))
-    frac_nonclear = float(np.mean(1.0 - dc_weights))
+    skew_dc = iterations * (
+        med_raw_diff / (0.5 * (f_var + f_skew)) if use_hp else med_raw_diff
+    )
+    med_se_prof = float(np.median(se_prof[fin_se]))
+    frac_nonclear = float(np.sum((1.0 - dc_weights)[fin_se])) / cols
     w_unc = _smoothstep_python(frac_nonclear, 1.0, 0.77, 0.85)
-    w_sk = _smoothstep_python(abs(skew_dc), med_se_prof, 0.60, 1.10)
+    w_sk = _smoothstep_python(abs(skew_dc), med_se_prof, 0.45, 0.85)
     dc_remove = rel_scan * w_unc * w_sk * skew_dc
 
     ac_scale = f_std if use_hp else 1.0
-    rel_col = rel_scan * (
-        1.0
-        - np.array(
-            [_smoothstep_python(tau_col[c], 1.0, 1.15, 1.75) for c in range(cols)],
-            dtype=np.float64,
-        )
+    rel_col = rel_scan * np.array(
+        [
+            0.0
+            if (not fin_se[c] or not np.isfinite(tau_col[c]))
+            else (1.0 - _smoothstep_python(tau_col[c], 1.0, 1.15, 1.75))
+            for c in range(cols)
+        ],
+        dtype=np.float64,
     )
     excess_ac = _propagate_1d_python(
         rel_col * (raw_diff - med_raw_diff) / ac_scale, iterations
@@ -302,12 +309,8 @@ def estimate_streak_profile_python(sinogram, sigma_smooth=3.0, iterations=3):
 
     restore = np.zeros(cols, dtype=np.float64)
     for c in range(cols):
-        if not np.isfinite(se_prof[c]):
-            restore[c] = prof0[c]
-        elif weights[c] < 1.0:
-            restore[c] = (1.0 - dc_weights[c]) * dc_remove + 0.75 * (
-                1.0 - weights[c]
-            ) * excess_ac[c]
+        if fin_se[c] and weights[c] < 1.0:
+            restore[c] = dc_remove + 0.75 * (1.0 - weights[c]) * excess_ac[c]
 
     return (prof0 - restore).astype(np.float32)
 

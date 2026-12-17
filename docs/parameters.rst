@@ -203,31 +203,32 @@ stacks in both ``"streak"`` and ``"generic"`` modes use local noise maps.
 Weak scans and column uncertainty
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-In single-scale ``mode="streak"`` (the default for 2D sinograms and 3D stacks,
-and the fallback when ``multiscale=True`` selects zero pyramid scales), a column
-median over ``N`` views carries an uncertainty determined by the angular spread
-of the high-pass residual and its positive correlation across projection angles.
-On low-count scans that uncertainty can rival or exceed real detector gain
-offsets, and log-converted Poisson counts become skewed; subtracting raw column
-medians writes excess median variance and skew into constant column offsets,
-which ramp-filtered back projection concentrates into rings and spots near the
-rotation axis.
+In single-scale ``mode="streak"`` (the default for 2D sinograms, 3D stacks,
+and the GUI **Streak** method, as well as the fallback when
+``multiscale=True`` selects zero pyramid scales and direct profile estimation
+via ``estimate_streak_profile``), a column median over ``N`` views carries an
+uncertainty set by the angular spread of the high-pass residual and its
+positive correlation across projection angles. On low-count scans that
+uncertainty can rival or exceed real detector gain offsets, and log-converted
+Poisson counts become skewed; subtracting raw column medians writes excess
+median variance and skew into constant column offsets, which ramp-filtered back
+projection concentrates into rings and spots near the rotation axis.
 
 Each slice estimates every column's standard error from the data itself, using
 debiased positive angular autocorrelation across all view lags, a strictly
 positive pooled noise floor across columns, and finite-sample degrees-of-freedom
-guards (two or fewer effective views suppress only that column's offset so
-adjacent detector stripes are still removed). Columns whose smoothed streak
-offset clearly exceeds their propagated standard error keep the full
-unrestricted correction bit for bit, even when low-count skew compensation
-adjusts weaker columns, so clear detector stripes and high-count columns stay
-untouched. Only columns where the offset is not clearly above its uncertainty
-have their excess median noise (and any low-count skew shift) shrunk smoothly
-after filtering, and the restoration backs off automatically on short-angle
-scans or strongly correlated views where high-pass angular residuals cannot
-separate median noise from object structure. No extra setting is required;
-``mode="generic"`` and active multiscale pyramid levels (one or more coarse
-scales) are unchanged.
+guards: scans with two or fewer actual views skip column subtraction, whereas
+an isolated column with two or fewer effective views inside a longer scan keeps
+its unrestricted subtraction and propagates a finite noise-scale proxy so
+adjacent detector stripes are still removed. Collaborative filtering runs after
+subtracting the full unrestricted profile, and restoration is added only after
+Wiener filtering on columns whose smoothed offset is below ``2.4`` propagated
+standard errors. Columns at or above ``2.4`` standard errors receive zero
+restoration and match the unrestricted output bit for bit, even in mixed scans
+where surrounding weak columns are adjusted; scans where every column is clear,
+short-angle scans, and strongly correlated views are untouched as a whole. No
+extra setting is required; ``mode="generic"``, ``mode="fourier_svd"``, and
+active multiscale pyramid levels (one or more coarse scales) are unchanged.
 
 Advanced Parameters
 -------------------

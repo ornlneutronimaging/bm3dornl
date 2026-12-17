@@ -340,8 +340,26 @@ def test_frozen_0140_release_byte_equivalence_2d_and_3d():
     raw_w2d, arr_w2d = _decode_frozen_f32(_FROZEN_0140_WEAK2D_CLEAR_B64, (128, 2))
     raw_w3d, arr_w3d = _decode_frozen_f32(_FROZEN_0140_WEAK3D_CLEAR_B64, (2, 128, 2))
 
-    # Same-platform exact byte checks for 3D stack and clear columns embedded in
-    # skewed weak data where non-clear columns receive nonzero restoration.
+    # Exact byte checks on every platform:
+    # 1) clear-column restoration entries are IEEE-754 +0.0f32 (0x00000000 bytes),
+    # 2) 2D streak matches the zero-scale multiscale Rust entry byte for byte, and
+    # 3) 3D stack matches the unrestricted 3D reference byte for byte on clear columns.
+    z2d = (s2d - np.float32(s2d.min())) / (
+        np.float32(s2d.max()) - np.float32(s2d.min())
+    )
+    _, rest_2d = bm3d_rust.estimate_streak_profile_and_restore_rust(
+        np.ascontiguousarray(z2d, dtype=np.float32), 3.0, 2
+    )
+    assert rest_2d.astype("<f4").tobytes() == b"\x00" * (4 * s2d.shape[1])
+    out_2d_k0 = bm3d_ring_artifact_removal(
+        s2d,
+        mode="streak",
+        multiscale=True,
+        num_scales=0,
+        log_domain_input=True,
+        threshold=2.7,
+    )
+    assert out_2d.astype("<f4").tobytes() == out_2d_k0.astype("<f4").tobytes()
     assert (
         out_3d.astype("<f4").tobytes()
         == _unrestricted_3d_f32(s3d).astype("<f4").tobytes()
@@ -369,9 +387,14 @@ def test_frozen_0140_release_byte_equivalence_2d_and_3d():
             shrink_by_significance=False,
         ),
     )
-    assert rest_w[6] == 0.0 and rest_w[41] == 0.0
+    assert rest_w[[6, 41]].astype("<f4").tobytes() == b"\x00" * 8
     assert np.any(rest_w != 0.0)
+    assert abs(float(np.median(rest_w[rest_w != 0.0]))) > 0.0
 
+    # The stored 0.14.0 denoised buffers were recorded on linux-aarch64; other OS/CPU
+    # targets differ by 1-3 f32 ULPs inside BM3D transforms and Gaussian kernels due to
+    # non-correctly-rounded libm expf, NEON vs SSE/AVX FMA and FFT butterflies, and
+    # SciPy's float64-to-float32 1D Gaussian slice-map blur.
     if (sys.platform, platform.machine()) == ("linux", "aarch64"):
         assert out_2d.astype("<f4").tobytes() == raw_2d
         assert out_3d.astype("<f4").tobytes() == raw_3d
@@ -507,29 +530,54 @@ def test_strong_stripe_beside_few_effective_views_column_is_removed():
     angles = np.linspace(0, np.pi, 180, endpoint=False)[:, None]
     cols = np.arange(64)[None, :]
     truth = 0.35 + 0.08 * np.sin(angles) * np.cos(cols / 10.0)
-    sino = (truth + rng.normal(0.0, 0.012, size=truth.shape)).astype(np.float32)
+    base_sino = (truth + rng.normal(0.0, 0.012, size=truth.shape)).astype(np.float32)
 
-    # Column 20 has a +-0.12 half-scan step plus N(0, 0.035) noise across 180 views,
+    # Column 20 has a +-0.12 mid-scan step plus zero-mean N(0, 0.035) noise across 180 views,
     # reducing its effective view count to <= 2 (infinite median standard error).
     step = np.where(np.arange(180) < 90, 0.12, -0.12)
-    sino[:, 20] = (truth[:, 20] + step + rng.normal(0.0, 0.035, size=180)).astype(
-        np.float32
-    )
+    step_noise = rng.normal(0.0, 0.035, size=180)
+    step_noise -= step_noise.mean()
+    base_sino[:, 20] = (truth[:, 20] + step + step_noise).astype(np.float32)
 
     # Strong detector stripes 2..4 and 8..10 columns away, inside the 16-column smoothing span.
-    sino[:, 22:25] += np.float32(0.15)
-    sino[:, 28:31] -= np.float32(0.15)
+    base_sino[:, 22:25] += np.float32(0.15)
+    base_sino[:, 28:31] -= np.float32(0.15)
 
-    d_min = np.float32(sino.min())
-    rng32 = np.float32(sino.max()) - d_min
-    z_norm = np.ascontiguousarray((sino - d_min) / rng32, dtype=np.float32)
-    prof, rest = bm3d_rust.estimate_streak_profile_and_restore_rust(z_norm, 3.0, 2)
-    assert rest[20] == prof[20]
-    assert np.all(rest[22:25] == 0.0) and np.all(rest[28:31] == 0.0)
+    for col20_offset in (0.0, 0.15):
+        sino = base_sino.copy()
+        if col20_offset != 0.0:
+            sino[:, 20] += np.float32(col20_offset)
 
-    out_2d = bm3d_ring_artifact_removal(sino, mode="streak")
-    ref_2d = _unrestricted_2d_f32(sino)
-    np.testing.assert_allclose(out_2d[:, 22:25], ref_2d[:, 22:25], rtol=0.0, atol=1e-5)
-    np.testing.assert_allclose(out_2d[:, 28:31], ref_2d[:, 28:31], rtol=0.0, atol=1e-5)
-    assert abs((out_2d[:, 23] - truth[:, 23]).mean()) < 0.02
-    assert abs((out_2d[:, 29] - truth[:, 29]).mean()) < 0.02
+        d_min = np.float32(sino.min())
+        rng32 = np.float32(sino.max()) - d_min
+        z_norm = np.ascontiguousarray((sino - d_min) / rng32, dtype=np.float32)
+        _, rest = bm3d_rust.estimate_streak_profile_and_restore_rust(z_norm, 3.0, 2)
+        assert rest[20] == 0.0
+        assert np.all(rest[22:25] == 0.0) and np.all(rest[28:31] == 0.0)
+
+        out_2d = bm3d_ring_artifact_removal(sino, mode="streak")
+        ref_2d = _unrestricted_2d_f32(sino)
+        np.testing.assert_allclose(out_2d[:, 20], ref_2d[:, 20], rtol=0.0, atol=1e-5)
+        np.testing.assert_allclose(
+            out_2d[:, 22:25], ref_2d[:, 22:25], rtol=0.0, atol=1e-5
+        )
+        np.testing.assert_allclose(
+            out_2d[:, 28:31], ref_2d[:, 28:31], rtol=0.0, atol=1e-5
+        )
+        max_stripe_res = 0.02 if col20_offset == 0.0 else 0.045
+        assert abs((out_2d[:, 23] - truth[:, 23]).mean()) < max_stripe_res
+        assert abs((out_2d[:, 29] - truth[:, 29]).mean()) < 0.02
+
+        stack = np.ascontiguousarray(np.stack([sino, sino], axis=0), dtype=np.float32)
+        out_3d = bm3d_ring_artifact_removal(stack, mode="streak")
+        ref_3d = _unrestricted_3d_f32(stack)
+        assert np.array_equal(out_3d[:, :, 20], ref_3d[:, :, 20])
+        assert np.array_equal(out_3d[:, :, 22:25], ref_3d[:, :, 22:25])
+        assert np.array_equal(out_3d[:, :, 28:31], ref_3d[:, :, 28:31])
+
+        if col20_offset != 0.0:
+            err_in = abs(float((sino[:, 20] - truth[:, 20]).mean()))
+            err_2d = abs(float((out_2d[:, 20] - truth[:, 20]).mean()))
+            err_3d = abs(float((out_3d[0, :, 20] - truth[:, 20]).mean()))
+            assert err_2d < err_in - 0.03
+            assert err_3d < err_in - 0.03
