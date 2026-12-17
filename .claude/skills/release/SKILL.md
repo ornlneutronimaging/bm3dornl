@@ -1,106 +1,124 @@
 ---
 name: release
-description: Cut and publish a bm3dornl release — version bump, changelog, validate, promote next→qa→main, tag, and verify the publish landed
+description: Prepare and validate a bm3dornl release, promote it with approval and verify the published artifacts
 user-invokable: true
 ---
 
-# Release Pipeline (bm3dornl)
+# Release bm3dornl
 
-Cut a new bm3dornl release. The version bump + tag is local git work; building and
-publishing (PyPI + crates.io + GitHub release) happen on CI when the `vX.Y.Z` tag
-arrives — `.github/workflows/release.yml` triggers on `tags: ['v*']`.
+Accept a version `X.Y.Z` without the leading `v`, or propose one for confirmation.
+For 0.x use a minor bump for features or behavior changes and a patch bump for
+backward-compatible fixes. Obtain explicit authorization before promotion and
+before publishing a tag. Keep commits and release notes free of attribution.
 
-## Arguments
-- No args: decide the version (advise patch vs minor per the rule below) and confirm with the user.
-- `<X.Y.Z>`: target version, no leading `v`.
+## Prepare
 
-## Versioning (pre-1.0 semver)
-bm3dornl is `0.x`. Map the release scope to:
-- **minor** (`0.9.0 → 0.10.0`): new features OR any behavior/default change that is
-  not backward-compatible (e.g. changing a default `mode`, `threshold`, or sigma).
-- **patch** (`0.9.0 → 0.9.1`): backward-compatible bug fixes only.
+1. Start with a clean tree. Fetch origin and branch from the current `origin/next`.
+   Check the proposed tag is unused locally and on origin.
+2. Review the changes since the last release, including any default changes.
+   Check that the planned bump produces exactly the requested version.
 
-## Step 1 — Pre-flight
-1. Review the release scope: `git log $(git describe --tags --abbrev=0)..origin/next --oneline`.
-2. Branch off the up-to-date `next`, clean tree:
-   `git fetch origin && git switch -c release/X.Y.Z origin/next`.
-3. Confirm the tag is free: `git ls-remote --tags origin vX.Y.Z` must be empty.
-
-## Step 2 — Bump the version
-`pixi run version-{minor|patch|major}`. Source of truth is
-`src/rust_core/Cargo.toml [workspace.package].version`; the script also syncs
-`pyproject.toml` (`[project].version` + the `bm3dornl-gui==X.Y.Z` optional-dep pin) and
-`src/rust_core/crates/bm3d_gui_egui/pyproject.toml`. All three crates use
-`version.workspace = true`, so the bump propagates. Verify with `pixi run version-show`.
-
-## Step 3 — Refresh Cargo.lock (GOTCHA)
-`version.py` does NOT touch `src/rust_core/Cargo.lock` (or `pixi.lock`). Run
-`pixi run build` so the three workspace crates show the new version in `Cargo.lock`, and
-include the lockfile in the release commit. Leave `pixi.lock` out — its drift is environmental.
-
-## Step 4 — CHANGELOG
-Roll `## Unreleased` in `CHANGELOG.md` into a dated `## X.Y.Z - YYYY-MM-DD` section.
-Build the notes from the actual diffs (`git show <sha>`), not just PR titles; group as
-Changed / Fixed / Security / Internal. Flag any behavior/default change prominently.
-
-## Step 5 — Validate (all must pass before tagging)
-```
-pixi run lint      # fmt + clippy -D warnings
-pixi run build     # maturin --release
-pixi run test      # cargo test --workspace + pytest
+```sh
+git fetch origin
+git switch -c release/X.Y.Z origin/next
+git tag --list vX.Y.Z
+git ls-remote --tags origin refs/tags/vX.Y.Z
+git log "$(git describe --tags --abbrev=0)..HEAD" --oneline
+pixi run version-show
 ```
 
-## Step 6 — Commit
-```
-git add CHANGELOG.md pyproject.toml src/rust_core/Cargo.toml \
-        src/rust_core/crates/bm3d_gui_egui/pyproject.toml src/rust_core/Cargo.lock
-git commit -m "chore: bump version to X.Y.Z
+## Update metadata and validate
 
-<one-line release summary>
+Run `pixi run version-minor` or `pixi run version-patch`. The Rust workspace
+version applies to all four crates (`bm3d_core`, `bm3d_io`, `bm3d_python` and
+`bm3d_gui_egui`). Check both Python project versions, the exact GUI extra pin,
+the software citation and the core README dependency example.
 
-Assisted-With: Claude <model> <noreply@anthropic.com>"
-```
+Roll `## Unreleased` into `## X.Y.Z - YYYY-MM-DD` in the changelog. Describe
+user-visible changes and flag any changes to defaults. Refresh both locks.
 
-## Step 7 — Promote next → qa → main
-All three branches require a PR + 1 approval, but `enforce_admins=false`, so an admin
-pushes directly (a self-opened PR cannot be self-approved). `qa`/`main` trail `next` and
-fast-forward cleanly:
-```
-git push origin HEAD:next      # ff next to the release commit
-git push origin HEAD:qa        # ff qa
-git push origin HEAD:main      # ff main
-```
-Verify: `for b in next qa main; do git ls-remote origin refs/heads/$b; done` — all three
-should point at the release commit.
-
-## Step 8 — Tag (the publish trigger — IRREVERSIBLE)
-```
-git tag -a vX.Y.Z <release-commit> -m "vX.Y.Z"
-git push origin vX.Y.Z
-```
-This fires `release.yml`: builds wheels → publishes `bm3dornl` to PyPI, `bm3d_core` to
-crates.io, and creates the GitHub release (~4–5 min). **PyPI and crates.io do not allow
-reusing a version** — make sure everything is right before pushing the tag.
-
-## Step 9 — Monitor
-```
-gh run watch $(gh run list --workflow=release.yml --limit 1 --json databaseId --jq '.[0].databaseId') --exit-status
+```sh
+pixi lock
+pixi run --locked build
+pixi run --locked version-show
+pixi lock --check
+pixi run --locked lint
+pixi run --locked test
+git diff --text -- pixi.lock src/rust_core/Cargo.lock
 ```
 
-## Step 10 — Verify artifacts landed (report each explicitly)
-```
-gh release view vX.Y.Z                                                  # GitHub release
-curl -sf https://pypi.org/pypi/bm3dornl/X.Y.Z/json >/dev/null && echo PyPI-OK || echo PyPI-MISSING
-curl -s -A "bm3dornl-release-check" https://crates.io/api/v1/crates/bm3d_core \
-  | python3 -c "import sys,json; print('crates.io newest:', json.load(sys.stdin)['crate']['newest_version'])"
-```
-Note: the crates.io API **requires a `User-Agent` header** — omitting it returns an error.
+Confirm that `pixi.lock` records `bm3dornl-gui==X.Y.Z` and that all four
+workspace entries in `Cargo.lock` have version X.Y.Z. Investigate unrelated
+dependency changes. Stop on any failed check.
 
-## Failure modes
-- **Partial publish**: a version can't be re-uploaded to PyPI/crates.io. If a job fails
-  *after* a successful publish of the same version, bump to the next version and
-  re-release. crates.io publish skips already-published crates, so re-running the workflow
-  on the same tag is safe for the crate side.
-- **Tag pushed in error** (before CI published): `git push --delete origin vX.Y.Z` +
-  `git tag -d vX.Y.Z`, fix, re-tag.
-- **Workflow didn't start**: confirm the tag matches `v*` and check the Actions tab.
+```sh
+git add CHANGELOG.md CITATION.cff pyproject.toml pixi.lock \
+        src/rust_core/Cargo.toml src/rust_core/Cargo.lock \
+        src/rust_core/crates/bm3d_core/README.md \
+        src/rust_core/crates/bm3d_gui_egui/pyproject.toml
+git diff --cached --check
+git diff --cached --text
+git commit -m "Bump version to X.Y.Z"
+```
+
+## Promote and publish
+
+Use the approved promotion path through `next`, `qa` and `main`. For authorized
+admin fast-forwards, push one branch at a time. Check Test on each branch,
+Windows GUI where triggered and Build Wheels on main. Stop if a branch
+diverges or a check fails. Verify the three remote tips equal the release SHA.
+
+```sh
+git push origin HEAD:next
+git push origin HEAD:qa
+git push origin HEAD:main
+git rev-parse HEAD
+git ls-remote origin refs/heads/next refs/heads/qa refs/heads/main
+```
+
+Publishing is irreversible. After authorization, tag the verified commit.
+
+```sh
+git tag -a vX.Y.Z HEAD -m "vX.Y.Z"
+git push origin refs/tags/vX.Y.Z
+```
+
+## Watch tag builds
+
+Inspect the push runs for this tag and commit. Watch each matching run ID
+with `gh run watch RUN_ID --exit-status`. Check for missing runs.
+
+```sh
+gh run list --commit "$(git rev-parse HEAD)" --event push \
+  --json databaseId,headBranch,workflowName,status,conclusion \
+  --jq '.[] | select(.headBranch == "vX.Y.Z")'
+```
+
+- Build Wheels (`build.yml`) builds the library wheels and source archive.
+- Release (`release.yml`) calls Build Wheels and publishes the Python library,
+  the stable core crate and the GitHub release.
+- GUI Build (`gui.yml`) publishes GUI wheels to PyPI, attaches desktop assets
+  to GitHub and updates the Homebrew tap for stable releases.
+
+## Verify publication
+
+Report each destination separately. Inspect the files and versions, including
+both Windows architectures. For stable releases check the cask version and
+SHA-256 against the downloaded disk image, and confirm that the stable
+Read the Docs build and rendered documentation identify this release.
+
+```sh
+gh release view vX.Y.Z --json tagName,assets,isDraft,isPrerelease
+for package in bm3dornl bm3dornl-gui; do
+  curl -fsSL "https://pypi.org/pypi/$package/X.Y.Z/json" | jq '.info.version, .urls[].filename'
+done
+curl -fsSL -A bm3dornl-release-check https://crates.io/api/v1/crates/bm3d_core/X.Y.Z | jq '.version.num'
+gh api repos/ornlneutronimaging/homebrew-bm3dornl/contents/Casks/bm3dornl.rb -H 'Accept: application/vnd.github.raw+json'
+gh release download vX.Y.Z --pattern bm3dornl-X.Y.Z-macos-arm64.dmg
+shasum -a 256 bm3dornl-X.Y.Z-macos-arm64.dmg
+curl -fsSL https://bm3dornl.readthedocs.io/en/stable/ | grep -F 'X.Y.Z'
+```
+
+If publication is partial, record exactly which artifacts landed and stop
+for a recovery decision. Never move a published tag or assume a package
+version can be overwritten.

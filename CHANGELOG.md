@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `bm4d_denoise` identifies `return_info` in the error message when the value
+  is not a Python or NumPy boolean.
+
 ## 0.14.0 - 2026-12-16
 
 > **BM4D is a prototype in this release.** It reduces random noise in
