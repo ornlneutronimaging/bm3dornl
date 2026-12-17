@@ -29,8 +29,8 @@ processor. Both options below work without administrator rights.
 * **Portable zip** (releases after 0.12.1). Use **Extract All** on
   ``bm3dornl-<version>-windows-<arch>.zip``. In the destination, open the
   inner ``bm3dornl-<version>-windows-<arch>`` folder and run
-  ``bm3dornl.exe``. To remove it, delete the destination folder after
-  moving out any files you saved there.
+  ``bm3dornl.exe``. To remove it, move out any files you saved in that
+  inner folder, then delete only that folder.
 
 SmartScreen may say **Windows protected your PC** for the installer or
 the app. Check the filename under **More info** before choosing **Run
