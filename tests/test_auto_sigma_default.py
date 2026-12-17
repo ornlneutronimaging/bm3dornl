@@ -3,6 +3,8 @@
 import numpy as np
 import pytest
 
+from stack_reference import assert_stack_reference, stack_reference
+
 import bm3dornl.bm3d as bm3d_module
 from bm3dornl.bm3d import bm3d_ring_artifact_removal
 
@@ -43,6 +45,7 @@ def test_stack_default_estimates_sigma_for_each_slice():
         stack, batch_size=2, progress=lambda done, total: progress.append((done, total))
     )
     assert progress == [(1, 3), (2, 3), (3, 3)]
+    assert actual.tobytes() == stack_reference(stack).tobytes()
     np.testing.assert_array_equal(
         actual, bm3d_ring_artifact_removal(stack, batch_size=1)
     )
@@ -114,6 +117,7 @@ def test_stack_manual_sigma_is_independent_of_batch_size():
     np.testing.assert_array_equal(
         actual, bm3d_ring_artifact_removal(stack, sigma_random=0.05, batch_size=1)
     )
+    assert actual.tobytes() == stack_reference(stack, sigma_random=0.05).tobytes()
     assert not np.array_equal(actual, bm3d_ring_artifact_removal(stack))
 
 
@@ -130,3 +134,61 @@ def test_stack_default_improves_the_input_and_a_high_manual_sigma_damages_it():
     heavy = bm3d_ring_artifact_removal(stack, sigma_random=0.5)
 
     assert error(default) < error(stack) < error(heavy)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("mode", ["generic", "streak"])
+@pytest.mark.parametrize("map_rows", [None, 1, 19])
+@pytest.mark.parametrize("sigma", [0.0, 0.03])
+def test_stack_matches_independent_passes(dtype, mode, map_rows, sigma):
+    rng = np.random.default_rng(131)
+    stack = rng.uniform(0.2, 0.85, (3, 19, 67)).astype(dtype)
+    stack[0] *= 0.6
+    maps = None
+    if map_rows is not None:
+        maps = rng.uniform(0.01, 0.08, (3, map_rows, 67)).astype(dtype)
+    settings = dict(
+        patch_size=8,
+        step_size=4,
+        search_window=21,
+        max_matches=12,
+        sigma_random=sigma,
+        threshold=2.3,
+        streak_sigma_smooth=2.5,
+        streak_iterations=3,
+        sigma_map_smoothing=4.6,
+        streak_sigma_scale=1.4,
+        psd_width=0.94,
+        search_step=2,
+    )
+    expected = stack_reference(stack, mode, sigma_map=maps, **settings)
+    if dtype == np.float32:
+        actual = bm3d_ring_artifact_removal(
+            stack, mode, batch_size=2, sigma_map=maps, **settings
+        )
+    else:
+        bounds = (stack.min(), stack.max())
+        actual = np.concatenate(
+            [
+                bm3d_module.bm3d_rust.filter_stack_f64(
+                    stack[i : i + 2],
+                    bounds,
+                    mode == "streak",
+                    sigma_map=None if maps is None else maps[i : i + 2],
+                    **settings,
+                )
+                for i in (0, 2)
+            ]
+        )
+    assert_stack_reference(actual, expected, settings["sigma_map_smoothing"])
+
+
+@pytest.mark.parametrize(
+    "key,value", [("threshold", -0.1), ("search_window", 0), ("sigma_map_smoothing", 0)]
+)
+@pytest.mark.parametrize("mode", ["generic", "streak"])
+def test_invalid_stack_setting_names_the_parameter(mode, key, value):
+    with pytest.raises(ValueError, match=key):
+        bm3d_ring_artifact_removal(
+            np.ones((2, 16, 24), np.float32), mode, **{key: value}
+        )

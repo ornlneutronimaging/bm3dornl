@@ -148,7 +148,8 @@ Block Matching Parameters
        It must not exceed ``patch_size``; a larger value raises ``ValueError``.
    * - ``search_window``
      - ``24``
-     - Maximum search distance for finding similar patches.
+     - Maximum search distance for finding similar patches. A zero window
+       raises ``ValueError``.
    * - ``max_matches``
      - ``16``
      - Maximum number of similar patches per 3D group.
@@ -167,7 +168,8 @@ Block Matching Parameters
 Streak Mode Parameters
 ----------------------
 
-These parameters only apply when ``mode="streak"``:
+Streak estimation and the PSD model apply in ``"streak"`` mode. Single-scale
+stacks in both ``"streak"`` and ``"generic"`` modes use local noise maps.
 
 .. list-table::
    :header-rows: 1
@@ -185,7 +187,8 @@ These parameters only apply when ``mode="streak"``:
    * - ``sigma_map_smoothing``
      - ``20.0``
      - Smoothing width for the noise map. This map stores a local noise estimate
-       for each input position.
+       for each input position. When estimating the map for a single-scale
+       stack, a nonpositive or nonfinite width raises ``ValueError``.
    * - ``streak_sigma_scale``
      - ``1.1``
      - Scale factor for streak sigma estimation.
@@ -206,7 +209,7 @@ Advanced Parameters
      - Description
    * - ``threshold``
      - ``None``
-     - Hard thresholding coefficient. ``None`` uses the backend default:
+     - A negative hard threshold raises ``ValueError``. ``None`` selects
        ``2.7`` for single-scale BM3D and ``3.5`` for multi-scale BM3D.
    * - ``batch_size``
      - ``32``

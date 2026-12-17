@@ -9,6 +9,12 @@
 - C and C++ programs can filter strided sinograms and stacks in float32 or
   float64 through shared or static libraries with CMake and Conan 2 support.
 
+### Changed
+
+- Single-scale stack filtering raises `ValueError` for negative `threshold`,
+  zero `search_window` or nonpositive `sigma_map_smoothing` when estimating
+  a noise map. Ctrl-C is checked after every plane, even without progress reporting.
+
 ### Fixed
 
 - `bm4d_denoise` identifies `return_info` in the error message when the value

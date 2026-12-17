@@ -12,6 +12,8 @@ ValueError.
 import numpy as np
 import pytest
 
+from stack_reference import stack_reference
+
 from bm3dornl import bm3d_ring_artifact_removal
 from bm3dornl import bm3d_rust
 
@@ -138,6 +140,10 @@ def test_stack_search_step_per_mode(mode):
     for kwargs, expected in STACK_SEARCH_STEPS[mode]:
         result = run(image, mode=mode, **kwargs)
         explicit = dict(kwargs, search_step=expected)
+        if mode != "fourier_svd":
+            sigma = SIGMA / float(image.max() - image.min())
+            oracle = stack_reference(image, mode, sigma_random=sigma, **explicit)
+            assert result.tobytes() == oracle.tobytes()
         np.testing.assert_array_equal(result, run(image, mode=mode, **explicit))
         explicit["search_step"] = 1 if expected != 1 else 4
         assert not np.array_equal(result, run(image, mode=mode, **explicit))

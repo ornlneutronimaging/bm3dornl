@@ -1,4 +1,4 @@
-use bm3d_core::stack::filter_stack_plane;
+use bm3d_core::stack::StackFilter;
 use bm3d_core::{
     Bm3dConfig, Bm3dFloat, Bm3dPlans, MultiscaleConfig, RingRemovalMode,
     multiscale_bm3d_streak_removal_with_plans,
@@ -307,6 +307,7 @@ impl<F: Bm3dFloat> Buffers<F> {
         let bounds = (lo.to_f64().unwrap(), hi.to_f64().unwrap());
         let stack_config = config.base::<f64>();
         let plans = Bm3dPlans::new(base.patch_size, base.max_matches);
+        let mut filter = StackFilter::new(&plans);
         for p in 0..l.planes {
             // Copy the entire plane before any writes so exact in-place calls are safe.
             let mut image = Array2::zeros((l.rows, l.cols));
@@ -324,7 +325,7 @@ impl<F: Bm3dFloat> Buffers<F> {
                 if !(hi - lo).is_finite() {
                     return Err(NONFINITE);
                 }
-                filter_stack_plane(image, bounds, mode, &stack_config, None, &plans)
+                filter.filter_plane(image, bounds, mode, &stack_config, None)
             } else {
                 bm3d_ring_artifact_removal_with_plans(image.view(), mode, base, &plans)
             }

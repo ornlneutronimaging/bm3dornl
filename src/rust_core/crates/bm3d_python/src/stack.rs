@@ -1,6 +1,6 @@
 use super::{make_progress_fn, map_stack_error, standard_layout};
 use bm3d_core::{
-    Bm3dConfig, Bm3dPlans, RingRemovalMode, pipeline::check_image_size, stack::filter_stack_plane,
+    Bm3dConfig, Bm3dPlans, RingRemovalMode, pipeline::check_image_size, stack::StackFilter,
 };
 use ndarray::Axis;
 use numpy::{IntoPyArray, PyArray3, PyReadonlyArray3};
@@ -46,28 +46,30 @@ macro_rules! stack_binding {
                 search_step: Some(search_step), ..defaults
             };
             let mode = if streak { RingRemovalMode::Streak } else { RingRemovalMode::Generic };
-            let result = py.detach(|| {
-                let (count, rows, cols) = data.dim();
-                config.validate()?;
-                check_image_size(rows, cols, patch_size)?;
-                if let Some(map) = &maps
-                    && ![data.dim(), (count, 1, cols), (1, 1, 1)].contains(&map.dim())
-                {
-                    return Err("Invalid sigma_map shape".into());
+            let (count, rows, cols) = data.dim();
+            map_stack_error(config.validate())?;
+            map_stack_error(check_image_size(rows, cols, patch_size))?;
+            if let Some(map) = &maps
+                && ![data.dim(), (count, 1, cols), (1, 1, 1)].contains(&map.dim())
+            {
+                return Err(pyo3::exceptions::PyValueError::new_err("Invalid sigma_map shape"));
+            }
+            let progress = progress_callback.map(make_progress_fn);
+            let plans = Bm3dPlans::new(patch_size, max_matches);
+            let mut filter = StackFilter::new(&plans);
+            for (i, mut plane) in data.outer_iter_mut().enumerate() {
+                let map = maps.as_ref().map(|m| m.index_axis(Axis(0), if m.dim().0 == 1 { 0 } else { i }));
+                let output = py.detach(|| {
+                    filter.filter_plane(plane.to_owned(), bounds, mode, &config, map)
+                });
+                py.check_signals()?;
+                let output = map_stack_error(output)?;
+                plane.assign(&output);
+                if let Some(callback) = &progress {
+                    map_stack_error(callback(i + 1, count))?;
                 }
-                let progress = progress_callback.map(make_progress_fn);
-                let plans = Bm3dPlans::new(patch_size, max_matches);
-                for (i, mut plane) in data.outer_iter_mut().enumerate() {
-                    let map = maps.as_ref().map(|m| m.index_axis(Axis(0), if m.dim().0 == 1 { 0 } else { i }));
-                    let output = filter_stack_plane(plane.to_owned(), bounds, mode, &config, map, &plans)?;
-                    plane.assign(&output);
-                    if let Some(callback) = &progress {
-                        callback(i + 1, count)?;
-                    }
-                }
-                Ok(data)
-            });
-            Ok(map_stack_error(result)?.into_pyarray(py))
+            }
+            Ok(data.into_pyarray(py))
         }
     };
 }

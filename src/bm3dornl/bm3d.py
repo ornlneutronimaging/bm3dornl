@@ -92,20 +92,21 @@ def bm3d_ring_artifact_removal(
         Stride between reference patches. It must not exceed ``patch_size``.
         Default: 4.
     search_window : int, optional
-        Block-matching search window. Default: 24.
+        Positive block-matching search window. Default: 24.
     max_matches : int, optional
         Maximum similar patches in each group. Default: 16.
     batch_size : int, optional
         Stack slices processed together. Default: 32.
     threshold : float | None, optional
-        Hard-threshold coefficient. ``None`` uses 2.7 for single-scale BM3D.
+        Nonnegative hard-threshold coefficient. ``None`` uses 2.7 for single-scale BM3D.
         It uses 3.5 for multiscale BM3D.
     streak_sigma_smooth : float, optional
         Gaussian smoothing width for streak estimation. Default: 3.0.
     streak_iterations : int, optional
         Streak-estimation iterations. Default: 2.
     sigma_map_smoothing : float, optional
-        Smoothing width for the local noise map. Default: 20.0.
+        Smoothing width for the local noise map. A single-scale stack
+        without an explicit map requires a finite positive width. Default: 20.0.
     streak_sigma_scale : float, optional
         Multiplier for the streak noise estimate. Default: 1.1.
     psd_width : float, optional
@@ -154,7 +155,9 @@ def bm3d_ring_artifact_removal(
     ValueError
         If multiscale=True with mode other than "streak", if step_size is 0
         or exceeds patch_size, if search_step is 0, or if sigma_random is
-        negative, or if sigma_map has the wrong shape.
+        negative, or if sigma_map has the wrong shape. A single-scale stack
+        rejects a negative threshold, zero search window or nonpositive
+        smoothing width when estimating a local map.
     """
     if not isinstance(mode, str):
         raise TypeError(f"mode must be a str, got {type(mode).__name__}")

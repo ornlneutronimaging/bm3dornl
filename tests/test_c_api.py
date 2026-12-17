@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from stack_reference import assert_stack_reference, stack_reference
+
 from bm3dornl import __version__, bm3d_ring_artifact_removal, bm3d_rust
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -144,6 +146,14 @@ def test_c_api_bits(api, dtype, mode, planes, sigma, step):
     if planes > 1:
         data[0] *= 0.6
     expected = reference(data[0] if planes == 1 else data, mode, sigma, step)
+    if planes > 1 and mode != 1:
+        oracle = stack_reference(
+            data,
+            "streak" if mode == 0 else "generic",
+            sigma_random=sigma,
+            search_step=step,
+        )
+        assert_stack_reference(expected, oracle)
     dst = np.full((planes, rows + 2, cols + 7), -9, dtype=dtype)
     layout = Layout(
         planes,
