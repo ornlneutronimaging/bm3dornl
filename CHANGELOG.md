@@ -19,6 +19,9 @@
 
 - `bm4d_denoise` identifies `return_info` in the error message when the value
   is not a Python or NumPy boolean.
+- Python stack calls reject unknown modes and nonpositive `batch_size` values
+  before allocating output. The `fourier_svd` mode applies Fourier-SVD and BM3D
+  to each sinogram independently.
 
 ## 0.14.0 - 2026-12-16
 

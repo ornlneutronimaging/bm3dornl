@@ -73,16 +73,19 @@ def bm3d_ring_artifact_removal(
         Input with shape ``(H, W)`` or ``(N, H, W)``.
     mode : str, optional
         Use ``"generic"`` for white noise. Use ``"streak"`` to estimate and
-        subtract a vertical streak profile before BM3D. Case-insensitive.
+        subtract a vertical streak profile before BM3D. Use ``"fourier_svd"``
+        for Fourier-SVD preprocessing and BM3D on each image independently.
+        Mode names are case-insensitive.
         Default: ``"streak"``.
     sigma_random : float, optional
         Random-noise standard deviation. Values at or below 1e-6 estimate it
         from each sinogram; the estimate is the column-to-column streak
         amplitude, which suits streak removal and is too low to denoise white
         noise in ``"generic"`` mode. For single-scale processing a larger
-        value is in units of the data range (max - min, of the whole stack
-        for 3D input); it also denoises the sinogram itself, and a value
-        above the true noise level removes sample detail. For multiscale it
+        value is in units of the data range (max - min). Generic and streak
+        stacks use the whole stack range. Fourier-SVD uses each image's range.
+        This also denoises the sinogram itself. A value above the true noise
+        level removes sample detail. For multiscale it
         is in the units of the log-domain data and sets the streak-detection
         thresholds; when multiscale runs with zero scales it is used as in
         single-scale processing, on the log-domain data. Default: 0.0.
@@ -96,7 +99,7 @@ def bm3d_ring_artifact_removal(
     max_matches : int, optional
         Maximum similar patches in each group. Default: 16.
     batch_size : int, optional
-        Stack slices processed together. Default: 32.
+        Positive number of stack slices processed together. Default: 32.
     threshold : float | None, optional
         Nonnegative hard-threshold coefficient. ``None`` uses 2.7 for single-scale BM3D.
         It uses 3.5 for multiscale BM3D.
@@ -116,7 +119,7 @@ def bm3d_ring_artifact_removal(
         Map of local streak-noise estimates for single-scale stack
         processing, of shape ``(N, H, W)`` or ``(N, 1, W)``. Shape
         ``(1, 1, 1)`` turns the local map off for every slice. Multiscale
-        ignores it. Default: ``None``, computed from each slice.
+        and Fourier-SVD ignore it. Default: ``None``, computed from each slice.
     multiscale : bool, optional
         Enable multiscale processing for wide streaks. Default: ``False``.
     num_scales : int | None, optional
@@ -144,20 +147,18 @@ def bm3d_ring_artifact_removal(
     Returns
     -------
     np.ndarray
-        Denoised data with the input shape. Two-dimensional and multiscale
-        results use float32. Three-dimensional single-scale results use the
-        input dtype.
+        Denoised data with the input shape. Single-scale generic and streak
+        stacks use the input dtype. Other results use float32.
 
     Raises
     ------
     TypeError
         If mode is not a str.
     ValueError
-        If multiscale=True with mode other than "streak", if step_size is 0
-        or exceeds patch_size, if search_step is 0, or if sigma_random is
-        negative, or if sigma_map has the wrong shape. A single-scale stack
-        rejects a negative threshold, zero search window or nonpositive
-        smoothing width when estimating a local map.
+        For unsupported modes, multiscale outside streak mode, invalid map
+        shape, negative sigma_random or threshold, zero step_size, search_step
+        or search_window, or step_size above patch_size. Stack batch_size and
+        sigma_map_smoothing for estimated stack maps must be positive.
     """
     if not isinstance(mode, str):
         raise TypeError(f"mode must be a str, got {type(mode).__name__}")
@@ -173,17 +174,19 @@ def bm3d_ring_artifact_removal(
             f"multiscale=True only supports mode='streak', got mode='{mode_arg}'"
         )
 
-    # Check Dimension
     is_stack = sinogram.ndim == 3
+    fourier = mode in ("fourier_svd", "fouriersvd")
+    if is_stack:
+        if batch_size <= 0:
+            raise ValueError("batch_size must be > 0 for stacks")
+        if mode not in ("streak", "generic") and not fourier:
+            raise ValueError(
+                f"Invalid stack mode {mode_arg!r}. Expected 'streak', 'generic' or 'fourier_svd'."
+            )
 
-    if not is_stack:
-        # =====================================================================
-        # 2D Case: Rust implementation
-        # =====================================================================
-        sinogram_f32 = np.ascontiguousarray(sinogram, dtype=np.float32)
-
+    def filter_image(image):
+        sinogram_f32 = np.ascontiguousarray(image, dtype=np.float32)
         if multiscale:
-            # Multi-scale BM3D (streak mode only, validated above)
             return bm3d_rust.multiscale_bm3d_streak_removal_2d(
                 sinogram_f32,
                 num_scales=num_scales,
@@ -217,6 +220,9 @@ def bm3d_ring_artifact_removal(
                 search_step=search_step,
             )
 
+    if not is_stack:
+        return filter_image(sinogram)
+
     # Resolve progress callback for 3D processing
     _progress_cb = None
     _progress_bar = None
@@ -241,31 +247,17 @@ def bm3d_ring_artifact_removal(
     else:
         _use_tqdm = False
 
-    # Handle 3D + multiscale: process slice-by-slice
-    if multiscale:
+    if multiscale or fourier:
         n_slices = sinogram.shape[0]
         output_result = np.empty_like(sinogram, dtype=np.float32)
 
         if _use_tqdm:
-            _progress_bar = tqdm(total=n_slices, desc="BM3D multiscale", unit="slice")
+            label = "BM3D multiscale" if multiscale else "BM3D Fourier-SVD"
+            _progress_bar = tqdm(total=n_slices, desc=label, unit="slice")
 
         try:
             for i in range(n_slices):
-                slice_f32 = np.ascontiguousarray(sinogram[i], dtype=np.float32)
-                output_result[i] = bm3d_rust.multiscale_bm3d_streak_removal_2d(
-                    slice_f32,
-                    num_scales=num_scales,
-                    filter_strength=filter_strength,
-                    threshold=threshold,
-                    debin_iterations=debin_iterations,
-                    patch_size=patch_size,
-                    step_size=step_size,
-                    search_window=search_window,
-                    max_matches=max_matches,
-                    sigma_random=float(sigma_random),
-                    log_domain_input=log_domain_input,
-                    search_step=search_step,
-                )
+                output_result[i] = filter_image(sinogram[i])
                 if _progress_bar is not None:
                     _progress_bar.update(1)
                 elif _progress_cb is not None:

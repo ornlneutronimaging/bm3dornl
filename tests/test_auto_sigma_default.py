@@ -192,3 +192,22 @@ def test_invalid_stack_setting_names_the_parameter(mode, key, value):
         bm3d_ring_artifact_removal(
             np.ones((2, 16, 24), np.float32), mode, **{key: value}
         )
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"mode": "generic"}, {"mode": "fourier_svd"}, {"multiscale": True}]
+)
+@pytest.mark.parametrize("size", [0, -1])
+def test_invalid_stack_batch_size_precedes_output_allocation(monkeypatch, size, kwargs):
+    stack = np.ones((3, 16, 24), dtype=np.float32)
+    monkeypatch.setattr(
+        np, "empty_like", lambda *a, **kw: pytest.fail("allocated output")
+    )
+    with pytest.raises(ValueError, match="batch_size"):
+        bm3d_ring_artifact_removal(stack, batch_size=size, **kwargs)
+
+
+def test_unknown_stack_mode_names_the_argument():
+    stack = np.ones((3, 16, 24), dtype=np.float32)
+    with pytest.raises(ValueError, match="mode.*NotAFilter"):
+        bm3d_ring_artifact_removal(stack, mode="NotAFilter")
