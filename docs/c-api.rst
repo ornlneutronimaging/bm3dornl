@@ -57,15 +57,41 @@ This function accepts padded input rows and writes a packed output.
         return bm3dornl_image_f32(&cfg, layout, input, output, nullptr, nullptr);
     }
 
+Projection stacks
+-----------------
+
+For a packed projection stack stored as ``[angle, y, x]``, each detector
+row ``y`` defines one sinogram plane. Its rows are angles and its columns
+are detector positions ``x``. Advancing one angle skips a full projection,
+while advancing one plane skips one detector row. This example filters
+in place without transposing or copying the stack. The library uses
+temporary storage for one sinogram at a time.
+
+.. code-block:: cpp
+
+    #include <bm3dornl.h>
+
+    int clean_projections(float *data, size_t angles, size_t height, size_t width) {
+        bm3dornl_config cfg;
+        int status = bm3dornl_config_init(&cfg, sizeof cfg, BM3DORNL_STREAK);
+        if (status != BM3DORNL_OK) return status;
+        const size_t projection = height * width;
+        bm3dornl_layout layout{height, angles, width, projection, width, projection, width};
+        return bm3dornl_stack_f32(&cfg, layout, data, data, nullptr, nullptr);
+    }
+
 Layout and ownership
 --------------------
 
 * Use ``bm3dornl_image_f32`` or ``bm3dornl_image_f64`` for one image. Use
   ``bm3dornl_stack_f32`` or ``bm3dornl_stack_f64`` for a stack in
   (plane, row, column) order. All dimensions are positive.
-* Strides are in **elements** of the chosen precision. Row stride must
-  cover the columns. With multiple planes, plane stride must cover
-  ``(rows - 1) * row_stride + cols``. Each buffer must contain at least
+* Strides are in **elements** of the chosen precision. Choose either
+  layout independently for input and output. For sequential planes use
+  ``row_stride >= cols`` and ``plane_stride >= (rows - 1) * row_stride + cols``.
+  For interleaved planes use ``plane_stride >= cols`` and
+  ``row_stride >= (planes - 1) * plane_stride + cols``.
+  Each buffer must contain at least
   ``(planes - 1) * plane_stride + (rows - 1) * row_stride + cols`` elements.
   Plane strides are ignored for addressing a single plane.
 * The caller owns all memory and keeps it alive for the synchronous call.

@@ -185,6 +185,64 @@ def test_c_api_bits(api, dtype, mode, planes, sigma, step):
     assert data.tobytes() == expected.tobytes()
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("mode", [0, 1, 2])
+def test_projection_stack(api, dtype, mode):
+    angles, height, width = 16, 3, 48
+    cfg = config(api, mode)
+    cfg.sigma_random = 0.025
+    if mode == 1:
+        cfg.num_scales = 1
+    run = getattr(api, f"bm3dornl_stack_f{np.dtype(dtype).itemsize * 8}")
+    planes = (
+        np.random.default_rng(43)
+        .uniform(0.2, 0.9, (height, angles, width))
+        .astype(dtype)
+    )
+    expected = np.empty_like(planes)
+    packed = Layout(height, angles, width, width, angles * width, width, angles * width)
+    assert (
+        run(ct.byref(cfg), packed, planes.ctypes.data, expected.ctypes.data, None, None)
+        == 0
+    )
+
+    for pad in (0, 3):
+        pitch = width + pad
+        stride = height * pitch + pad
+        src = np.full((angles, stride), -7, dtype=dtype)
+        dst = src.copy()
+        wanted = src.copy()
+        for y in range(height):
+            columns = slice(y * pitch, y * pitch + width)
+            src[:, columns] = planes[y]
+            wanted[:, columns] = expected[y]
+        mixed = Layout(height, angles, width, stride, pitch, width, angles * width)
+        sequential = np.empty_like(planes)
+        assert (
+            run(
+                ct.byref(cfg),
+                mixed,
+                src.ctypes.data,
+                sequential.ctypes.data,
+                None,
+                None,
+            )
+            == 0
+        )
+        assert sequential.tobytes() == expected.tobytes()
+        layout = Layout(height, angles, width, stride, pitch, stride, pitch)
+        assert (
+            run(ct.byref(cfg), layout, src.ctypes.data, dst.ctypes.data, None, None)
+            == 0
+        )
+        assert dst.tobytes() == wanted.tobytes()
+        assert (
+            run(ct.byref(cfg), layout, src.ctypes.data, src.ctypes.data, None, None)
+            == 0
+        )
+        assert src.tobytes() == wanted.tobytes()
+
+
 def test_larger_config_preserves_extension(api):
     class Extended(ct.Structure):
         _fields_ = [("prefix", Config), ("extra", ct.c_uint64)]
@@ -213,6 +271,10 @@ def test_c_api_errors(api):
     assert run(c=None) == run(src=None) == run(dst=None) == 1
     assert run(src=a + 1) == run(dst=b + 1) == 1
     assert run(dst=a + 4) == 3
+    for row, plane in [(32, 15), (31, 16), (16, 255)]:
+        assert run(shape=Layout(2, 16, 16, row, plane, 32, 16)) == 2
+        assert run(shape=Layout(2, 16, 16, 32, 16, row, plane)) == 2
+    assert run(dst=a, shape=Layout(2, 16, 16, 32, 16, 16, 256)) == 3
     assert api.bm3dornl_image_f32(ct.byref(cfg), layout, a, b, None, None) == 2
     for name, _ in Layout._fields_:
         bad = Layout.from_buffer_copy(layout)

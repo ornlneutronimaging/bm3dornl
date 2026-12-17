@@ -179,16 +179,17 @@ impl Config {
 impl Layout {
     fn end<F>(&self, base: *const F, row: usize, plane: usize) -> Result<usize, i32> {
         check_pointer(base)?;
-        let span = (self.rows - 1)
-            .checked_mul(row)
-            .and_then(|n| n.checked_add(self.cols))
-            .ok_or(LAYOUT)?;
-        if row < self.cols || (self.planes > 1 && plane < span) {
+        let last_row = (self.rows - 1).checked_mul(row).ok_or(LAYOUT)?;
+        let last_plane = (self.planes - 1).checked_mul(plane).ok_or(LAYOUT)?;
+        let plane_span = last_row.checked_add(self.cols).ok_or(LAYOUT)?;
+        let row_span = last_plane.checked_add(self.cols).ok_or(LAYOUT)?;
+        let sequential = row >= self.cols && (self.planes == 1 || plane >= plane_span);
+        let interleaved = plane >= self.cols && row >= row_span;
+        if !sequential && !interleaved {
             return Err(LAYOUT);
         }
-        (self.planes - 1)
-            .checked_mul(plane)
-            .and_then(|n| n.checked_add(span))
+        last_plane
+            .checked_add(plane_span)
             .and_then(|n| n.checked_mul(size_of::<F>()))
             .filter(|&n| n <= isize::MAX as usize)
             .and_then(|n| base.addr().checked_add(n))
