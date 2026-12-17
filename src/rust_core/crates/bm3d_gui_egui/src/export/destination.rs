@@ -142,6 +142,16 @@ impl SaveRequest {
         if planes.progress.done.load(Ordering::Relaxed) != planes.data.dim().0 {
             return Ok(ExportStatus::Cancelled);
         }
+        let mut staging = staging;
+        let saved = staging.path().to_owned();
+        // Permission restoration can fail before the first rename.
+        staging.file.disable_cleanup(true);
+        Ok(self
+            .publish_complete(staging)
+            .unwrap_or_else(|error| ExportStatus::Retained { saved, error }))
+    }
+
+    fn publish_complete(self, staging: Staging) -> Outcome {
         let staging = staging
             .finish(self.replace.as_ref())
             .map_err(|e| format!("Could not preserve file permissions or group. {e}"))?;

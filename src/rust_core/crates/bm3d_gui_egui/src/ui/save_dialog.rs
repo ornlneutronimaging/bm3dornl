@@ -105,9 +105,17 @@ impl SaveDialog {
                     Ok(ExportStatus::Retained {saved,error}) if error.starts_with(crate::export::UNSAFE_DRIVE) => SaveState::Error(
                         ErrorNotice::new(crate::export::UNSAFE_DRIVE, format!("The slices are saved in {}. Rename it yourself.",saved.display())).with_details(error)
                     ),
-                    Ok(ExportStatus::Retained {saved,error}) => SaveState::Error(
-                        ErrorNotice::new("Could not publish the TIFF sequence.", format!("All slices are in {}. Move this folder to the desired location.",saved.display())).with_details(error)
-                    ),
+                    Ok(ExportStatus::Retained { saved, error }) => {
+                        let summary = if self.return_to_app {
+                            "Could not return data to the main application."
+                        } else {
+                            "Could not publish the export."
+                        };
+                        SaveState::Error(
+                            ErrorNotice::new(summary, format!("Complete export kept at {}", saved.display()))
+                                .with_details(format!("{error}\nSaved export: {}", saved.display())),
+                        )
+                    }
                     Ok(ExportStatus::Conflict { requested, saved }) => SaveState::Error(
                         ErrorNotice::new(
                             "The destination changed during export. Your export was saved separately.",
@@ -404,6 +412,31 @@ mod tests {
                 .viewport_commands
                 .values()
                 .all(|cmds| !cmds.contains(&ViewportCommand::Close))
+        );
+        let (job, tx) = ExportJob::channel(4);
+        app.save_dialog.state = SaveState::Saving(job);
+        tx.send(Ok(ExportStatus::Retained {
+            saved: "recovery.h5".into(),
+            error: "Cannot rename".into(),
+        }))
+        .unwrap();
+        let output = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx, &mut frame));
+        assert!(
+            output
+                .viewport_commands
+                .values()
+                .all(|cmds| !cmds.contains(&ViewportCommand::Close))
+        );
+        let SaveState::Error(notice) = &app.save_dialog.state else {
+            panic!("Expected a return error")
+        };
+        assert_eq!(
+            notice,
+            &ErrorNotice::new(
+                "Could not return data to the main application.",
+                "Complete export kept at recovery.h5",
+            )
+            .with_details("Cannot rename\nSaved export: recovery.h5")
         );
         let (job, tx) = ExportJob::channel(4);
         app.save_dialog.state = SaveState::Saving(job);

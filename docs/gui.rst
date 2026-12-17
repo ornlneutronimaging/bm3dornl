@@ -245,11 +245,12 @@ closing a minimized window. Use a regular file path for single-file exports and
 When replacing an existing file, reopen the path to read the new data.
 An open handle still refers to the old file.
 
-If another file appears at the chosen path or replaces the file you selected,
-BM3DORNL keeps the export separately. Open **Details** for the paths.
+If the final permission change or rename fails, or the destination changes
+during export, BM3DORNL keeps the finished file separately. Open **Details**
+for the recovery path. A failed launcher return also leaves the viewer open.
 On Unix, new files follow the usual creation permissions. Replacements keep
 the selected file's mode and group. If the system denies a group change,
-the original file stays in place. Choose a new name to save a separate copy.
+the original file stays in place.
 
 BM4D export settings
 --------------------

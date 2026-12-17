@@ -43,6 +43,8 @@
 
 ### Fixed
 
+- Finished TIFF and HDF5 exports survive publication failures. The viewer shows the recovery path, including for launcher returns.
+
 - `bm4d_denoise` identifies `return_info` in the error message when the value
   is not a Python or NumPy boolean.
 - Python stack calls reject unknown modes and nonpositive `batch_size` values
