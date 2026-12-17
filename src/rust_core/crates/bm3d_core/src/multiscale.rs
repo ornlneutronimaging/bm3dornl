@@ -38,6 +38,7 @@ const DEFAULT_MULTISCALE_FILTER_STRENGTH: f64 = 1.0;
 
 /// Default threshold for multi-scale
 const DEFAULT_MULTISCALE_THRESHOLD: f64 = 3.5;
+const PROFILE_WINDOW: usize = 201;
 
 /// Target height of the vertically binned sinogram (Mäkinen et al. 2021,
 /// Section 3.2 and Figure 5). Streaks are vertically constant, so they
@@ -1006,6 +1007,72 @@ fn multiscale_denoise_log_domain<F: Bm3dFloat>(
     Ok(output)
 }
 
+/// Use the same horizon as the final background subtraction. A median
+/// preserves a monotone step but ignores isolated stripes up to its radius.
+/// Near a stationary step the coarse correction can contain both, so use
+/// only the narrow departures from the input's local trend there.
+fn protect_walls<F: Bm3dFloat>(
+    correction: &mut [F],
+    medians: &[F],
+    variances: &[F],
+    patch_span: usize,
+) {
+    const RADIUS: usize = 4;
+    let trend = compute_1d_median_filter(medians, PROFILE_WINDOW);
+    let mut walls = vec![false; medians.len()];
+    let mut jumps: Vec<F> = medians.windows(2).map(|p| (p[1] - p[0]).abs()).collect();
+    let typical_jump = median_of(&mut jumps).unwrap_or(F::zero());
+    let mut weight = vec![F::zero(); correction.len()];
+    for edge in 1..trend.len() {
+        let jump = (trend[edge] - trend[edge - 1]).abs();
+        // Require both an unusual jump and low variation across angles.
+        let scatter = (variances[edge - 1] + variances[edge]).sqrt();
+        if jump <= F::from_f64_c(4.0) * typical_jump || jump <= F::from_f64_c(2.0) * scatter {
+            continue;
+        }
+
+        // A nearby stripe can displace the step in the median profile.
+        // Fit both sides of the jump so a larger stripe cannot win by amplitude.
+        let left = edge.saturating_sub(RADIUS).max(1);
+        let right = (edge + RADIUS).min(medians.len() - 1);
+        let mismatch =
+            |i: usize| (medians[i - 1] - trend[left - 1]).abs() + (medians[i] - trend[right]).abs();
+        let mut wall = edge;
+        for i in left..=right {
+            if mismatch(i) < mismatch(wall) {
+                wall = i;
+            }
+        }
+        walls[wall] = true;
+
+        // Fade out over the outer half of a coarsest-scale patch to
+        // avoid a new seam where the two estimates meet.
+        let start = wall.saturating_sub(patch_span);
+        let end = (wall + patch_span).min(trend.len());
+        for (offset, w) in weight[start..end].iter_mut().enumerate() {
+            let col = start + offset;
+            if F::from_f64_c(2.0) * variances[col].sqrt() >= jump {
+                continue;
+            }
+            let distance = col.abs_diff(wall).min(col.abs_diff(wall - 1));
+            let taper = F::usize_as(2 * (patch_span - distance)) / F::usize_as(patch_span);
+            *w = w.max(taper.min(F::one()));
+        }
+    }
+    let mut start = 0;
+    for end in (1..medians.len())
+        .filter(|&i| walls[i])
+        .chain([medians.len()])
+    {
+        let local = compute_1d_median_filter(&medians[start..end], 2 * RADIUS + 1);
+        for (i, &level) in (start..end).zip(&local) {
+            let narrow = level - medians[i];
+            correction[i] = (F::one() - weight[i]) * correction[i] + weight[i] * narrow;
+        }
+        start = end;
+    }
+}
+
 /// The horizontal multiscale pyramid, operating on data already in the domain
 /// the model assumes (log-transformed, or whatever the caller vouched for
 /// via [`MultiscaleConfig::log_domain_input`]) and already vertically binned
@@ -1030,6 +1097,7 @@ fn multiscale_denoise_pyramid<F: Bm3dFloat>(
     let noise_var_threshold = (sigma_global * sigma_global) * F::from_f64_c(2.0);
 
     // Calculate Column Variance of the Input Sinogram
+    let mut fine_col_medians = Vec::with_capacity(cols);
     let mut fine_col_vars = Vec::with_capacity(cols);
     let n_rows_f = F::from_f64_c(rows as f64);
 
@@ -1051,6 +1119,7 @@ fn multiscale_denoise_pyramid<F: Bm3dFloat>(
             sum_sq += diff * diff;
         }
         let var = sum_sq / n_rows_f;
+        fine_col_medians.push(med);
         fine_col_vars.push(var);
     }
 
@@ -1099,6 +1168,7 @@ fn multiscale_denoise_pyramid<F: Bm3dFloat>(
     // Normalization is ONLY applied immediately before/after BM3D call.
     let mut denoised: Option<Array2<F>> = None;
 
+    let mut patch_span = config.bm3d_config.patch_size;
     for scale in (0..=num_scales).rev() {
         // Get working image at this scale (in original scaled space)
         let img = pyramid_work[scale].clone();
@@ -1146,6 +1216,8 @@ fn multiscale_denoise_pyramid<F: Bm3dFloat>(
             denoised = Some(img);
             continue;
         }
+
+        patch_span = patch_span.max(config.bm3d_config.patch_size << scale);
 
         // Create per-scale BM3D config with appropriate threshold
         // Apply filter_strength multiplier for multi-scale processing
@@ -1247,7 +1319,7 @@ fn multiscale_denoise_pyramid<F: Bm3dFloat>(
 
             // 4. SIRP: Horizontal Spike Isolation (201 pixel window)
             // This kills the sinogram DC "hump".
-            let smooth_hump = compute_1d_median_filter(&v_profile, 201);
+            let smooth_hump = compute_1d_median_filter(&v_profile, PROFILE_WINDOW);
             let mut spiky_profile = Array2::<F>::zeros((res_rows, res_cols));
             for c in 0..res_cols {
                 let spike = v_profile[c] - smooth_hump[c];
@@ -1301,54 +1373,28 @@ fn multiscale_denoise_pyramid<F: Bm3dFloat>(
     }
 
     // SIRP on the final profile: kill any residual sinogram "hump"
-    let final_hump = compute_1d_median_filter(&total_profile, 201);
+    let final_hump = compute_1d_median_filter(&total_profile, PROFILE_WINDOW);
 
-    // === WIDTH-MAGNITUDE GATING (CLUSTER ANALYSIS) ===
-    // Thresholds
-    // Wall if: Width > 4px AND Peak > 8 * Sigma
-    let mag_threshold_wall = sigma_global * F::from_f64_c(8.0);
-
-    // Silence Threshold to break clusters: 0.5 Sigma to cut off the "tails" of patch smearing.
-    let silence_threshold = sigma_global * F::from_f64_c(0.5);
-
-    let mut diff_profile = Vec::with_capacity(cols);
-    for c in 0..cols {
-        diff_profile.push(total_profile[c] - final_hump[c]);
-    }
-
-    // 1. Identification and Gating Loop
-    let mut c = 0;
-    while c < cols {
-        if diff_profile[c].abs() > silence_threshold {
-            // Found start of a non-zero cluster
-            let start = c;
-            let mut end = c;
-            let mut peak_mag = F::zero();
-
-            while end < cols && diff_profile[end].abs() > silence_threshold {
-                let mag = diff_profile[end].abs();
-                if mag > peak_mag {
-                    peak_mag = mag;
-                }
-                end += 1;
-            }
-            // Cluster found: [start, end)
-            let width = end - start;
-
-            // Classification Logic
-            // If it is Wide (>20) AND Strong (>8s), it's a Wall -> PROTECT
-            // Structural walls produce clusters > 40px.
-            if width > 20 && peak_mag > mag_threshold_wall {
-                // It is a Wall. Zero out the correction.
-                // It is a Wall. Zero out the correction.
-                diff_profile[start..end].fill(F::zero());
-            }
-
-            c = end;
-        } else {
-            c += 1;
+    let mut diff_profile: Vec<F> = total_profile
+        .iter()
+        .zip(final_hump)
+        .map(|(&total, hump)| total - hump)
+        .collect();
+    // Broad corrections can amplify the transmission floor even without a
+    // stationary edge. Only a supported local estimate may override this guard.
+    let quiet = sigma_global * F::from_f64_c(0.5);
+    let peak = sigma_global * F::from_f64_c(8.0);
+    for run in diff_profile.split_mut(|v| v.abs() <= quiet) {
+        if run.len() > 20 && run.iter().any(|v| v.abs() > peak) {
+            run.fill(F::zero());
         }
     }
+    protect_walls(
+        &mut diff_profile,
+        &fine_col_medians,
+        &fine_col_vars,
+        patch_span,
+    );
 
     let mut final_output = sinogram.to_owned();
 
@@ -1755,6 +1801,51 @@ mod tests {
             diff > 0.01,
             "Multiscale should produce different results than single-scale"
         );
+    }
+
+    #[test]
+    fn stripe_cannot_pull_the_wall_into_the_background() {
+        let mut medians = [0.0_f32; 256];
+        medians[128..].fill(1.0);
+        medians[129] = 0.75;
+        let mut correction = [0.1; 256];
+        protect_walls(&mut correction, &medians, &[0.0; 256], 64);
+        assert_eq!(correction[127..131], [0.0, 0.0, 0.25, 0.0]);
+        medians[129] = 1.0;
+        medians[125] = 1.5;
+        correction.fill(0.1);
+        protect_walls(&mut correction, &medians, &[0.0; 256], 64);
+        assert_eq!(correction[125..129], [-1.5, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn wall_protection_requires_a_persistent_step() {
+        let mut flat = [0.0_f64; 256];
+        flat[110..140].fill(0.04);
+        let mut wide = [0.0; 256];
+        wide[110..140].fill(-0.04);
+        let original = wide;
+        protect_walls(&mut wide, &flat, &[0.0001; 256], 64);
+        assert_eq!(wide, original);
+
+        let mut medians = [0.0_f64; 128];
+        let mut correction = [0.1; 128];
+        medians[24..28].fill(0.5);
+        protect_walls(&mut correction, &medians, &[0.0; 128], 32);
+        assert_eq!(correction, [0.1; 128]);
+
+        medians[64..].fill(1.0);
+        medians[72..76].fill(0.8);
+        medians[66] = 1.25;
+        medians[78] = 0.5;
+        let mut variances = [0.0; 128];
+        variances[78] = 1.0;
+        protect_walls(&mut correction, &medians, &variances, 32);
+        assert_eq!(correction[63..66], [0.0; 3]);
+        assert_eq!(correction[66], -0.25);
+        assert!((correction[73] - 0.2).abs() < 1e-12);
+        assert_eq!(correction[78], 0.1);
+        assert_eq!(correction[24], 0.1);
     }
 
     // ==================== Wide Streak Test ====================
