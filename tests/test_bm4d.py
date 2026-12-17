@@ -140,6 +140,47 @@ def test_detail_retains_small_features(precision):
     assert 0 < contrast[0] < contrast[1] < contrast[2]
 
 
+def _streak_volume(depth, width):
+    from scipy.ndimage import gaussian_filter
+
+    white = np.random.default_rng(44).standard_normal((depth, width, width), dtype="f")
+    noise = gaussian_filter(white, (0, 0.9, 0.9)) + 0.14 * white
+    y, x = np.indices(white.shape[1:])
+    clean = np.where(x + 0.15 * y < width / 4, 0, 2).astype("f")
+    angle = np.deg2rad(38)
+    center = width // 2
+    distance = np.abs((y - center) * np.cos(angle) + (x - center) * np.sin(angle))
+    core = distance <= 1.35
+    noisy = clean + noise / noise.std()
+    noisy[9] -= 6 * np.where(core, 1, np.where(distance <= 2.5, -0.62, 0))
+    return noisy, clean, core
+
+
+def test_streak_echoes_and_flat_region_noise():
+    noisy, clean, core = _streak_volume(32, 128)
+    error = bm4d_denoise(noisy) - clean
+    assert np.max(np.abs(error[[7, 8, 10, 11]][:, core].mean(axis=1))) < 0.03 * 6
+    assert error[:6].std() < 0.1
+    assert error[:6, :, -32:].std() < 0.05
+
+
+def test_streak_with_two_binned_levels():
+    noisy, clean, core = _streak_volume(64, 256)
+    totals = []
+    result = bm4d_denoise(
+        noisy,
+        cube_size=4,
+        step_size=4,
+        search_window=3,
+        max_matches=4,
+        progress=lambda _, total: totals.append(total),
+    )
+    # Two stages of disjoint 4³ cubes at full, half and quarter resolution.
+    assert totals[-1] == 2 * (16 * 64**2 + 8 * 32**2 + 4 * 16**2)
+    error = result[[7, 8, 10, 11]] - clean
+    assert np.max(np.abs(error[:, core].mean(axis=1))) < 0.06 * 6
+
+
 def _correlated_noise(shape):
     white = np.random.default_rng(48).normal(0, 0.17, shape).astype(np.float32)
     return white + 0.36 * np.roll(white, 1, axis=2)

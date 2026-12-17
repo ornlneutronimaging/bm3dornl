@@ -47,6 +47,8 @@
 
 ### Fixed
 
+- With automatic sigma, BM4D reduces bright echoes it can introduce beside
+  strong dark streaks. Faint echoes can remain.
 - BM4D reduces errors in automatic noise estimates near flat regions,
   smooth gradients and boundaries between materials (#209, #212).
 - Python validates BM4D `detail` values. The GUI applies pending edits
