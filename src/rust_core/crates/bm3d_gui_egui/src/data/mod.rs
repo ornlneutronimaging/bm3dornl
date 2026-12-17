@@ -1,4 +1,6 @@
 mod detector;
+mod identity;
+pub(crate) use identity::FileId;
 mod loader;
 mod volume;
 

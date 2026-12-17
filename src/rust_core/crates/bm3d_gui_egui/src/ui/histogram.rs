@@ -1,7 +1,7 @@
 use crate::ui::colors;
 use crate::ui::slice_view::ImageRoi;
 use eframe::egui;
-use egui_plot::{Bar, BarChart, Corner, Legend, Plot, PlotUi, VLine};
+use egui_plot::{Bar, BarChart, Corner, Legend, LineStyle, Plot, PlotUi, VLine};
 use ndarray::Array2;
 
 /// Statistics computed from image data.
@@ -199,10 +199,10 @@ impl HistogramScale {
 }
 
 /// Mark the lower and upper display limits on the intensity axis.
-fn window_lines(plot: &mut PlotUi<'_>, window: (f32, f32), color: egui::Color32) {
+fn window_lines(plot: &mut PlotUi<'_>, window: (f32, f32), color: egui::Color32, style: LineStyle) {
     for value in [window.0, window.1] {
         if value.is_finite() {
-            plot.vline(VLine::new("", value).color(color));
+            plot.vline(VLine::new("", value).color(color).style(style));
         }
     }
 }
@@ -226,6 +226,11 @@ impl SingleViewHistogram {
             cached_roi: None,
             cached_histogram: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn has_cached_histogram(&self) -> bool {
+        self.cached_histogram.is_some()
     }
 
     /// Reset cached data (call when loading new volume).
@@ -351,7 +356,7 @@ impl SingleViewHistogram {
                 .y_axis_label(self.scale.label())
                 .show(ui, |plot_ui| {
                     plot_ui.bar_chart(chart);
-                    window_lines(plot_ui, window, line_color);
+                    window_lines(plot_ui, window, line_color, LineStyle::Solid);
                 });
 
             // Statistics line
@@ -588,13 +593,13 @@ impl CompareViewHistogram {
                     plot_ui.bar_chart(chart);
                 }
                 if window[0] == window[1] {
-                    window_lines(plot_ui, window[0], line_color);
+                    window_lines(plot_ui, window[0], line_color, LineStyle::Solid);
                 } else {
                     if self.show_original {
-                        window_lines(plot_ui, window[0], orig_line);
+                        window_lines(plot_ui, window[0], orig_line, LineStyle::Solid);
                     }
                     if self.show_processed {
-                        window_lines(plot_ui, window[1], proc_line);
+                        window_lines(plot_ui, window[1], proc_line, LineStyle::dashed_dense());
                     }
                 }
             });
@@ -622,7 +627,7 @@ impl CompareViewHistogram {
                 .legend(Legend::default().position(Corner::LeftTop))
                 .show(ui, |plot_ui| {
                     plot_ui.bar_chart(chart);
-                    window_lines(plot_ui, (-limit, limit), line_color);
+                    window_lines(plot_ui, (-limit, limit), line_color, LineStyle::Solid);
                 });
         }
     }

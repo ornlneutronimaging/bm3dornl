@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, channel};
 use tiff::ColorType;
 use tiff::decoder::{Decoder, DecodingResult};
 
-use super::{Detector, Volume3D};
+use super::{Detector, FileId, Volume3D};
 
 /// Extract numeric chunks from a string for natural sorting.
 /// Returns a vector of (is_numeric, value) pairs where value is either
@@ -167,7 +167,14 @@ fn load_hdf5_dataset_with_progress(
     done: &AtomicUsize,
     total: &AtomicUsize,
 ) -> Result<Volume3D, DataLoadError> {
+    let source = File::open(path)?;
+    let id = FileId::read(&source)?;
     let file = H5File::open(path).map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
+    if FileId::read(&File::open(path)?)? != id {
+        return Err(DataLoadError::IoError(
+            "Input changed while opening HDF5 data.".into(),
+        ));
+    }
     let dataset = file
         .dataset(dataset_path)
         .map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
@@ -205,7 +212,9 @@ fn load_hdf5_dataset_with_progress(
         done.fetch_add(i1 - i0, Ordering::Relaxed);
         i0 = i1;
     }
-    Ok(Volume3D::from_input(data.finish((n, h, w))?))
+    let mut volume = Volume3D::from_input(data.finish((n, h, w))?);
+    volume.input_ids = Arc::from([id]);
+    Ok(volume)
 }
 
 /// Paths of every 3-D dataset in the file, in tree order — used to auto-load
@@ -324,6 +333,7 @@ fn load_tiff_stack_with_progress(
     detector: Detector,
 ) -> Result<Volume3D, DataLoadError> {
     let file = File::open(path).map_err(|e| DataLoadError::IoError(e.to_string()))?;
+    let id = FileId::read(&file)?;
     let reader = BufReader::new(file);
     let mut decoder = Decoder::new(reader).map_err(|e| DataLoadError::TiffError(e.to_string()))?;
 
@@ -394,6 +404,7 @@ fn load_tiff_stack_with_progress(
     }
 
     let mut volume = Volume3D::from_input(pages.finish(detector.shape(num_pages, height, width))?);
+    volume.input_ids = Arc::from([id]);
     volume.detector = detector;
     Ok(volume)
 }
@@ -445,10 +456,12 @@ fn load_tiff_sequence(
     let mut width = 0usize;
     let mut height = 0usize;
 
+    let mut ids = Vec::with_capacity(tiff_paths.len());
     for (idx, path) in tiff_paths.iter().enumerate() {
         let file = File::open(path).map_err(|e| {
             DataLoadError::IoError(format!("Failed to open {:?}: {}", path.file_name(), e))
         })?;
+        ids.push(FileId::read(&file)?);
         let reader = BufReader::new(file);
         let mut decoder = Decoder::new(reader).map_err(|e| {
             DataLoadError::TiffError(format!("Failed to decode {:?}: {}", path.file_name(), e))
@@ -523,6 +536,7 @@ fn load_tiff_sequence(
         Volume3D::from_input(images.finish(detector.shape(tiff_paths.len(), height, width))?);
     volume.detector = detector;
     volume.sequence = true;
+    volume.input_ids = ids.into();
     volume.inputs = tiff_paths.into();
     Ok(volume)
 }

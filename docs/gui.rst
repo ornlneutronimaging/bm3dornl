@@ -45,6 +45,11 @@ For TIFF input, a launcher can specify the detector explicitly:
 .. code-block:: bash
 
     bm3dornl-gui --detector qhy scan.tif
+    bm3dornl-gui --detector qhy folder-of-slices
+
+A folder argument opens a TIFF sequence in natural filename order.
+The viewer remembers the identity of each loaded file so a rename or
+retargeted symbolic link cannot turn the original into an export target.
 
 The setting applies to every TIFF stack or sequence opened in that session.
 Names are case-insensitive. **timepix** transposes each page, **ccd** rotates
@@ -75,8 +80,11 @@ Features
 - **Link windows** starts on for each dataset. Compare uses Original for
   shared intervals. Uncheck it to adjust Original and Processed independently.
   In Compare, select the image beside **Adjust**. Each image has its own
-  colorbar and matching histogram lines. Linking again keeps the selected
-  window. Auto follows the current slice. Display limits never affect export.
+  colorbar. Original limits use solid lines and Processed limits use dashed
+  lines when the ranges differ. Linking again keeps the selected manual
+  limits. In Compare, linked Auto follows Original on the current slice.
+  A rerun keeps the Adjust choice while unlinked. Display limits never
+  affect export.
 - The Difference panel uses symmetric limits around zero. **Difference |Δ|**
   selects the percentile of absolute differences across the whole slice.
   The default is 95% so a few extreme differences do not hide smaller ones.
@@ -157,7 +165,8 @@ The folder appears only when all slices are ready. Choose a new name
 outside the input folder. Existing folders, files and symbolic links are
 refused at the final check. An empty folder created after that check may
 be replaced. Cancellation or an incomplete write discards staged slices.
-If publication fails, the error shows where to find the complete sequence.
+If publication fails, the error shows the visible recovery folder.
+**Details** includes both the requested and recovery paths.
 On Unix the finished folder inherits normal creation permissions and group
 rules from its parent. Single-file saves and launcher
 returns also reject overwriting an input file.

@@ -320,6 +320,10 @@ impl App {
     /// an HDF5 file loads the requested dataset — or its only 3D dataset —
     /// directly, and falls back to the dataset browser otherwise.
     fn open_startup_file(&mut self, path: PathBuf, dataset: Option<String>) {
+        if path.is_dir() {
+            self.load_tiff_sequence(path);
+            return;
+        }
         let extension = path
             .extension()
             .and_then(|e| e.to_str())
@@ -440,6 +444,15 @@ impl App {
         }
     }
 
+    fn select_view(&mut self, view: ViewMode) {
+        if view != self.view_mode {
+            self.view_mode = view;
+            self.slice_viewer.invalidate_texture();
+            self.single_histogram.reset();
+            self.update_window_level_for_slice();
+        }
+    }
+
     fn current_volume(&self) -> Option<&Volume3D> {
         match self.view_mode {
             ViewMode::Original => self.volume.as_ref(),
@@ -476,7 +489,9 @@ impl App {
             self.compare_view.invalidate_textures();
             self.single_histogram.reset();
             self.compare_histogram.reset();
-            self.view_mode = ViewMode::Processed;
+            if self.windows.separate.is_none() {
+                self.view_mode = ViewMode::Processed;
+            }
             self.update_window_level_for_slice();
         }
     }
@@ -732,24 +747,20 @@ impl App {
                 ui.label("View:")
                     .on_hover_text("Select which volume to display");
                 if ui
-                    .selectable_value(&mut self.view_mode, ViewMode::Original, "Original")
+                    .selectable_label(self.view_mode == ViewMode::Original, "Original")
                     .on_hover_text("View the original input data")
                     .clicked()
                 {
-                    self.slice_viewer.invalidate_texture();
-                    self.single_histogram.reset();
-                    self.update_window_level_for_slice();
+                    self.select_view(ViewMode::Original);
                 }
 
                 ui.add_enabled_ui(has_processed, |ui| {
                     if ui
-                        .selectable_value(&mut self.view_mode, ViewMode::Processed, "Processed")
+                        .selectable_label(self.view_mode == ViewMode::Processed, "Processed")
                         .on_hover_text("View the last completed result")
                         .clicked()
                     {
-                        self.slice_viewer.invalidate_texture();
-                        self.single_histogram.reset();
-                        self.update_window_level_for_slice();
+                        self.select_view(ViewMode::Processed);
                     }
                 });
             });
@@ -1095,15 +1106,20 @@ impl eframe::App for App {
                     if self.processed_volume.is_some() {
                         let mut linked = self.windows.separate.is_none();
                         if ui.checkbox(&mut linked, "Link windows")
-                            .on_hover_text("Share display limits between Original and Processed. Linking keeps the selected window.")
+                            .on_hover_text("Share display limits between Original and Processed. Linking keeps the selected manual limits. In Compare, Auto uses Original.")
                             .changed() {
                             self.windows.set_linked(linked, self.view_mode == ViewMode::Processed);
                             self.update_window_level_for_slice();
                         }
                         if !linked && self.display_mode == DisplayMode::Compare {
-                            ui.label("Adjust");
-                            ui.selectable_value(&mut self.view_mode,ViewMode::Original,"Original");
-                            ui.selectable_value(&mut self.view_mode,ViewMode::Processed,"Processed");
+                            let label=ui.label("Adjust");
+                            for (view,name) in [(ViewMode::Original,"Original"),(ViewMode::Processed,"Processed")] {
+                                if ui.selectable_label(self.view_mode==view,name)
+                                    .labelled_by(label.id)
+                                    .accessible_name(format!("Adjust {name} window")).clicked(){
+                                    self.select_view(view);
+                                }
+                            }
                         }
                     }
                     ui.separator();
@@ -1111,7 +1127,10 @@ impl eframe::App for App {
                         .on_hover_text("Maintain equal aspect ratio for image display");
                 });
                 let interval = ui.horizontal_wrapped(|ui| {
-                    self.windows.edit(self.view_mode == ViewMode::Processed).show(ui)
+                    let name = if self.display_mode==DisplayMode::Compare && self.windows.separate.is_none(){
+                        "Shared"
+                    }else if self.view_mode==ViewMode::Processed {"Processed"} else {"Original"};
+                    self.windows.edit(self.view_mode == ViewMode::Processed).show(ui,name)
                 }).inner;
 
                 ui.separator();

@@ -709,7 +709,15 @@ fn sequence_retains_only_complete_exports_on_late_conflict() {
     else {
         panic!("Missing recovery path")
     };
-    assert!(!error.is_empty());
+    assert!(error.contains(&*path.to_string_lossy()));
+    assert!(error.contains(&*saved.to_string_lossy()));
+    assert!(
+        !saved
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with('.')
+    );
     assert_eq!(path.read_dir().unwrap().count(), 0);
     assert_eq!(dir.path().read_dir().unwrap().count(), 2);
     for i in 0..2 {
@@ -768,4 +776,54 @@ fn hdf5_return_restores_disk_axes_and_hdf5_load_has_numbered_slices() {
             .raw_data(),
         stored.raw_data()
     );
+}
+
+#[test]
+fn launch_folder_and_reject_renamed_inputs_even_after_reusing_the_name() {
+    use crate::data::{Detector, LoadingJob};
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("scan.tif");
+    write_slice(&source, 0.);
+    let stack = loaded(LoadingJob::start_tiff_stack(source.clone(), Detector::AsIs));
+    let mut app = crate::App::default();
+    app.open_startup_file(dir.path().to_owned(), None);
+    let sequence = loaded(app.loading.take().unwrap());
+    assert!(sequence.sequence);
+    let moved = dir.path().join("previous.tif");
+    std::fs::rename(&source, &moved).unwrap();
+    let out = dir.path().join("return.h5");
+    std::fs::write(&out, b"old result").unwrap();
+    let req = difference(out.clone(), SaveFormat::Hdf5);
+    assert_eq!(
+        export(req, &stack, Some(&stack), &Progress::default()).unwrap(),
+        ExportStatus::Saved(out)
+    );
+    write_slice(&source, 10.);
+    for volume in [stack, sequence] {
+        for path in [&source, &moved] {
+            let req = difference(path.clone(), SaveFormat::Tiff);
+            assert!(export(req, &volume, Some(&volume), &Progress::default()).is_err());
+        }
+    }
+    assert_eq!(load_tiff_stack(&moved).unwrap().raw_data()[[0, 0, 0]], 1.);
+}
+
+#[cfg(unix)]
+#[test]
+fn retargeted_link_cannot_hide_the_loaded_input() {
+    use crate::data::{Detector, LoadingJob};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("scan.tif");
+    let other = dir.path().join("second.tif");
+    let link = dir.path().join("current.tif");
+    write_slice(&file, 0.);
+    write_slice(&other, 10.);
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let input = loaded(LoadingJob::start_tiff_stack(link.clone(), Detector::AsIs));
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(other, link).unwrap();
+    let req = difference(file.clone(), SaveFormat::Tiff);
+    assert!(export(req, &input, Some(&input), &Progress::default()).is_err());
+    assert_eq!(load_tiff_stack(&file).unwrap().raw_data()[[0, 0, 0]], 1.);
 }

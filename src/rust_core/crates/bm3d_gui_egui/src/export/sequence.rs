@@ -14,7 +14,7 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
     #[cfg(unix)]
     builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o777));
     let staging = builder
-        .prefix(".bm3dornl-")
+        .prefix("bm3dornl-")
         .tempdir_in(parent)
         .map_err(|e| format!("Cannot create the sequence folder. {e}"))?;
     #[cfg(unix)]
@@ -59,8 +59,12 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
     match publish() {
         Ok(()) => Ok(ExportStatus::Saved(path.to_owned())),
         Err(error) => Ok(ExportStatus::Retained {
-            saved,
-            error: error.to_string(),
+            saved: saved.clone(),
+            error: format!(
+                "{error}\nRequested path: {}\nSaved export: {}",
+                path.display(),
+                saved.display()
+            ),
         }),
     }
 }

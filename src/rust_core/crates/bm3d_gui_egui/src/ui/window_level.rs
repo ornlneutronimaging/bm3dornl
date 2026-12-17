@@ -165,7 +165,7 @@ impl WindowLevel {
     }
 
     /// Return the selected central intensity interval, in percent.
-    pub fn show(&mut self, ui: &mut egui::Ui) -> Option<u8> {
+    pub fn show(&mut self, ui: &mut egui::Ui, name: &str) -> Option<u8> {
         let mut interval = None;
 
         ui.horizontal(|ui| {
@@ -183,7 +183,8 @@ impl WindowLevel {
                         .clamp_existing_to_range(false)
                         .max_decimals(2),
                 )
-                .labelled_by(min_label.id);
+                .labelled_by(min_label.id)
+                .accessible_name(format!("{name} window minimum"));
             if min_response.changed() {
                 self.auto_mode = false;
             }
@@ -201,7 +202,8 @@ impl WindowLevel {
                         .clamp_existing_to_range(false)
                         .max_decimals(2),
                 )
-                .labelled_by(max_label.id);
+                .labelled_by(max_label.id)
+                .accessible_name(format!("{name} window maximum"));
             if max_response.changed() {
                 self.auto_mode = false;
             }

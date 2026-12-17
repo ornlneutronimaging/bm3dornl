@@ -96,3 +96,66 @@ fn dataset_changes_reset_windows_and_export_only_on_success() {
     assert!(app.volume.as_ref().unwrap().inputs.is_empty());
     assert_eq!(app.windows.limits(), [(6., 7.); 2]);
 }
+
+#[test]
+fn compare_adjustment_invalidates_single_texture_and_histogram() {
+    use eframe::App as _;
+    let mut app = App::default();
+    app.setup_volume(Volume3D::new(array![[[0., 10.], [5., 6.]]]));
+    app.processed_volume = Some(Volume3D::new(array![[[10., 0.], [6., 5.]]]));
+    app.select_view(ViewMode::Processed);
+    app.single_histogram.show = true;
+    app.windows.original.apply_interval(
+        &app.current_volume().unwrap().get_slice(0).unwrap(),
+        None,
+        95,
+    );
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut render = |app: &mut App| {
+        ctx.run_ui(Default::default(), |ui| app.ui(ui, &mut frame))
+            .textures_delta
+            .clear();
+    };
+    render(&mut app);
+    assert!(app.single_histogram.has_cached_histogram());
+    assert!(app.slice_viewer.has_cached_texture());
+    app.windows.set_linked(false, true);
+    app.display_mode = DisplayMode::Compare;
+    render(&mut app);
+    app.select_view(ViewMode::Original);
+    assert!(!app.single_histogram.has_cached_histogram());
+    assert!(!app.slice_viewer.has_cached_texture());
+    app.display_mode = DisplayMode::Single;
+    render(&mut app);
+    assert!(app.single_histogram.has_cached_histogram());
+    assert!(app.slice_viewer.has_cached_texture());
+    assert_eq!(app.current_volume().unwrap().raw_data()[[0, 0, 0]], 0.);
+}
+
+#[test]
+fn rerun_keeps_adjust_and_relinked_auto_uses_original_in_compare() {
+    let mut app = App::default();
+    app.setup_volume(Volume3D::new(ndarray::Array3::from_shape_fn(
+        (8, 8, 8),
+        |(i, j, k)| (i + j + k) as f32 + 1.,
+    )));
+    app.display_mode = DisplayMode::Compare;
+    app.windows.set_linked(false, false);
+    app.bm3d_params.mode = bm3d_core::RingRemovalMode::Generic;
+    app.start_processing(None, true);
+    let start = std::time::Instant::now();
+    while app.processing_manager.is_processing() {
+        app.poll_processing();
+        assert!(start.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(app.processed_volume.is_some());
+    assert_eq!(app.view_mode, ViewMode::Original);
+    app.select_view(ViewMode::Processed);
+    app.windows.edit(true).set_data_range(40., 50.);
+    app.windows.edit(true).auto();
+    app.windows.set_linked(true, true);
+    app.update_window_level_for_slice();
+    assert_eq!(app.windows.limits(), [(1., 15.); 2]);
+}

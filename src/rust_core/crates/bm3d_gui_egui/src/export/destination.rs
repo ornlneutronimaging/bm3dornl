@@ -78,18 +78,18 @@ impl SaveRequest {
     }
 
     pub(super) fn protect_inputs(&self, original: &crate::data::Volume3D) -> Result<(), String> {
+        if let Some(selected) = &self.replace {
+            let id = crate::data::FileId::read(selected.as_file())
+                .map_err(|e| format!("Cannot verify destination. {e}"))?;
+            if original.input_ids.contains(&id) {
+                return Err("Cannot overwrite an input. Choose a new destination.".into());
+            }
+        }
         for input in original.inputs.iter() {
             if input == &self.path
                 || (original.sequence && input.parent() == Some(self.path.as_path()))
             {
                 return Err("Choose a destination separate from the input.".into());
-            }
-            if let Some(selected) = &self.replace
-                && file_identity(input)
-                    .map_err(|e| format!("Cannot verify input {}. {e}", input.display()))?
-                    == *selected
-            {
-                return Err("Cannot overwrite an input. Choose a new destination.".into());
             }
         }
         Ok(())
