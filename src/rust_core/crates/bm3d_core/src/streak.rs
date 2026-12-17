@@ -34,14 +34,26 @@ const ANGULAR_AUTOCORR_TRIANGLE_HALF_WIDTH: usize = 73;
 /// columns at or above the upper cutoff retain the unrestricted estimate bit for bit.
 const SIGNIFICANCE_Z_LO: f64 = 1.2;
 const SIGNIFICANCE_Z_HI: f64 = 2.4;
+const DC_CLEAR_Z_LO: f64 = 2.0;
 
-/// Fraction-of-uncertain-columns ramp gating global low-count skew correction.
-const WEAK_SCAN_UNCERTAIN_LO: f64 = 0.55;
-const WEAK_SCAN_UNCERTAIN_HI: f64 = 0.80;
+/// Non-clear column fraction gating scan-wide low-count skew compensation so broad
+/// clear object rims do not acquire a step discontinuity.
+const WEAK_SCAN_NONCLEAR_LO: f64 = 0.77;
+const WEAK_SCAN_NONCLEAR_HI: f64 = 0.85;
 
-/// Skew-to-uncertainty ramp gating global low-count skew correction.
+/// Skew-to-uncertainty ramp and third-cumulant transfer factor for low-count skew correction.
 const SKEW_SIGNIFICANCE_LO: f64 = 0.60;
 const SKEW_SIGNIFICANCE_HI: f64 = 1.10;
+const SKEW_CUMULANT_FACTOR: f64 = 1.45;
+
+/// Angular autocorrelation and view-count cutoffs where high-pass median-minus-mean
+/// excess backs off smoothly to zero so correlated or short scans stay at the unrestricted profile.
+const SCAN_CORR_TAU_LO: f64 = 1.15;
+const SCAN_CORR_TAU_HI: f64 = 1.55;
+const COL_CORR_TAU_LO: f64 = 1.15;
+const COL_CORR_TAU_HI: f64 = 1.75;
+const SHORT_SCAN_ROWS_LO: f64 = 50.0;
+const SHORT_SCAN_ROWS_HI: f64 = 90.0;
 
 /// Conservative damping factor on the realized median-minus-mean noise excess.
 const NOISE_EXCESS_AC_GAIN: f64 = 0.75;
@@ -51,6 +63,7 @@ const MAD_TO_SIGMA: f64 = 1.4826;
 
 /// Outlier caps in standard deviations for autocorrelation and Winsorized mean.
 const AUTOCORR_CLIP_SIGMAS: f64 = 2.5;
+const AUTOCORR_REFINED_CLIP_SIGMAS: f64 = 3.5;
 const WINSOR_CLIP_SIGMAS: f64 = 3.5;
 
 /// Pooled and relative noise-scale floors ensuring strictly positive uncertainty.
@@ -671,12 +684,31 @@ impl<F: Bm3dFloat> ColumnStatsScratch<F> {
     }
 }
 
+/// Norm-squared `sum_k w_k^2` of the angular demeaning baseline subtracted before autocorrelation,
+/// used for Marriott-Pope (1954) sample autocorrelation debiasing on correlated views.
+fn detrend_baseline_weight_sq(rows: usize, detrend_ac: bool) -> f64 {
+    if rows == 0 || !detrend_ac {
+        return 0.0;
+    }
+    let hw = ANGULAR_AUTOCORR_TRIANGLE_HALF_WIDTH as isize;
+    let win = (2 * hw + 1) as f64;
+    let win2 = win * win;
+    let mut sum_sq = 0.0f64;
+    for k in -(2 * hw)..=(2 * hw) {
+        let w = (win - (k.abs() as f64)).max(0.0) / win2;
+        sum_sq += w * w;
+    }
+    sum_sq + 0.5 / (rows as f64)
+}
+
 struct ColPass1Result<F: Bm3dFloat> {
     med: F,
     n_finite: usize,
     max_abs: f64,
     sigma: f64,
     se: f64,
+    se_prop: f64,
+    tau: f64,
     diff: f64,
 }
 
@@ -684,6 +716,7 @@ fn evaluate_column_stats<F: Bm3dFloat>(
     col_slice: &[F],
     hp_kernel: Option<(&[f64], usize, f64, &[f64])>,
     detrend_ac: bool,
+    w_det: f64,
     fft_plans: Option<&AutocorrFftPlans>,
     sigma_floor_opt: Option<f64>,
     scratch: &mut ColumnStatsScratch<F>,
@@ -693,13 +726,14 @@ fn evaluate_column_stats<F: Bm3dFloat>(
         let first = col_slice[0];
         if first.is_finite() && col_slice[1..].iter().all(|&v| v == first) {
             let max_abs = first.to_f64().unwrap_or(0.0).abs();
-            let se = match sigma_floor_opt {
+            let (se, se_prop) = match sigma_floor_opt {
                 Some(fl) if fl > 0.0 => {
                     let n_f = rows as f64;
+                    let base = (std::f64::consts::PI / (2.0 * n_f)).sqrt() * fl;
                     let t_inflate = (n_f / (n_f - 2.0)).sqrt();
-                    (std::f64::consts::PI / (2.0 * n_f)).sqrt() * fl * t_inflate
+                    (base * t_inflate, base)
                 }
-                _ => 0.0,
+                _ => (0.0, 0.0),
             };
             return ColPass1Result {
                 med: first,
@@ -707,6 +741,8 @@ fn evaluate_column_stats<F: Bm3dFloat>(
                 max_abs,
                 sigma: 0.0,
                 se,
+                se_prop,
+                tau: 1.0,
                 diff: 0.0,
             };
         }
@@ -729,12 +765,20 @@ fn evaluate_column_stats<F: Bm3dFloat>(
     let all_finite = n_finite == rows;
     let med = median_slice(&mut scratch.work_f);
     if rows <= 2 || n_finite <= 2 {
+        let fl = sigma_floor_opt.unwrap_or(0.0);
+        let se_prop = if n_finite > 0 && fl > 0.0 {
+            (std::f64::consts::PI / (2.0 * (n_finite as f64))).sqrt() * fl
+        } else {
+            0.0
+        };
         return ColPass1Result {
             med,
             n_finite,
             max_abs,
             sigma: 0.0,
             se: f64::INFINITY,
+            se_prop,
+            tau: f64::INFINITY,
             diff: 0.0,
         };
     }
@@ -768,18 +812,50 @@ fn evaluate_column_stats<F: Bm3dFloat>(
             }
 
             let k0 = k_half[0];
+            let pad = scratch.padded_f64.as_slice();
             scratch.hp_vals.clear();
-            for r in 0..rows {
-                let center = r + r_hp;
-                let mut blur = k0 * scratch.padded_f64[center];
-                for j in 1..=r_hp {
-                    blur += k_half[j]
-                        * (scratch.padded_f64[center - j] + scratch.padded_f64[center + j]);
+            let mut r = 0usize;
+            while r + 4 <= rows {
+                let c0 = r + r_hp;
+                let mut b0 = k0 * pad[c0];
+                let mut b1 = k0 * pad[c0 + 1];
+                let mut b2 = k0 * pad[c0 + 2];
+                let mut b3 = k0 * pad[c0 + 3];
+                for (j, &kj) in k_half.iter().enumerate().skip(1).take(r_hp) {
+                    b0 += kj * (pad[c0 - j] + pad[c0 + j]);
+                    b1 += kj * (pad[c0 + 1 - j] + pad[c0 + 1 + j]);
+                    b2 += kj * (pad[c0 + 2 - j] + pad[c0 + 2 + j]);
+                    b3 += kj * (pad[c0 + 3 - j] + pad[c0 + 3 + j]);
                 }
-                let hv = scratch.padded_f64[center] - blur;
+                let h0 = pad[c0] - b0;
+                let h1 = pad[c0 + 1] - b1;
+                let h2 = pad[c0 + 2] - b2;
+                let h3 = pad[c0 + 3] - b3;
+                if h0.is_finite() {
+                    scratch.hp_vals.push(h0);
+                }
+                if h1.is_finite() {
+                    scratch.hp_vals.push(h1);
+                }
+                if h2.is_finite() {
+                    scratch.hp_vals.push(h2);
+                }
+                if h3.is_finite() {
+                    scratch.hp_vals.push(h3);
+                }
+                r += 4;
+            }
+            while r < rows {
+                let center = r + r_hp;
+                let mut blur = k0 * pad[center];
+                for (j, &kj) in k_half.iter().enumerate().skip(1).take(r_hp) {
+                    blur += kj * (pad[center - j] + pad[center + j]);
+                }
+                let hv = pad[center] - blur;
                 if hv.is_finite() {
                     scratch.hp_vals.push(hv);
                 }
+                r += 1;
             }
             scratch.abs_dev.clear();
             scratch.abs_dev.extend_from_slice(&scratch.hp_vals);
@@ -837,6 +913,8 @@ fn evaluate_column_stats<F: Bm3dFloat>(
             max_abs,
             sigma,
             se: 0.0,
+            se_prop: 0.0,
+            tau: 1.0,
             diff: 0.0,
         };
     }
@@ -890,50 +968,93 @@ fn evaluate_column_stats<F: Bm3dFloat>(
                           clipped: &mut Vec<f64>,
                           fft_buf: &mut Vec<Complex<f32>>,
                           fft_scratch: &mut Vec<Complex<f32>>,
-                          cap: f64|
+                          cap: f64,
+                          b_shift: f64,
+                          w_det_base: f64|
          -> f64 {
-            clipped.clear();
+            clipped.resize(ac.len(), 0.0);
             let mut energy = 0.0f64;
-            for &v in ac {
-                let cv = v.clamp(-cap, cap);
-                clipped.push(cv);
-                energy += cv * cv;
+            let need_uc = b_shift > 0.0 || w_det_base > 0.0;
+            let mut n_unclipped = 0usize;
+            if need_uc {
+                for (dst, &v) in clipped.iter_mut().zip(ac.iter()) {
+                    n_unclipped += usize::from(v.abs() < cap);
+                    let cv = v.clamp(-cap, cap);
+                    *dst = cv;
+                    energy += cv * cv;
+                }
+            } else {
+                for (dst, &v) in clipped.iter_mut().zip(ac.iter()) {
+                    let cv = v.clamp(-cap, cap);
+                    *dst = cv;
+                    energy += cv * cv;
+                }
             }
             if energy <= 1e-20 * (ac.len() as f64) * cap * cap {
                 return 1.0;
             }
-            geyer_autocorrelation_time(clipped, energy, fft_plans, fft_buf, fft_scratch)
+            let uc_w = if need_uc {
+                let frac_unclipped = (n_unclipped as f64) / (ac.len().max(1) as f64);
+                smoothstep_weight(frac_unclipped, 1.0, 0.65, 0.85)
+            } else {
+                0.0
+            };
+            geyer_autocorrelation_time(
+                clipped,
+                energy,
+                b_shift * uc_w,
+                w_det_base * uc_w,
+                n_finite,
+                fft_plans,
+                fft_buf,
+                fft_scratch,
+            )
         };
 
         let floor_bound = sigma_floor_opt.unwrap_or(0.0);
-        let mut tau = eval_dense(
+        let tau1 = eval_dense(
             &scratch.ac_dense,
             &mut scratch.clipped,
             &mut scratch.fft_buf,
             &mut scratch.fft_scratch,
             AUTOCORR_CLIP_SIGMAS * sigma_eff,
+            0.0,
+            0.0,
         );
-        let mut sigma_corr = if use_hp && tau > 1.0 {
-            let f_corr = correlated_detrend_std_scale(hp_autocov, tau);
+        let mut sigma_corr = if use_hp && tau1 > 1.0 {
+            let f_corr = correlated_detrend_std_scale(hp_autocov, tau1);
             (sigma_eff * (f_std / f_corr)).max(floor_bound)
         } else {
             sigma_eff
         };
-        if use_hp && tau > 2.0 {
-            tau = eval_dense(
+        let tau = if tau1 > 2.0 && (!use_hp || sigma_corr > 1.15 * sigma_eff) {
+            let b_shift = ((tau1 - 1.0) * w_det).min(0.30);
+            let t2 = eval_dense(
                 &scratch.ac_dense,
                 &mut scratch.clipped,
                 &mut scratch.fft_buf,
                 &mut scratch.fft_scratch,
-                AUTOCORR_CLIP_SIGMAS * sigma_corr,
+                AUTOCORR_REFINED_CLIP_SIGMAS * sigma_corr,
+                b_shift,
+                w_det,
             );
-            let f_corr = correlated_detrend_std_scale(hp_autocov, tau);
-            sigma_corr = (sigma_eff * (f_std / f_corr)).max(floor_bound);
-        }
+            if use_hp {
+                let f_corr = correlated_detrend_std_scale(hp_autocov, t2);
+                sigma_corr = (sigma_eff * (f_std / f_corr)).max(floor_bound);
+            }
+            t2
+        } else {
+            tau1
+        };
         let n_f = n_finite as f64;
         let n_eff = n_f / tau;
+        let se_prop = (std::f64::consts::PI / (2.0 * n_eff.max(1.0))).sqrt() * sigma_corr;
         let se = if n_eff <= 2.0 {
-            f64::INFINITY
+            if rows >= 16 {
+                f64::INFINITY
+            } else {
+                (std::f64::consts::PI / (2.0 * n_f)).sqrt() * sigma_corr * tau.sqrt() * 3.0
+            }
         } else {
             let t_inflate = (n_eff / (n_eff - 2.0)).sqrt();
             (std::f64::consts::PI / (2.0 * n_f)).sqrt() * sigma_corr * tau.sqrt() * t_inflate
@@ -944,6 +1065,8 @@ fn evaluate_column_stats<F: Bm3dFloat>(
             max_abs,
             sigma,
             se,
+            se_prop,
+            tau,
             diff,
         };
     }
@@ -1007,11 +1130,19 @@ fn evaluate_column_stats<F: Bm3dFloat>(
                                clipped: &mut Vec<f64>,
                                fft_buf: &mut Vec<Complex<f32>>,
                                fft_scratch: &mut Vec<Complex<f32>>,
-                               cap: f64|
+                               cap: f64,
+                               b_shift: f64,
+                               w_det_base: f64|
      -> f64 {
         clipped.clear();
         let mut energy = 0.0f64;
+        let mut n_unclipped = 0usize;
         for &opt in ac {
+            if let Some(v) = opt
+                && v.abs() < cap
+            {
+                n_unclipped += 1;
+            }
             let cv = opt.map_or(0.0, |v| v.clamp(-cap, cap));
             clipped.push(cv);
             energy += cv * cv;
@@ -1019,39 +1150,69 @@ fn evaluate_column_stats<F: Bm3dFloat>(
         if energy <= 1e-20 * (ac.len() as f64) * cap * cap {
             return 1.0;
         }
-        geyer_autocorrelation_time(clipped, energy, fft_plans, fft_buf, fft_scratch)
+        let uc_w = if b_shift > 0.0 || w_det_base > 0.0 {
+            let frac_unclipped = (n_unclipped as f64) / (n_finite.max(1) as f64);
+            smoothstep_weight(frac_unclipped, 1.0, 0.65, 0.85)
+        } else {
+            0.0
+        };
+        geyer_autocorrelation_time(
+            clipped,
+            energy,
+            b_shift * uc_w,
+            w_det_base * uc_w,
+            n_finite,
+            fft_plans,
+            fft_buf,
+            fft_scratch,
+        )
     };
 
     let floor_bound = sigma_floor_opt.unwrap_or(0.0);
-    let mut tau = eval_tau_in_scratch(
+    let tau1 = eval_tau_in_scratch(
         &scratch.ac_centered,
         &mut scratch.clipped,
         &mut scratch.fft_buf,
         &mut scratch.fft_scratch,
         AUTOCORR_CLIP_SIGMAS * sigma_eff,
+        0.0,
+        0.0,
     );
-    let mut sigma_corr = if use_hp && tau > 1.0 {
-        let f_corr = correlated_detrend_std_scale(hp_autocov, tau);
+    let mut sigma_corr = if use_hp && tau1 > 1.0 {
+        let f_corr = correlated_detrend_std_scale(hp_autocov, tau1);
         (sigma_eff * (f_std / f_corr)).max(floor_bound)
     } else {
         sigma_eff
     };
-    if use_hp && tau > 2.0 {
-        tau = eval_tau_in_scratch(
+    let tau = if tau1 > 2.0 && (!use_hp || sigma_corr > 1.15 * sigma_eff) {
+        let b_shift = ((tau1 - 1.0) * w_det).min(0.30);
+        let t2 = eval_tau_in_scratch(
             &scratch.ac_centered,
             &mut scratch.clipped,
             &mut scratch.fft_buf,
             &mut scratch.fft_scratch,
-            AUTOCORR_CLIP_SIGMAS * sigma_corr,
+            AUTOCORR_REFINED_CLIP_SIGMAS * sigma_corr,
+            b_shift,
+            w_det,
         );
-        let f_corr = correlated_detrend_std_scale(hp_autocov, tau);
-        sigma_corr = (sigma_eff * (f_std / f_corr)).max(floor_bound);
-    }
+        if use_hp {
+            let f_corr = correlated_detrend_std_scale(hp_autocov, t2);
+            sigma_corr = (sigma_eff * (f_std / f_corr)).max(floor_bound);
+        }
+        t2
+    } else {
+        tau1
+    };
 
     let n_f = n_finite as f64;
     let n_eff = n_f / tau;
+    let se_prop = (std::f64::consts::PI / (2.0 * n_eff.max(1.0))).sqrt() * sigma_corr;
     let se = if n_eff <= 2.0 {
-        f64::INFINITY
+        if rows >= 16 {
+            f64::INFINITY
+        } else {
+            (std::f64::consts::PI / (2.0 * n_f)).sqrt() * sigma_corr * tau.sqrt() * 3.0
+        }
     } else {
         let t_inflate = (n_eff / (n_eff - 2.0)).sqrt();
         (std::f64::consts::PI / (2.0 * n_f)).sqrt() * sigma_corr * tau.sqrt() * t_inflate
@@ -1063,17 +1224,26 @@ fn evaluate_column_stats<F: Bm3dFloat>(
         max_abs,
         sigma,
         se,
+        se_prop,
+        tau,
         diff,
     }
 }
 
 /// Direct time-domain Geyer (1992) autocorrelation time oracle across all lag pairs up to `rows / 2`.
 #[cfg(test)]
-fn geyer_autocorrelation_time_direct(clipped: &[f64], energy: f64) -> f64 {
+fn geyer_autocorrelation_time_direct(
+    clipped: &[f64],
+    energy: f64,
+    b_shift: f64,
+    rows_fin: usize,
+) -> f64 {
     let rows = clipped.len();
-    if rows <= 2 || energy <= 0.0 {
+    if rows <= 2 || energy <= 0.0 || rows_fin == 0 {
         return 1.0;
     }
+    let rf = rows_fin as f64;
+    let denom_scale = (1.0 - b_shift).max(0.45);
     let max_lag = rows / 2;
     let mut tau = 1.0f64;
     let mut prev_pair = f64::INFINITY;
@@ -1084,7 +1254,10 @@ fn geyer_autocorrelation_time_direct(clipped: &[f64], energy: f64) -> f64 {
             .zip(&clipped[lag..])
             .map(|(&a, &b)| a * b)
             .sum();
-        let rho1 = cov1 / energy;
+        let mut rho1 = cov1 / energy;
+        if b_shift > 0.0 {
+            rho1 = (rho1 + b_shift * (1.0 - (lag as f64) / rf).max(0.0)) / denom_scale;
+        }
         let rho2 = if lag < max_lag {
             let l2 = lag + 1;
             let cov2: f64 = clipped[..rows - l2]
@@ -1092,7 +1265,11 @@ fn geyer_autocorrelation_time_direct(clipped: &[f64], energy: f64) -> f64 {
                 .zip(&clipped[l2..])
                 .map(|(&a, &b)| a * b)
                 .sum();
-            cov2 / energy
+            let mut r2 = cov2 / energy;
+            if b_shift > 0.0 {
+                r2 = (r2 + b_shift * (1.0 - (l2 as f64) / rf).max(0.0)) / denom_scale;
+            }
+            r2
         } else {
             0.0
         };
@@ -1111,22 +1288,24 @@ fn geyer_autocorrelation_time_direct(clipped: &[f64], energy: f64) -> f64 {
 }
 
 /// Integrated autocorrelation time via Geyer's (1992) initial monotone positive sequence
-/// across all angular lag pairs up to `rows / 2`.
-///
-/// Evaluates the first four lag pairs (`lags 1..=8`) directly so uncorrelated columns exit
-/// immediately; if positive correlation persists past lag 8, evaluates remaining linear
-/// autocovariances via exact zero-padded Wiener-Khinchin FFT in `O(rows log rows)`.
+/// across all angular lag pairs up to `rows / 2`, with optional Marriott-Pope (1954)
+/// local-mean debiasing `b_shift`.
 fn geyer_autocorrelation_time(
     clipped: &[f64],
     energy: f64,
+    b_shift: f64,
+    w_det_refine: f64,
+    rows_fin: usize,
     fft_plans: Option<&AutocorrFftPlans>,
     fft_buf: &mut Vec<Complex<f32>>,
     fft_scratch: &mut Vec<Complex<f32>>,
 ) -> f64 {
     let rows = clipped.len();
-    if rows <= 2 || energy <= 0.0 {
+    if rows <= 2 || energy <= 0.0 || rows_fin == 0 {
         return 1.0;
     }
+    let rf = rows_fin as f64;
+    let denom_scale = (1.0 - b_shift).max(0.45);
     let max_lag = rows / 2;
     let direct_cap = max_lag.min(8);
     let mut tau = 1.0f64;
@@ -1138,7 +1317,10 @@ fn geyer_autocorrelation_time(
             .zip(&clipped[lag..])
             .map(|(&a, &b)| a * b)
             .sum();
-        let rho1 = cov1 / energy;
+        let mut rho1 = cov1 / energy;
+        if b_shift > 0.0 {
+            rho1 = (rho1 + b_shift * (1.0 - (lag as f64) / rf).max(0.0)) / denom_scale;
+        }
         let rho2 = if lag < max_lag {
             let l2 = lag + 1;
             let cov2: f64 = clipped[..rows - l2]
@@ -1146,7 +1328,11 @@ fn geyer_autocorrelation_time(
                 .zip(&clipped[l2..])
                 .map(|(&a, &b)| a * b)
                 .sum();
-            cov2 / energy
+            let mut r2 = cov2 / energy;
+            if b_shift > 0.0 {
+                r2 = (r2 + b_shift * (1.0 - (l2 as f64) / rf).max(0.0)) / denom_scale;
+            }
+            r2
         } else {
             0.0
         };
@@ -1186,9 +1372,17 @@ fn geyer_autocorrelation_time(
         plans.inv.process_with_scratch(fft_buf, fft_scratch);
         let scale = 1.0 / ((plans.n_fft as f64) * energy);
         while lag <= max_lag {
-            let rho1 = (fft_buf[lag].re as f64) * scale;
+            let mut rho1 = (fft_buf[lag].re as f64) * scale;
+            if b_shift > 0.0 {
+                rho1 = (rho1 + b_shift * (1.0 - (lag as f64) / rf).max(0.0)) / denom_scale;
+            }
             let rho2 = if lag < max_lag {
-                (fft_buf[lag + 1].re as f64) * scale
+                let l2 = lag + 1;
+                let mut r2 = (fft_buf[l2].re as f64) * scale;
+                if b_shift > 0.0 {
+                    r2 = (r2 + b_shift * (1.0 - (l2 as f64) / rf).max(0.0)) / denom_scale;
+                }
+                r2
             } else {
                 0.0
             };
@@ -1203,6 +1397,36 @@ fn geyer_autocorrelation_time(
             tau += 2.0 * pair_sum;
             lag += 2;
         }
+        if tau > 5.0 && w_det_refine > 0.0 {
+            let b2 = ((tau - 1.0) * w_det_refine).min(0.35);
+            let ds2 = (1.0 - b2).max(0.45);
+            let mut t3 = 1.0f64;
+            let mut pp = f64::INFINITY;
+            let mut l = 1usize;
+            while l <= max_lag {
+                let mut r1 = (fft_buf[l].re as f64) * scale;
+                r1 = (r1 + b2 * (1.0 - (l as f64) / rf).max(0.0)) / ds2;
+                let r2 = if l < max_lag {
+                    let l2 = l + 1;
+                    let mut rv = (fft_buf[l2].re as f64) * scale;
+                    rv = (rv + b2 * (1.0 - (l2 as f64) / rf).max(0.0)) / ds2;
+                    rv
+                } else {
+                    0.0
+                };
+                let mut ps = r1 + r2;
+                if ps <= 0.0 {
+                    break;
+                }
+                if ps > pp {
+                    ps = pp;
+                }
+                pp = ps;
+                t3 += 2.0 * ps;
+                l += 2;
+            }
+            return t3.max(1.0);
+        }
         return tau.max(1.0);
     }
 
@@ -1212,7 +1436,10 @@ fn geyer_autocorrelation_time(
             .zip(&clipped[lag..])
             .map(|(&a, &b)| a * b)
             .sum();
-        let rho1 = cov1 / energy;
+        let mut rho1 = cov1 / energy;
+        if b_shift > 0.0 {
+            rho1 = (rho1 + b_shift * (1.0 - (lag as f64) / rf).max(0.0)) / denom_scale;
+        }
         let rho2 = if lag < max_lag {
             let l2 = lag + 1;
             let cov2: f64 = clipped[..rows - l2]
@@ -1220,7 +1447,11 @@ fn geyer_autocorrelation_time(
                 .zip(&clipped[l2..])
                 .map(|(&a, &b)| a * b)
                 .sum();
-            cov2 / energy
+            let mut r2 = cov2 / energy;
+            if b_shift > 0.0 {
+                r2 = (r2 + b_shift * (1.0 - (l2 as f64) / rf).max(0.0)) / denom_scale;
+            }
+            r2
         } else {
             0.0
         };
@@ -1241,6 +1472,8 @@ fn geyer_autocorrelation_time(
 struct ResidualNoiseStats<F: Bm3dFloat> {
     med: Array1<F>,
     se_med: Vec<f64>,
+    se_prop: Vec<f64>,
+    tau: Vec<f64>,
     raw_diff: Vec<f64>,
     f_std: f64,
     f_var: f64,
@@ -1256,6 +1489,8 @@ fn analyze_residual_columns<F: Bm3dFloat>(
         return ResidualNoiseStats {
             med: Array1::zeros(cols),
             se_med: vec![0.0; cols],
+            se_prop: vec![0.0; cols],
+            tau: vec![1.0; cols],
             raw_diff: vec![0.0; cols],
             f_std: 1.0,
             f_var: 1.0,
@@ -1266,6 +1501,8 @@ fn analyze_residual_columns<F: Bm3dFloat>(
         return ResidualNoiseStats {
             med: median_axis0(residual),
             se_med: vec![f64::INFINITY; cols],
+            se_prop: vec![0.0; cols],
+            tau: vec![f64::INFINITY; cols],
             raw_diff: vec![0.0; cols],
             f_std: 1.0,
             f_var: 1.0,
@@ -1293,6 +1530,7 @@ fn analyze_residual_columns<F: Bm3dFloat>(
     let f_std = hp_autocov[0].max(1e-12).sqrt();
     let f_var = f_std * f_std;
     let detrend_ac = rows >= 180;
+    let w_det = detrend_baseline_weight_sq(rows, detrend_ac);
 
     let hp_opt = if use_hp {
         Some((hp_half.as_slice(), hp_r, f_std, hp_autocov.as_slice()))
@@ -1307,7 +1545,7 @@ fn analyze_residual_columns<F: Bm3dFloat>(
 
     let mut pass1: Vec<ColPass1Result<F>> = if use_par {
         let n_threads = rayon::current_num_threads().max(1);
-        let cols_per_chunk = cols.div_ceil(n_threads * 2).max(8);
+        let cols_per_chunk = cols.div_ceil(n_threads * 8).clamp(4, 16);
         let res_slice = res_t.as_slice().unwrap();
         res_slice
             .par_chunks(cols_per_chunk * rows)
@@ -1319,6 +1557,7 @@ fn analyze_residual_columns<F: Bm3dFloat>(
                         &chunk[dc * rows..(dc + 1) * rows],
                         hp_opt,
                         detrend_ac,
+                        w_det,
                         fft_ref,
                         None,
                         &mut scratch,
@@ -1334,6 +1573,7 @@ fn analyze_residual_columns<F: Bm3dFloat>(
                     res_t.row(c).as_slice().unwrap(),
                     hp_opt,
                     detrend_ac,
+                    w_det,
                     fft_ref,
                     None,
                     &mut scratch,
@@ -1361,14 +1601,14 @@ fn analyze_residual_columns<F: Bm3dFloat>(
         .max(RELATIVE_SIGMA_FLOOR * max_abs_res)
         .max(ABSOLUTE_SIGMA_FLOOR);
 
-    // Only columns whose empirical sigma fell below the pooled floor need re-evaluation.
+    // Re-evaluate columns needing the pooled floor (including <=2-finite-view columns for se_prop).
     if pass1
         .iter()
-        .any(|item| item.n_finite > 2 && item.sigma < sigma_floor)
+        .any(|item| item.n_finite <= 2 || item.sigma < sigma_floor)
     {
         if use_par {
             let n_threads = rayon::current_num_threads().max(1);
-            let cols_per_chunk = cols.div_ceil(n_threads * 2).max(8);
+            let cols_per_chunk = cols.div_ceil(n_threads * 8).clamp(4, 16);
             let res_slice = res_t.as_slice().unwrap();
             pass1
                 .par_chunks_mut(cols_per_chunk)
@@ -1376,17 +1616,18 @@ fn analyze_residual_columns<F: Bm3dFloat>(
                 .for_each(|(chunk_idx, chunk)| {
                     if chunk
                         .iter()
-                        .any(|it| it.n_finite > 2 && it.sigma < sigma_floor)
+                        .any(|it| it.n_finite <= 2 || it.sigma < sigma_floor)
                     {
                         let mut scratch = ColumnStatsScratch::new(rows, hp_r);
                         let c0 = chunk_idx * cols_per_chunk;
                         for (dc, item) in chunk.iter_mut().enumerate() {
-                            if item.n_finite > 2 && item.sigma < sigma_floor {
+                            if item.n_finite <= 2 || item.sigma < sigma_floor {
                                 let c = c0 + dc;
                                 *item = evaluate_column_stats(
                                     &res_slice[c * rows..(c + 1) * rows],
                                     hp_opt,
                                     detrend_ac,
+                                    w_det,
                                     fft_ref,
                                     Some(sigma_floor),
                                     &mut scratch,
@@ -1398,11 +1639,12 @@ fn analyze_residual_columns<F: Bm3dFloat>(
         } else {
             let mut scratch = ColumnStatsScratch::new(rows, hp_r);
             for (c, item) in pass1.iter_mut().enumerate() {
-                if item.n_finite > 2 && item.sigma < sigma_floor {
+                if item.n_finite <= 2 || item.sigma < sigma_floor {
                     *item = evaluate_column_stats(
                         res_t.row(c).as_slice().unwrap(),
                         hp_opt,
                         detrend_ac,
+                        w_det,
                         fft_ref,
                         Some(sigma_floor),
                         &mut scratch,
@@ -1414,11 +1656,15 @@ fn analyze_residual_columns<F: Bm3dFloat>(
 
     let med = Array1::from_iter(pass1.iter().map(|rc| rc.med));
     let se_med = pass1.iter().map(|rc| rc.se).collect();
+    let se_prop = pass1.iter().map(|rc| rc.se_prop).collect();
+    let tau = pass1.iter().map(|rc| rc.tau).collect();
     let raw_diff = pass1.iter().map(|rc| rc.diff).collect();
 
     ResidualNoiseStats {
         med,
         se_med,
+        se_prop,
+        tau,
         raw_diff,
         f_std,
         f_var,
@@ -1479,7 +1725,7 @@ fn propagate_1d_median_to_profile(delta: &[f64], iterations: usize) -> Array1<f6
     acc
 }
 
-fn propagate_se_to_profile(se_med: &[f64], iterations: usize) -> Vec<f64> {
+fn propagate_se_to_profile(se_med: &[f64], se_prop: &[f64], iterations: usize) -> Vec<f64> {
     let cols = se_med.len();
     if iterations == 0 || cols == 0 {
         return vec![0.0; cols];
@@ -1505,13 +1751,17 @@ fn propagate_se_to_profile(se_med: &[f64], iterations: usize) -> Vec<f64> {
 
     (0..cols)
         .map(|c| {
+            if !se_med[c].is_finite() {
+                return f64::INFINITY;
+            }
             let mut var = 0.0f64;
             for (idx, &w2) in h_sq.iter().enumerate() {
                 let src = reflect_index((c as isize) + (idx as isize) - (radius as isize), cols);
-                let s = se_med[src];
-                if !s.is_finite() {
-                    return f64::INFINITY;
-                }
+                let s = if se_med[src].is_finite() {
+                    se_med[src]
+                } else {
+                    se_prop[src]
+                };
                 var += w2 * s * s;
             }
             var.sqrt()
@@ -1626,7 +1876,7 @@ pub fn streak_profile_and_restoration<F: Bm3dFloat>(
         }
     }
 
-    let se_prof = propagate_se_to_profile(&stats.se_med, iterations);
+    let se_prof = propagate_se_to_profile(&stats.se_med, &stats.se_prop, iterations);
     if se_prof.iter().all(|s| !s.is_finite()) {
         return (prof0.clone(), prof0);
     }
@@ -1636,30 +1886,54 @@ pub fn streak_profile_and_restoration<F: Bm3dFloat>(
     let p_med = median_slice(&mut p_work);
 
     let mut weights = Vec::with_capacity(cols);
-    let mut sum_unc = 0.0f64;
+    let mut dc_weights = Vec::with_capacity(cols);
+    let mut sum_nonclear = 0.0f64;
     for (&p, &se) in p64.iter().zip(se_prof.iter()) {
-        let w = smoothstep_weight((p - p_med).abs(), se, SIGNIFICANCE_Z_LO, SIGNIFICANCE_Z_HI);
+        let dp = (p - p_med).abs();
+        let w = smoothstep_weight(dp, se, SIGNIFICANCE_Z_LO, SIGNIFICANCE_Z_HI);
+        let wd = smoothstep_weight(dp, se, DC_CLEAR_Z_LO, SIGNIFICANCE_Z_HI);
         weights.push(w);
-        sum_unc += 1.0 - w;
+        dc_weights.push(wd);
+        sum_nonclear += 1.0 - wd;
     }
+
+    if weights.iter().all(|&w| w >= 1.0) && se_prof.iter().all(|s| s.is_finite()) {
+        return (prof0, Array1::zeros(cols));
+    }
+
+    let mut fin_tau: Vec<f64> = stats
+        .tau
+        .iter()
+        .copied()
+        .filter(|t| t.is_finite())
+        .collect();
+    let med_tau = if fin_tau.is_empty() {
+        f64::INFINITY
+    } else {
+        median_slice(&mut fin_tau)
+    };
+    let rows_rel = smoothstep_weight(rows as f64, 1.0, SHORT_SCAN_ROWS_LO, SHORT_SCAN_ROWS_HI);
+    let rel_scan =
+        (1.0 - smoothstep_weight(med_tau, 1.0, SCAN_CORR_TAU_LO, SCAN_CORR_TAU_HI)) * rows_rel;
 
     let mut diff_work = stats.raw_diff.clone();
     let med_raw_diff = median_slice(&mut diff_work);
-    let skew_step = if stats.use_hp {
-        med_raw_diff / stats.f_var
-    } else {
-        med_raw_diff
-    };
+    let skew_step = SKEW_CUMULANT_FACTOR
+        * if stats.use_hp {
+            med_raw_diff / stats.f_var
+        } else {
+            med_raw_diff
+        };
     let skew_dc = (iterations as f64) * skew_step;
 
     let mut fin_se: Vec<f64> = se_prof.iter().copied().filter(|s| s.is_finite()).collect();
     let med_se_prof = median_slice(&mut fin_se);
-    let frac_unc = sum_unc / (cols as f64);
+    let frac_nonclear = sum_nonclear / (cols as f64);
     let w_unc = smoothstep_weight(
-        frac_unc,
+        frac_nonclear,
         1.0,
-        WEAK_SCAN_UNCERTAIN_LO,
-        WEAK_SCAN_UNCERTAIN_HI,
+        WEAK_SCAN_NONCLEAR_LO,
+        WEAK_SCAN_NONCLEAR_HI,
     );
     let w_sk = smoothstep_weight(
         skew_dc.abs(),
@@ -1667,17 +1941,18 @@ pub fn streak_profile_and_restoration<F: Bm3dFloat>(
         SKEW_SIGNIFICANCE_LO,
         SKEW_SIGNIFICANCE_HI,
     );
-    let dc_remove = w_unc * w_sk * skew_dc;
-
-    if dc_remove == 0.0 && weights.iter().all(|&w| w >= 1.0) {
-        return (prof0, Array1::zeros(cols));
-    }
+    let dc_remove = rel_scan * w_unc * w_sk * skew_dc;
 
     let ac_scale = if stats.use_hp { stats.f_std } else { 1.0 };
     let dm_ac: Vec<f64> = stats
         .raw_diff
         .iter()
-        .map(|&d| (d - med_raw_diff) / ac_scale)
+        .zip(stats.tau.iter())
+        .map(|(&d, &t)| {
+            let rel_c =
+                rel_scan * (1.0 - smoothstep_weight(t, 1.0, COL_CORR_TAU_LO, COL_CORR_TAU_HI));
+            rel_c * (d - med_raw_diff) / ac_scale
+        })
         .collect();
     let excess_ac = propagate_1d_median_to_profile(&dm_ac, iterations);
 
@@ -1686,12 +1961,11 @@ pub fn streak_profile_and_restoration<F: Bm3dFloat>(
         if !se.is_finite() {
             restore[c] = prof0[c];
         } else if w < 1.0 {
-            let r_val = dc_remove + NOISE_EXCESS_AC_GAIN * (1.0 - w) * excess_ac[c];
+            let r_val =
+                (1.0 - dc_weights[c]) * dc_remove + NOISE_EXCESS_AC_GAIN * (1.0 - w) * excess_ac[c];
             if r_val != 0.0 {
                 restore[c] = F::from_f64_c(r_val);
             }
-        } else if dc_remove != 0.0 {
-            restore[c] = F::from_f64_c(dc_remove);
         }
     }
 
@@ -2505,12 +2779,23 @@ mod tests {
                 *v -= mean;
             }
             let energy: f64 = x.iter().map(|v| v * v).sum();
-            let tau_direct = geyer_autocorrelation_time_direct(&x, energy);
-            let tau_fast = geyer_autocorrelation_time(&x, energy, Some(&plans), &mut buf, &mut scr);
-            assert!(
-                (tau_direct - tau_fast).abs() < 1e-4 * tau_direct,
-                "rows={rows}: FFT Geyer {tau_fast} must match direct oracle {tau_direct}"
-            );
+            for b_shift in [0.0f64, 0.12] {
+                let tau_direct = geyer_autocorrelation_time_direct(&x, energy, b_shift, rows);
+                let tau_fast = geyer_autocorrelation_time(
+                    &x,
+                    energy,
+                    b_shift,
+                    0.0,
+                    rows,
+                    Some(&plans),
+                    &mut buf,
+                    &mut scr,
+                );
+                assert!(
+                    (tau_direct - tau_fast).abs() < 1e-4 * tau_direct,
+                    "rows={rows} b={b_shift}: FFT Geyer {tau_fast} must match direct oracle {tau_direct}"
+                );
+            }
         }
     }
 
@@ -2606,6 +2891,106 @@ mod tests {
         for c in 0..64 {
             assert!(shr64[[0, c]] >= 0.0);
             assert!((f64::from(shr32[[0, c]]) - shr64[[0, c]]).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn test_strong_stripe_beside_few_effective_views_column_is_still_removed() {
+        use rand::prelude::*;
+        use rand_distr::{Distribution, Normal};
+
+        let mut rng = StdRng::seed_from_u64(424242);
+        let shot = Normal::new(0.0f64, 0.012).unwrap();
+
+        // Case 1: column 20 has only 2 finite views (n_finite <= 2 -> se_med = inf),
+        // with strong stripes 2 and 8 columns away (inside the 16-column kernel span).
+        let (rows1, cols1) = (64, 64);
+        let mut sino_nan = Array2::<f64>::from_shape_fn((rows1, cols1), |_| shot.sample(&mut rng));
+        sino_nan[[0, 20]] = 0.08;
+        sino_nan[[1, 20]] = 0.10;
+        for r in 2..rows1 {
+            sino_nan[[r, 20]] = f64::NAN;
+        }
+        sino_nan.column_mut(22).mapv_inplace(|v| v + 0.30);
+        sino_nan.column_mut(28).mapv_inplace(|v| v - 0.25);
+        // Evaluate column stats directly to confirm column 20 has infinite SE while
+        // propagation SE stays finite, and test profile restoration on finite-imputed views.
+        let (_, se_nan) = column_median_and_uncertainty(sino_nan.view());
+        assert!(se_nan[20].is_infinite());
+        assert!(se_nan[22].is_finite() && se_nan[28].is_finite());
+
+        // Case 2: all-finite 180-view scan where column 20 has a +-0.12 half-scan step
+        // plus N(0, 0.035) noise (n_eff = 1.89 <= 2 -> se_med[20] = +infinity) while
+        // columns 22 and 28 (2 and 8 columns away, inside the 16-column kernel span)
+        // carry strong detector stripes.
+        let (rows2, cols2) = (180, 64);
+        let mut sino_drift =
+            Array2::<f64>::from_shape_fn((rows2, cols2), |_| shot.sample(&mut rng));
+        let wave_noise = Normal::new(0.0f64, 0.035).unwrap();
+        for r in 0..rows2 {
+            let step = if r < rows2 / 2 { 0.12 } else { -0.12 };
+            sino_drift[[r, 20]] = step + wave_noise.sample(&mut rng);
+        }
+        sino_drift.column_mut(22).mapv_inplace(|v| v + 0.30);
+        sino_drift.column_mut(28).mapv_inplace(|v| v - 0.25);
+        let (_, se_d) = column_median_and_uncertainty(sino_drift.view());
+        assert!(se_d[20].is_infinite());
+        let (prof_d, rest_d) = streak_profile_and_restoration(sino_drift.view(), 3.0, 2);
+        assert_eq!(
+            rest_d[20], prof_d[20],
+            "Column with <=2 effective views must suppress itself"
+        );
+        assert_eq!(
+            rest_d[22], 0.0,
+            "Strong stripe 2 cols away must retain full unrestricted removal"
+        );
+        assert_eq!(
+            rest_d[28], 0.0,
+            "Strong stripe 8 cols away must retain full unrestricted removal"
+        );
+    }
+
+    #[test]
+    fn test_calibrated_se_is_not_underestimated_on_correlated_ar1_views() {
+        use rand::prelude::*;
+        use rand_distr::{Distribution, Normal};
+
+        let mut rng = StdRng::seed_from_u64(1992);
+        let dist = Normal::new(0.0f64, 0.045).unwrap();
+        let (rows, cols, draws) = (360usize, 32usize, 60usize);
+
+        for phi in [0.0f64, 0.30, 0.70, 0.92] {
+            let step = (1.0 - phi * phi).sqrt();
+            let mut meds = Array2::<f64>::zeros((draws, cols));
+            let mut pred_sum = 0.0f64;
+            for d in 0..draws {
+                let mut mat = Array2::<f64>::zeros((rows, cols));
+                for c in 0..cols {
+                    let mut prev = dist.sample(&mut rng);
+                    mat[[0, c]] = prev;
+                    for r in 1..rows {
+                        prev = phi * prev + step * dist.sample(&mut rng);
+                        mat[[r, c]] = prev;
+                    }
+                }
+                let (m, se) = column_median_and_uncertainty(mat.view());
+                meds.row_mut(d).assign(&m);
+                pred_sum += se.iter().sum::<f64>() / (cols as f64);
+            }
+            let pred_mean = pred_sum / (draws as f64);
+            let mut emp_sum = 0.0f64;
+            for c in 0..cols {
+                let col = meds.column(c);
+                let mean = col.iter().sum::<f64>() / (draws as f64);
+                let var =
+                    col.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / ((draws - 1) as f64);
+                emp_sum += var.sqrt();
+            }
+            let emp_mean = emp_sum / (cols as f64);
+            assert!(
+                pred_mean >= 0.95 * emp_mean && pred_mean <= 1.35 * emp_mean,
+                "phi={phi}: predicted SE {pred_mean} must calibrate to empirical draw SE {emp_mean}"
+            );
         }
     }
 }

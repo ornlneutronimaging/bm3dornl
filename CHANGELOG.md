@@ -26,11 +26,13 @@
 - **Behavior change** — Single-scale `mode="streak"` (the default for 2D
   sinograms and 3D stacks, plus the zero-scale multiscale fallback and
   `estimate_streak_profile`) estimates each column's uncertainty from the data
-  across all angular lags with a positive pooled noise floor and few-view
-  protection, shrinking only column corrections that are not clearly larger
-  than their uncertainty (#103). Columns with clear offsets keep the full
-  unrestricted subtraction bit for bit, while weak low-photon scans no longer
-  gain extra column error or central rings after ramp back projection.
+  across all angular lags with local-mean autocorrelation debiasing, a positive
+  pooled noise floor, and isolated few-view protection, shrinking only column
+  corrections that are not clearly larger than their uncertainty and backing off
+  automatically on correlated views or short-angle scans (#103). Columns with
+  clear offsets keep the full unrestricted output bit for bit, while weak
+  low-photon scans no longer gain extra column error or central rings after ramp
+  back projection.
 
 ### Fixed
 

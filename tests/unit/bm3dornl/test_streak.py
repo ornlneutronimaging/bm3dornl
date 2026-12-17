@@ -63,18 +63,25 @@ def _blur_2d_exact(arr, sigma_y, sigma_x):
     return _blur_1d_axis(_blur_1d_axis(arr, sigma_x, axis=1), sigma_y, axis=0)
 
 
-def _geyer_tau_python(clipped, energy, cap_scale=0.0):
+def _geyer_tau_python(clipped, energy, cap_scale=0.0, b_shift=0.0, rows_fin=0):
     rows = len(clipped)
     if rows <= 2 or energy <= 1e-20 * rows * cap_scale * cap_scale:
         return 1.0
+    rf = float(rows_fin if rows_fin > 0 else rows)
+    denom_scale = max(1.0 - b_shift, 0.45)
     max_lag = rows // 2
     tau = 1.0
     prev_pair = np.inf
     lag = 1
     while lag <= max_lag:
         rho1 = float(np.dot(clipped[:-lag], clipped[lag:])) / energy
+        if b_shift > 0.0:
+            rho1 = (rho1 + b_shift * max(0.0, 1.0 - lag / rf)) / denom_scale
         if lag + 1 <= max_lag:
-            rho2 = float(np.dot(clipped[: -(lag + 1)], clipped[lag + 1 :])) / energy
+            l2 = lag + 1
+            rho2 = float(np.dot(clipped[:-l2], clipped[l2:])) / energy
+            if b_shift > 0.0:
+                rho2 = (rho2 + b_shift * max(0.0, 1.0 - l2 / rf)) / denom_scale
         else:
             rho2 = 0.0
         pair_sum = min(rho1 + rho2, prev_pair)
@@ -175,37 +182,58 @@ def estimate_streak_profile_python(sinogram, sigma_smooth=3.0, iterations=3):
         p1 = (cs1[2 * hw + 1 :] - cs1[: -(2 * hw + 1)]) / win
         cs2 = np.vstack([np.zeros((1, cols)), np.cumsum(p1[idx1], axis=0)])
         ac_res = res0 - (cs2[2 * hw + 1 :] - cs2[: -(2 * hw + 1)]) / win
+        w_tri = np.maximum(0.0, win - np.abs(np.arange(-(2 * hw), 2 * hw + 1))) / (
+            win * win
+        )
+        w_det = float(np.sum(w_tri * w_tri)) + 0.5 / rows
     else:
         ac_res = res0 - np.median(res0, axis=0)[None, :]
+        w_det = 0.0
     ac_centered = ac_res - np.mean(ac_res, axis=0)[None, :]
 
     se_med = np.empty(cols, dtype=np.float64)
+    se_prop = np.empty(cols, dtype=np.float64)
+    tau_col = np.empty(cols, dtype=np.float64)
     for c in range(cols):
         cap_ac = 2.5 * sigma_eff[c]
         clipped = np.clip(ac_centered[:, c], -cap_ac, cap_ac)
-        tau = _geyer_tau_python(clipped, float(np.dot(clipped, clipped)), cap_ac)
-        if use_hp and tau > 1.0:
-            phi = np.clip((tau - 1.0) / (tau + 1.0), 0.0, 0.995)
+        tau1 = _geyer_tau_python(clipped, float(np.dot(clipped, clipped)), cap_ac)
+        if use_hp and tau1 > 1.0:
+            phi = np.clip((tau1 - 1.0) / (tau1 + 1.0), 0.0, 0.995)
             d_idx = np.arange(1, len(hp_autocov), dtype=np.float64)
             var_c = hp_autocov[0] + 2.0 * float(np.dot(hp_autocov[1:], phi**d_idx))
             f_corr = float(np.sqrt(max(var_c, 0.04 * hp_autocov[0])))
             sig_c = max(sigma_eff[c] * (f_std / f_corr), sigma_floor)
         else:
             sig_c = sigma_eff[c]
-        if use_hp and tau > 2.0:
-            cap_ac2 = 2.5 * sig_c
+        if tau1 > 2.0 and (not use_hp or sig_c > 1.15 * sigma_eff[c]):
+            cap_ac2 = 3.5 * sig_c
             clipped2 = np.clip(ac_centered[:, c], -cap_ac2, cap_ac2)
-            tau = _geyer_tau_python(
-                clipped2, float(np.dot(clipped2, clipped2)), cap_ac2
-            )
-            phi = np.clip((tau - 1.0) / (tau + 1.0), 0.0, 0.995)
-            d_idx = np.arange(1, len(hp_autocov), dtype=np.float64)
-            var_c = hp_autocov[0] + 2.0 * float(np.dot(hp_autocov[1:], phi**d_idx))
-            f_corr = float(np.sqrt(max(var_c, 0.04 * hp_autocov[0])))
-            sig_c = max(sigma_eff[c] * (f_std / f_corr), sigma_floor)
+            unclip2 = float(np.mean(np.abs(ac_centered[:, c]) < cap_ac2))
+            uc_w = _smoothstep_python(unclip2, 1.0, 0.65, 0.85)
+            b_sh = min((tau1 - 1.0) * w_det, 0.30) * uc_w
+            e2 = float(np.dot(clipped2, clipped2))
+            tau = _geyer_tau_python(clipped2, e2, cap_ac2, b_sh, rows)
+            if tau > 5.0 and w_det * uc_w > 0.0 and rows > 18:
+                b_sh2 = min((tau - 1.0) * (w_det * uc_w), 0.35)
+                tau = _geyer_tau_python(clipped2, e2, cap_ac2, b_sh2, rows)
+            if use_hp:
+                phi = np.clip((tau - 1.0) / (tau + 1.0), 0.0, 0.995)
+                d_idx = np.arange(1, len(hp_autocov), dtype=np.float64)
+                var_c = hp_autocov[0] + 2.0 * float(np.dot(hp_autocov[1:], phi**d_idx))
+                f_corr = float(np.sqrt(max(var_c, 0.04 * hp_autocov[0])))
+                sig_c = max(sigma_eff[c] * (f_std / f_corr), sigma_floor)
+        else:
+            tau = tau1
+        tau_col[c] = tau
         n_eff = rows / tau
+        se_prop[c] = np.sqrt(np.pi / (2.0 * max(n_eff, 1.0))) * sig_c
         if n_eff <= 2.0:
-            se_med[c] = np.inf
+            se_med[c] = (
+                np.inf
+                if rows >= 16
+                else np.sqrt(np.pi / (2.0 * rows)) * sig_c * np.sqrt(tau) * 3.0
+            )
         else:
             se_med[c] = (
                 np.sqrt(np.pi / (2.0 * rows))
@@ -222,9 +250,11 @@ def estimate_streak_profile_python(sinogram, sigma_smooth=3.0, iterations=3):
     h = _propagate_1d_python(spike, iterations)
     rad = int(np.max(np.abs(np.flatnonzero(np.abs(h) > 1e-7) - 32)))
     h_sq = h[32 - rad : 32 + rad + 1] ** 2
+    se_base = np.where(np.isfinite(se_med), se_med, se_prop)
     se_idx = [_reflect_idx(i, cols) for i in range(-rad, cols + rad)]
-    se_pad = (se_med**2)[se_idx]
+    se_pad = (se_base**2)[se_idx]
     se_prof = np.sqrt(sum(w2 * se_pad[j : j + cols] for j, w2 in enumerate(h_sq)))
+    se_prof = np.where(np.isfinite(se_med), se_prof, np.inf)
 
     p_med = float(np.median(prof0))
     weights = np.array(
@@ -234,26 +264,50 @@ def estimate_streak_profile_python(sinogram, sigma_smooth=3.0, iterations=3):
         ],
         dtype=np.float64,
     )
+    dc_weights = np.array(
+        [
+            _smoothstep_python(abs(prof0[c] - p_med), se_prof[c], 2.0, 2.4)
+            for c in range(cols)
+        ],
+        dtype=np.float64,
+    )
+
+    if np.all(weights >= 1.0) and np.all(np.isfinite(se_prof)):
+        return prof0.astype(np.float32)
+
+    fin_tau = tau_col[np.isfinite(tau_col)]
+    med_tau = float(np.median(fin_tau)) if len(fin_tau) else np.inf
+    rows_rel = _smoothstep_python(float(rows), 1.0, 50.0, 90.0)
+    rel_scan = (1.0 - _smoothstep_python(med_tau, 1.0, 1.15, 1.55)) * rows_rel
 
     med_raw_diff = float(np.median(raw_diff))
-    skew_dc = iterations * (med_raw_diff / f_var if use_hp else med_raw_diff)
+    skew_dc = iterations * 1.45 * (med_raw_diff / f_var if use_hp else med_raw_diff)
     med_se_prof = float(np.median(se_prof[np.isfinite(se_prof)]))
-    frac_unc = float(np.mean(1.0 - weights))
-    w_unc = _smoothstep_python(frac_unc, 1.0, 0.55, 0.80)
+    frac_nonclear = float(np.mean(1.0 - dc_weights))
+    w_unc = _smoothstep_python(frac_nonclear, 1.0, 0.77, 0.85)
     w_sk = _smoothstep_python(abs(skew_dc), med_se_prof, 0.60, 1.10)
-    dc_remove = w_unc * w_sk * skew_dc
+    dc_remove = rel_scan * w_unc * w_sk * skew_dc
 
     ac_scale = f_std if use_hp else 1.0
-    excess_ac = _propagate_1d_python((raw_diff - med_raw_diff) / ac_scale, iterations)
+    rel_col = rel_scan * (
+        1.0
+        - np.array(
+            [_smoothstep_python(tau_col[c], 1.0, 1.15, 1.75) for c in range(cols)],
+            dtype=np.float64,
+        )
+    )
+    excess_ac = _propagate_1d_python(
+        rel_col * (raw_diff - med_raw_diff) / ac_scale, iterations
+    )
 
     restore = np.zeros(cols, dtype=np.float64)
     for c in range(cols):
         if not np.isfinite(se_prof[c]):
             restore[c] = prof0[c]
         elif weights[c] < 1.0:
-            restore[c] = dc_remove + 0.75 * (1.0 - weights[c]) * excess_ac[c]
-        elif dc_remove != 0.0:
-            restore[c] = dc_remove
+            restore[c] = (1.0 - dc_weights[c]) * dc_remove + 0.75 * (
+                1.0 - weights[c]
+            ) * excess_ac[c]
 
     return (prof0 - restore).astype(np.float32)
 

@@ -214,16 +214,20 @@ which ramp-filtered back projection concentrates into rings and spots near the
 rotation axis.
 
 Each slice estimates every column's standard error from the data itself, using
-positive angular autocorrelation across all view lags, a strictly positive
-pooled noise floor across columns, and finite-sample degrees-of-freedom guards
-(two or fewer effective views apply no column offset). Columns whose smoothed
-streak offset clearly exceeds their propagated standard error keep the full
-unrestricted correction bit for bit, so clear detector stripes and high-count
-columns stay untouched. Only columns where the offset is not
-clearly above its uncertainty have their excess median noise (and any global
-low-count skew shift) shrunk smoothly after filtering. No extra setting is
-required; ``mode="generic"`` and active multiscale pyramid levels (one or more
-coarse scales) are unchanged.
+debiased positive angular autocorrelation across all view lags, a strictly
+positive pooled noise floor across columns, and finite-sample degrees-of-freedom
+guards (two or fewer effective views suppress only that column's offset so
+adjacent detector stripes are still removed). Columns whose smoothed streak
+offset clearly exceeds their propagated standard error keep the full
+unrestricted correction bit for bit, even when low-count skew compensation
+adjusts weaker columns, so clear detector stripes and high-count columns stay
+untouched. Only columns where the offset is not clearly above its uncertainty
+have their excess median noise (and any low-count skew shift) shrunk smoothly
+after filtering, and the restoration backs off automatically on short-angle
+scans or strongly correlated views where high-pass angular residuals cannot
+separate median noise from object structure. No extra setting is required;
+``mode="generic"`` and active multiscale pyramid levels (one or more coarse
+scales) are unchanged.
 
 Advanced Parameters
 -------------------

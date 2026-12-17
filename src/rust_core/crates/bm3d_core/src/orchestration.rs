@@ -468,10 +468,18 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
                     config.streak_sigma_smooth,
                     config.streak_iterations,
                 );
-                for r in 0..rows {
-                    let mut row = z_norm.row_mut(r);
-                    for (c, val) in row.iter_mut().enumerate() {
-                        *val -= unres_prof[c];
+                if let (Some(z_sl), Some(p_sl)) = (z_norm.as_slice_mut(), unres_prof.as_slice()) {
+                    for row_sl in z_sl.chunks_exact_mut(cols) {
+                        for (val, &p) in row_sl.iter_mut().zip(p_sl.iter()) {
+                            *val -= p;
+                        }
+                    }
+                } else {
+                    for r in 0..rows {
+                        let mut row = z_norm.row_mut(r);
+                        for (c, val) in row.iter_mut().enumerate() {
+                            *val -= unres_prof[c];
+                        }
                     }
                 }
                 streak_restoration = Some(restore);
@@ -554,10 +562,24 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
     let output = timed!(profile_timing, denormalize_ns, {
         if range > eps {
             if let Some(ref rest) = streak_restoration {
-                for (c, &rc) in rest.iter().enumerate() {
-                    if rc != F::zero() {
-                        for r in 0..rows {
-                            yhat_final[[r, c]] += rc;
+                let nz_cols: Vec<(usize, F)> = rest
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|&(_, rc)| rc != F::zero())
+                    .collect();
+                if !nz_cols.is_empty() {
+                    if let Some(y_sl) = yhat_final.as_slice_mut() {
+                        for row_sl in y_sl.chunks_exact_mut(cols) {
+                            for &(c, rc) in &nz_cols {
+                                row_sl[c] += rc;
+                            }
+                        }
+                    } else {
+                        for &(c, rc) in &nz_cols {
+                            for r in 0..rows {
+                                yhat_final[[r, c]] += rc;
+                            }
                         }
                     }
                 }
