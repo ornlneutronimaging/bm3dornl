@@ -489,7 +489,7 @@ impl App {
             self.compare_view.invalidate_textures();
             self.single_histogram.reset();
             self.compare_histogram.reset();
-            if self.windows.separate.is_none() {
+            if self.display_mode == DisplayMode::Single {
                 self.view_mode = ViewMode::Processed;
             }
             self.update_window_level_for_slice();

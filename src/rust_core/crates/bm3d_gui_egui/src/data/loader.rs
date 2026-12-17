@@ -186,6 +186,7 @@ fn load_hdf5_dataset_with_progress(
             shape
         )));
     };
+    let sources = super::hdf5_sources::Sources::collect(path, id, &dataset);
     let (n, h, w) = (*n, *h, *w);
     total.store(n, Ordering::Relaxed);
 
@@ -213,7 +214,7 @@ fn load_hdf5_dataset_with_progress(
         i0 = i1;
     }
     let mut volume = Volume3D::from_input(data.finish((n, h, w))?);
-    volume.input_ids = Arc::from([id]);
+    sources.attach(&mut volume);
     Ok(volume)
 }
 
@@ -290,7 +291,7 @@ impl LoadingJob {
                 }
             };
             let _ = tx.send(result.map(|mut volume| {
-                if let LoadSource::Hdf5 { path, .. } | LoadSource::TiffStack(path) = source {
+                if let LoadSource::TiffStack(path) = source {
                     volume.inputs = Arc::from([path]);
                 }
                 volume

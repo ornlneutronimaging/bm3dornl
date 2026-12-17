@@ -79,6 +79,9 @@ impl SaveRequest {
 
     pub(super) fn protect_inputs(&self, original: &crate::data::Volume3D) -> Result<(), String> {
         if let Some(selected) = &self.replace {
+            if original.unresolved_sources {
+                return Err("Cannot identify every HDF5 source. Choose a new output file.".into());
+            }
             let id = crate::data::FileId::read(selected.as_file())
                 .map_err(|e| format!("Cannot verify destination. {e}"))?;
             if original.input_ids.contains(&id) {
@@ -90,6 +93,19 @@ impl SaveRequest {
                 || (original.sequence && input.parent() == Some(self.path.as_path()))
             {
                 return Err("Choose a destination separate from the input.".into());
+            }
+            if let Some(selected) = &self.replace {
+                match file_identity(input) {
+                    Ok(current) if current == *selected => {
+                        return Err(
+                            "Cannot overwrite a current input. Choose a new destination.".into(),
+                        );
+                    }
+                    Err(e) if e.kind() != ErrorKind::NotFound => {
+                        return Err(format!("Cannot verify input {}. {e}", input.display()));
+                    }
+                    _ => (),
+                }
             }
         }
         Ok(())

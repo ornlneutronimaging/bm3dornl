@@ -83,8 +83,8 @@ Features
   colorbar. Original limits use solid lines and Processed limits use dashed
   lines when the ranges differ. Linking again keeps the selected manual
   limits. In Compare, linked Auto follows Original on the current slice.
-  A rerun keeps the Adjust choice while unlinked. Display limits never
-  affect export.
+  A rerun keeps the selection in Compare and shows Processed in Single.
+  Display limits never affect export.
 - The Difference panel uses symmetric limits around zero. **Difference |Δ|**
   selects the percentile of absolute differences across the whole slice.
   The default is 95% so a few extreme differences do not hide smaller ones.
@@ -169,7 +169,9 @@ If publication fails, the error shows the visible recovery folder.
 **Details** includes both the requested and recovery paths.
 On Unix the finished folder inherits normal creation permissions and group
 rules from its parent. Single-file saves and launcher
-returns also reject overwriting an input file.
+returns also reject overwriting an input file. This includes renamed inputs,
+their replacements and HDF5 files supplying linked or virtual datasets.
+If the reader cannot identify every backing file, choose a new destination.
 
 **Save** writes in the background and counts planes. **Difference** subtracts
 one plane at a time. Allow space in the destination folder for a full new

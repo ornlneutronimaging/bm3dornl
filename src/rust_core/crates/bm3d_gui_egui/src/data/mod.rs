@@ -1,4 +1,5 @@
 mod detector;
+mod hdf5_sources;
 mod identity;
 pub(crate) use identity::FileId;
 mod loader;

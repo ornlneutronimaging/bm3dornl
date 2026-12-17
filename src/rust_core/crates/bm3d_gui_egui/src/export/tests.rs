@@ -827,3 +827,91 @@ fn retargeted_link_cannot_hide_the_loaded_input() {
     assert!(export(req, &input, Some(&input), &Progress::default()).is_err());
     assert_eq!(load_tiff_stack(&file).unwrap().raw_data()[[0, 0, 0]], 1.);
 }
+
+#[test]
+fn external_links_and_virtual_datasets_protect_raw_files() {
+    use hdf5_metno::File;
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let raw = dir.path().join("raw.h5");
+    let shape = (3, 4, 5);
+    {
+        let file = File::create(&raw).unwrap();
+        file.new_dataset_builder()
+            .with_data(Array3::from_elem(shape, 2.5f32).view())
+            .create("pixels")
+            .unwrap();
+    }
+    let link = dir.path().join("index.h5");
+    File::create(&link)
+        .unwrap()
+        .link_external("raw.h5", "/pixels", "data")
+        .unwrap();
+    let virtual_path = dir.path().join("virtual.h5");
+    {
+        let file = File::create(&virtual_path).unwrap();
+        file.new_dataset::<f32>()
+            .shape(shape)
+            .virtual_map("raw.h5", "/pixels", shape, .., shape, ..)
+            .create("data")
+            .unwrap();
+    }
+    for path in [link, virtual_path] {
+        let input = loaded(crate::data::LoadingJob::start_hdf5(path, "/data".into()));
+        assert_eq!(input.raw_data()[[0, 0, 0]], 2.5);
+        assert!(input.inputs.contains(&raw), "{:?}", input.inputs);
+        assert!(!input.unresolved_sources);
+        let request = SaveRequest::new(
+            raw.clone(),
+            SaveDataType::Processed,
+            SaveFormat::Hdf5,
+            "/data".into(),
+        )
+        .unwrap();
+        assert!(export(request, &input, Some(&input), &Progress::default()).is_err());
+        assert!(File::open(&raw).unwrap().dataset("pixels").is_ok());
+    }
+}
+
+#[test]
+fn unresolved_backing_restricts_existing_destinations_only() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("virtual.h5");
+    let shape = (2, 3, 4);
+    {
+        let file = hdf5_metno::File::create(&path).unwrap();
+        file.new_dataset::<f32>()
+            .shape(shape)
+            .virtual_map("unknown.h5", "/pixels", shape, .., shape, ..)
+            .create("data")
+            .unwrap();
+    }
+    let input = loaded(crate::data::LoadingJob::start_hdf5(path, "/data".into()));
+    assert!(input.unresolved_sources);
+    let new = dir.path().join("output.h5");
+    let request = || difference(new.clone(), SaveFormat::Hdf5);
+    assert!(request().protect_inputs(&input).is_ok());
+    std::fs::write(&new, b"existing").unwrap();
+    assert!(request().protect_inputs(&input).is_err());
+}
+
+#[test]
+fn protects_the_replacement_at_a_loaded_path_against_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.tif");
+    write_slice(&path, 0.);
+    let input = loaded(crate::data::LoadingJob::start_tiff_stack(
+        path.clone(),
+        crate::Detector::AsIs,
+    ));
+    std::fs::rename(&path, dir.path().join("previous.tif")).unwrap();
+    write_slice(&path, 3.);
+    let alias = dir.path().join("replacement.tif");
+    std::fs::hard_link(&path, &alias).unwrap();
+    assert!(
+        difference(alias, SaveFormat::Tiff)
+            .protect_inputs(&input)
+            .is_err()
+    );
+}

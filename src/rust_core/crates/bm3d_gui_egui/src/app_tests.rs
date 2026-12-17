@@ -158,4 +158,15 @@ fn rerun_keeps_adjust_and_relinked_auto_uses_original_in_compare() {
     app.windows.set_linked(true, true);
     app.update_window_level_for_slice();
     assert_eq!(app.windows.limits(), [(1., 15.); 2]);
+    app.windows.set_linked(false, false);
+    app.display_mode = DisplayMode::Single;
+    app.select_view(ViewMode::Original);
+    app.start_processing(None, true);
+    let start = std::time::Instant::now();
+    while app.processing_manager.is_processing() {
+        app.poll_processing();
+        assert!(start.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(app.view_mode, ViewMode::Processed);
 }
