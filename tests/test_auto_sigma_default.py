@@ -211,3 +211,11 @@ def test_unknown_stack_mode_names_the_argument():
     stack = np.ones((3, 16, 24), dtype=np.float32)
     with pytest.raises(ValueError, match="mode.*NotAFilter"):
         bm3d_ring_artifact_removal(stack, mode="NotAFilter")
+
+
+@pytest.mark.parametrize("mode", ["generic", "streak"])
+def test_stack_span_beyond_float32_is_rejected(mode):
+    stack = np.zeros((2, 16, 24), dtype=np.float32)
+    stack[0, 0, 0], stack[1, 0, 0] = -1e38, 3e38
+    with pytest.raises(ValueError, match="span"):
+        bm3d_ring_artifact_removal(stack, mode=mode, sigma_random=0.01)

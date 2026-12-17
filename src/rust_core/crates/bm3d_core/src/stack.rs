@@ -83,7 +83,8 @@ impl<'a, F: Bm3dFloat> StackFilter<'a, F> {
     ///
     /// # Errors
     /// Accepts only streak and generic modes. Returns an error for other modes,
-    /// invalid settings, image dimensions or noise map shape.
+    /// invalid settings, image dimensions, noise map shape or an intensity span
+    /// the pixel type cannot represent.
     pub fn filter_plane(
         &mut self,
         mut image: Array2<F>,
@@ -100,6 +101,11 @@ impl<'a, F: Bm3dFloat> StackFilter<'a, F> {
         let lo = F::from_f64_c(bounds.0);
         let range = F::from_f64_c(bounds.1 - bounds.0);
         if bounds.1 > bounds.0 {
+            if !(range.is_finite() && range > F::zero()) {
+                return Err(
+                    "Stack intensity span must be finite and positive in the pixel type".into(),
+                );
+            }
             image.mapv_inplace(|v| (v - lo) / range);
         }
         let estimated;
@@ -190,5 +196,22 @@ mod tests {
                 .unwrap_err();
             assert!(error.contains("streak or generic"));
         }
+    }
+
+    #[test]
+    fn rejects_span_that_overflows_the_pixel_type() {
+        let config = Bm3dConfig::default();
+        let plans = Bm3dPlans::<f32>::new(config.patch_size, config.max_matches);
+        let mut filter = StackFilter::new(&plans);
+        let error = filter
+            .filter_plane(
+                Array2::zeros((16, 16)),
+                (-1e38, 3e38),
+                RingRemovalMode::Generic,
+                &config,
+                None,
+            )
+            .unwrap_err();
+        assert!(error.contains("span"));
     }
 }
