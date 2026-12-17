@@ -487,3 +487,38 @@ fn broken_tiff_link_names_the_source() {
         "{error}"
     );
 }
+
+#[test]
+fn batch_sequence_output_keeps_a_destination_that_appears() {
+    use crate::export::hooks::{self, Hook};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut a = args(dir, "generic");
+    let seq = dir.join("series");
+    std::fs::create_dir(&seq).unwrap();
+    for name in ["frame_004.tif", "frame_008.tif"] {
+        let file = std::fs::File::create(seq.join(name)).unwrap();
+        let mut encoder = tiff::encoder::TiffEncoder::new(file).unwrap();
+        encoder
+            .write_image::<tiff::encoder::colortype::Gray32Float>(12, 8, &[1.; 96])
+            .unwrap();
+    }
+    let text = std::fs::read_to_string(&a.settings)
+        .unwrap()
+        .replace("processing_axis = 1", "processing_axis = 0");
+    std::fs::write(&a.settings, text).unwrap();
+    a.inputs = vec![seq];
+    let out = a.output.join("series_processed");
+    hooks::add(&out, Hook::Occupy);
+    assert_eq!(execute(&a, &AtomicBool::new(false)), 1);
+    assert_eq!(out.read_dir().unwrap().count(), 0);
+    let staged: Vec<_> = a
+        .output
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|entry| entry != &out)
+        .collect();
+    assert_eq!(staged.len(), 1);
+    assert!(staged[0].join("frame_008.tif").is_file());
+}
