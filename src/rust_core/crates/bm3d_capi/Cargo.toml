@@ -1,0 +1,14 @@
+[package]
+name = "bm3d_capi"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+publish = false
+
+[lib]
+name = "bm3dornl"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+bm3d_core = { path = "../bm3d_core" }
+ndarray.workspace = true

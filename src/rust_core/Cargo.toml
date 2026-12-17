@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/bm3d_io", "crates/bm3d_core", "crates/bm3d_python", "crates/bm3d_gui_egui"]
+members = ["crates/bm3d_io", "crates/bm3d_core", "crates/bm3d_python", "crates/bm3d_gui_egui", "crates/bm3d_capi"]
 resolver = "2"
 
 [workspace.package]

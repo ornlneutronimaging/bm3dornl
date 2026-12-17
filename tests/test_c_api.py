@@ -1,0 +1,232 @@
+"""Bitwise C ABI checks for image and stack processing."""
+
+import ctypes as ct
+import json
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+from scipy.ndimage import gaussian_filter1d
+
+from bm3dornl import __version__, bm3d_ring_artifact_removal, bm3d_rust
+
+ROOT = Path(__file__).resolve().parents[1]
+SIZE = ct.c_size_t
+PTR = ct.c_void_p
+PROGRESS = ct.CFUNCTYPE(ct.c_int32, SIZE, SIZE, PTR)
+
+
+class Config(ct.Structure):
+    _fields_ = [
+        ("struct_size", SIZE),
+        ("mode", ct.c_uint32),
+        ("patch_size", ct.c_uint32),
+        ("step_size", ct.c_uint32),
+        ("search_window", ct.c_uint32),
+        ("max_matches", ct.c_uint32),
+        ("search_step", ct.c_uint32),
+        ("num_scales", ct.c_int32),
+        ("log_domain_input", ct.c_uint32),
+        ("debin_iterations", ct.c_uint32),
+        ("sigma_random", ct.c_double),
+        ("threshold", ct.c_double),
+        ("filter_strength", ct.c_double),
+    ]
+
+
+class Layout(ct.Structure):
+    _fields_ = [
+        (field, SIZE)
+        for field in (
+            "planes",
+            "rows",
+            "cols",
+            "input_row_stride",
+            "input_plane_stride",
+            "output_row_stride",
+            "output_plane_stride",
+        )
+    ]
+
+
+@pytest.fixture(scope="module")
+def api():
+    result = subprocess.run(
+        [
+            "cargo",
+            "build",
+            "-p",
+            "bm3d_capi",
+            "--release",
+            "--locked",
+            "--message-format=json",
+        ],
+        cwd=ROOT / "src/rust_core",
+        check=True,
+        text=True,
+        stdout=subprocess.PIPE,
+    )
+    (path,) = [
+        file
+        for line in result.stdout.splitlines()
+        for file in json.loads(line).get("filenames", [])
+        if file.endswith((".so", ".dylib", ".dll")) and "bm3dornl" in Path(file).name
+    ]
+    lib = ct.CDLL(path)
+    lib.bm3dornl_config_init.argtypes = [ct.POINTER(Config), SIZE, ct.c_uint32]
+    lib.bm3dornl_version.restype = ct.c_char_p
+    lib.bm3dornl_status_string.restype = ct.c_char_p
+    lib.bm3dornl_status_string.argtypes = [ct.c_int32]
+    for kind in ("image", "stack"):
+        for bits in (32, 64):
+            func = getattr(lib, f"bm3dornl_{kind}_f{bits}")
+            func.argtypes = [ct.POINTER(Config), Layout, PTR, PTR, PTR, PTR]
+    return lib
+
+
+def config(api, mode):
+    cfg = Config()
+    assert api.bm3dornl_config_init(ct.byref(cfg), ct.sizeof(cfg), mode) == 0
+    assert cfg.struct_size == ct.sizeof(cfg)
+    return cfg
+
+
+def native_stack(x, mode, sigma, search_step):
+    lo, hi = x.min(), x.max()
+    z = (x - lo) / (hi - lo)
+    maps = []
+    for plane in z:
+        rough = bm3d_rust.estimate_streak_profile_rust_f64(plane, 5.0, 1)
+        maps.append(np.abs(rough - gaussian_filter1d(rough, 20.0)) * 1.1)
+        if mode == 0:
+            plane -= bm3d_rust.estimate_streak_profile_rust_f64(plane, 3.0, 2)
+    psd = np.zeros((1, 1))
+    if mode == 0:
+        freq = np.arange(8)
+        profile = np.exp(-0.5 * (np.minimum(freq, 8 - freq) / 0.6) ** 2)
+        psd = np.tile(profile[:, None], (1, 8))
+    result = []
+    for plane, noise_map in zip(z, maps):
+        noisy = plane[None]
+        noise = sigma or bm3d_rust.estimate_noise_sigma_rust_f64(plane)
+        args = (psd, noise_map[None, None], noise)
+        kwargs = dict(
+            patch_size=8,
+            step_size=4,
+            search_window=24,
+            max_matches=16,
+            search_step=search_step or (4 if mode == 0 else 1),
+        )
+        pilot = bm3d_rust.bm3d_hard_thresholding_stack_f64(
+            noisy, noisy, *args, 2.7, **kwargs
+        )
+        result.append(
+            bm3d_rust.bm3d_wiener_filtering_stack_f64(noisy, pilot, *args, **kwargs)[0]
+        )
+    return np.array(result) * (hi - lo) + lo
+
+
+def reference(x, mode, sigma, step):
+    name = "generic" if mode == 2 else "streak"
+    kwargs = dict(sigma_random=sigma, search_step=step)
+    if mode == 1:
+        kwargs.update(num_scales=1, filter_strength=0.85, log_domain_input=True)
+    if x.dtype == np.float32:
+        return bm3d_ring_artifact_removal(x, mode=name, multiscale=mode == 1, **kwargs)
+    if mode == 1:
+        multi = bm3d_rust.multiscale_bm3d_streak_removal_2d_f64
+        if x.ndim == 2:
+            return multi(x, **kwargs)
+        return np.stack([multi(plane, **kwargs) for plane in x])
+    if x.ndim == 2:
+        return bm3d_rust.bm3d_ring_artifact_removal_2d_f64(x, name, **kwargs)
+    return native_stack(x, mode, sigma, step)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("mode", [0, 1, 2])
+@pytest.mark.parametrize("planes", [1, 2])
+@pytest.mark.parametrize("sigma,step", [(0.0, None), (0.025, 2)])
+def test_c_api_bits(api, dtype, mode, planes, sigma, step):
+    cfg = config(api, mode)
+    cfg.sigma_random = sigma
+    cfg.search_step = step or 0
+    if mode == 1:
+        cfg.num_scales = 1
+        cfg.filter_strength = 0.85
+        cfg.log_domain_input = 1
+    rows, cols = 16, 48
+    src = np.full((planes, rows + 1, cols + 3), np.nan, dtype=dtype)
+    data = src[:, :rows, :cols]
+    data[:] = np.random.default_rng(72).uniform(0.2, 0.9, data.shape)
+    data[-1, :, 12] += 0.2
+    if planes > 1:
+        data[0] *= 0.6
+    expected = reference(data[0] if planes == 1 else data, mode, sigma, step)
+    dst = np.full((planes, rows + 2, cols + 7), -9, dtype=dtype)
+    layout = Layout(
+        planes,
+        rows,
+        cols,
+        cols + 3,
+        (rows + 1) * (cols + 3),
+        cols + 7,
+        (rows + 2) * (cols + 7),
+    )
+    kind = "image" if planes == 1 else "stack"
+    run = getattr(api, f"bm3dornl_{kind}_f{data.itemsize * 8}")
+    assert run(ct.byref(cfg), layout, src.ctypes.data, dst.ctypes.data, None, None) == 0
+    assert dst[:, :rows, :cols].tobytes() == expected.tobytes()
+    assert np.all(dst[:, rows:, :] == -9) and np.all(dst[:, :, cols:] == -9)
+    layout.output_row_stride = layout.input_row_stride
+    layout.output_plane_stride = layout.input_plane_stride
+    assert run(ct.byref(cfg), layout, src.ctypes.data, src.ctypes.data, None, None) == 0
+    assert data.tobytes() == expected.tobytes()
+
+
+def test_c_api_errors(api):
+    cfg = config(api, 0)
+    assert api.bm3dornl_version().decode() == __version__
+    assert api.bm3dornl_config_init(None, ct.sizeof(cfg), 0) == 1
+    assert api.bm3dornl_config_init(ct.byref(cfg), ct.sizeof(cfg) - 1, 0) == 4
+    assert api.bm3dornl_config_init(ct.byref(cfg), ct.sizeof(cfg), 99) == 4
+    x = np.ones((2, 16, 16), np.float32)
+    y = np.full_like(x, -1)
+    a, b = x.ctypes.data, y.ctypes.data
+    layout = Layout(2, 16, 16, 16, 256, 16, 256)
+
+    def run(src=a, dst=b, shape=layout, c=ct.byref(cfg), cb=None):
+        return api.bm3dornl_stack_f32(c, shape, src, dst, cb, 123)
+
+    assert run(c=None) == run(src=None) == run(dst=None) == 1
+    assert run(src=a + 1) == run(dst=b + 1) == 1
+    assert run(dst=a + 4) == 3
+    assert api.bm3dornl_image_f32(ct.byref(cfg), layout, a, b, None, None) == 2
+    for name, _ in Layout._fields_:
+        bad = Layout.from_buffer_copy(layout)
+        setattr(bad, name, 0)
+        assert run(shape=bad) == 2
+        setattr(bad, name, SIZE(-1).value)
+        assert run(shape=bad) == 2
+    cfg.struct_size = 1
+    assert run() == 4
+    cfg.struct_size = ct.sizeof(cfg)
+    cfg.threshold = np.nan
+    assert run() == 4
+    cfg.threshold = 2.7
+    x[-1, -1, -1] = np.nan
+    assert run() == 5
+    assert np.all(y == -1)
+    x[-1, -1, -1] = 1
+    calls = []
+
+    @PROGRESS
+    def callback(done, total, user):
+        calls.append((done, total, user))
+        return int(done == 1)
+
+    assert run(cb=callback) == 6
+    assert calls == [(0, 2, 123), (1, 2, 123)]
+    assert np.all(y[1] == -1) and np.all(y[0] != -1)
+    assert b"cancel" in api.bm3dornl_status_string(6).lower()
