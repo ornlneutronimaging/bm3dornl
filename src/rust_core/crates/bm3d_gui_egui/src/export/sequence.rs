@@ -1,4 +1,5 @@
 use super::{ExportStatus, Outcome, Planes, Progress, Volume3D, encode_tiff, should_use_bigtiff};
+use crate::data::FileId;
 use ndarray::Axis;
 use std::fs::File;
 use std::io;
@@ -107,7 +108,16 @@ fn publish(from: &Path, to: &Path) -> io::Result<()> {
         rename_exclusive(from, to)
     };
     match result {
-        Err(error) if unsupported(&error) => copy_exclusive(from, to),
+        Err(error) if unsupported(&error) => {
+            // Owner write lets the stage be removed after the copy.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = from.metadata()?.permissions().mode() & 0o7777;
+                std::fs::set_permissions(from, std::fs::Permissions::from_mode(mode | 0o700))?;
+            }
+            copy_exclusive(from, to)
+        }
         result => result,
     }
 }
@@ -137,27 +147,43 @@ fn unsupported(error: &io::Error) -> bool {
 }
 
 /// Create `to` and copy each slice with exclusive creation, then remove `from`.
+///
+/// On failure nothing at `to` is removed, and `from` keeps the complete export.
 fn copy_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::create_dir(to)?;
-    let mut created = Vec::new();
-    let mut copy = || -> io::Result<()> {
+    let copy = || -> io::Result<()> {
+        #[cfg(unix)]
+        let mode = private_mode(to)?;
+        let mut written = Vec::new();
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
             let target = to.join(entry.file_name());
             let mut output = File::create_new(&target)?;
-            created.push(target);
             io::copy(&mut File::open(entry.path())?, &mut output)?;
             output.sync_all()?;
+            written.push((target, FileId::read(&output)?));
+            #[cfg(test)]
+            hooks::interfere(from, to, &written);
         }
+        // Another program can replace a slice after it is written.
+        for (target, id) in &written {
+            if FileId::read(&File::open(target)?)? != *id {
+                return Err(io::Error::other(format!(
+                    "{} changed during publication.",
+                    target.display()
+                )));
+            }
+        }
+        #[cfg(unix)]
+        std::fs::set_permissions(to, mode)?;
         Ok(())
     };
-    if let Err(error) = copy() {
-        for target in &created {
-            let _ = std::fs::remove_file(target);
-        }
-        let _ = std::fs::remove_dir(to);
-        return Err(error);
-    }
+    copy().map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("{error}\n{} may hold a partial copy.", to.display()),
+        )
+    })?;
     // The export is complete at `to`; a leftover staging folder holds only copies.
     let _ = std::fs::remove_dir_all(from);
     Ok(())
@@ -239,6 +265,10 @@ pub(crate) mod hooks {
         Occupy,
         /// The exclusive rename reports that it is not supported.
         Unsupported,
+        /// Another program replaces the first copied slice.
+        Replace,
+        /// Another program replaces the first copied slice and takes the other names.
+        Collide,
     }
 
     static HOOKS: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
@@ -248,19 +278,41 @@ pub(crate) mod hooks {
         HOOKS.lock().unwrap().push((path.to_owned(), hook));
     }
 
-    /// Apply the hooks for `path`; true when the exclusive rename should be unsupported.
-    pub(super) fn apply(path: &Path) -> bool {
+    fn registered(path: &Path) -> Vec<Hook> {
         let parent = |p: &Path| p.parent().and_then(|d| d.canonicalize().ok());
-        let hooks: Vec<Hook> = HOOKS
+        HOOKS
             .lock()
             .unwrap()
             .iter()
             .filter(|(p, _)| p.file_name() == path.file_name() && parent(p) == parent(path))
             .map(|(_, hook)| *hook)
-            .collect();
+            .collect()
+    }
+
+    /// Apply the hooks for `path`; true when the exclusive rename should be unsupported.
+    pub(super) fn apply(path: &Path) -> bool {
+        let hooks = registered(path);
         if hooks.contains(&Hook::Occupy) {
             std::fs::create_dir(path).unwrap();
         }
         hooks.contains(&Hook::Unsupported)
+    }
+
+    /// Apply `Replace` or `Collide` once the first slice is copied to `to`.
+    pub(super) fn interfere(from: &Path, to: &Path, written: &[(PathBuf, super::FileId)]) {
+        let hooks = registered(to);
+        let [(first, _)] = written else { return };
+        if hooks.contains(&Hook::Replace) || hooks.contains(&Hook::Collide) {
+            std::fs::remove_file(first).unwrap();
+            std::fs::write(first, b"foreign").unwrap();
+        }
+        if hooks.contains(&Hook::Collide) {
+            for entry in std::fs::read_dir(from).unwrap() {
+                let target = to.join(entry.unwrap().file_name());
+                if &target != first {
+                    std::fs::write(target, b"foreign").unwrap();
+                }
+            }
+        }
     }
 }

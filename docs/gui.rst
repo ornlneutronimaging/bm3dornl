@@ -167,6 +167,8 @@ symbolic link at that name, even one created while the slices are written.
 Some file systems, such as exFAT and some network drives, cannot move a
 folder without risking replacement. There the GUI creates the new folder
 and copies the slices into it, so the folder appears before it is complete.
+If that copy fails, the new folder may hold a partial copy. The GUI removes
+nothing there and keeps the complete export in the staging folder it shows.
 Cancellation or an incomplete write discards staged slices.
 If publication fails, the error shows the visible recovery folder.
 **Details** includes both the requested and recovery paths.

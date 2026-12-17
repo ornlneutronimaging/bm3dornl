@@ -410,7 +410,21 @@ fn read_only_umask_applies_after_encoding() {
         (expected.mode(), expected.gid())
     );
     assert_eq!(actual.mode() & 0o777, 0o555);
-    for path in [folder, regular] {
+    let copied = dir.path().join("copied");
+    super::sequence::hooks::add(&copied, super::sequence::hooks::Hook::Unsupported);
+    let req = difference(copied.clone(), SaveFormat::Sequence);
+    assert_eq!(
+        export(req, &volume, Some(&volume), &Progress::default()).unwrap(),
+        ExportStatus::Saved(copied.clone())
+    );
+    let actual = copied.metadata().unwrap();
+    assert_eq!(
+        (actual.mode(), actual.gid()),
+        (expected.mode(), expected.gid())
+    );
+    assert_eq!(copied.read_dir().unwrap().count(), 3);
+    assert_eq!(dir.path().read_dir().unwrap().count(), 3);
+    for path in [folder, regular, copied] {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     for format in [SaveFormat::Tiff, SaveFormat::Hdf5] {
@@ -1420,5 +1434,39 @@ fn unsupported_exclusive_rename_copies_slices_into_a_new_folder() {
                 .original_shape(),
             [1, 3, 4]
         );
+    }
+}
+
+#[test]
+fn failed_copy_fallback_keeps_foreign_files_and_the_staged_export() {
+    use super::sequence::hooks::{self, Hook};
+    for (hook, foreign) in [(Hook::Replace, 1), (Hook::Collide, 2)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slices");
+        hooks::add(&path, Hook::Unsupported);
+        hooks::add(&path, hook);
+        let input = Volume3D::new(Array3::from_elem((2, 3, 4), 0.5));
+        let req = difference(path.clone(), SaveFormat::Sequence);
+        let ExportStatus::Retained { saved, error } =
+            export(req, &input, Some(&input), &Progress::default()).unwrap()
+        else {
+            panic!("Missing recovery path")
+        };
+        assert!(error.contains("partial copy"), "{error}");
+        let found = path
+            .read_dir()
+            .unwrap()
+            .filter(|entry| std::fs::read(entry.as_ref().unwrap().path()).unwrap() == b"foreign")
+            .count();
+        assert_eq!(found, foreign);
+        assert_eq!(path.read_dir().unwrap().count(), 2);
+        for i in 0..2 {
+            assert_eq!(
+                load_tiff_stack(&saved.join(format!("slice_{i:06}.tif")))
+                    .unwrap()
+                    .original_shape(),
+                [1, 3, 4]
+            );
+        }
     }
 }
