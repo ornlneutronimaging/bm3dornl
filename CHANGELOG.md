@@ -6,6 +6,8 @@
 
 - Windows x64 and ARM64 users can install BM3DORNL for their account without
   administrator rights, launch it from Start and remove it from Installed apps.
+- C and C++ programs can filter strided sinograms and stacks in float32 or
+  float64 through shared or static libraries with CMake and Conan 2 support.
 
 ### Fixed
 

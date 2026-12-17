@@ -1,0 +1,121 @@
+C and C++ API
+=============
+
+Use the C ABI for standard streak removal, multiscale streak removal and
+generic image denoising. BM4D is a prototype whose settings may change.
+It is outside this interface. The library has no Python or GUI runtime dependency.
+
+Build and link
+--------------
+
+Use a native 64-bit stable Rust toolchain, CMake 3.20 or newer and a C/C++
+compiler (MSVC on Windows). These commands install a release build in a
+local prefix, then configure and run a separate consumer. In a Pixi checkout
+run them inside ``pixi shell``.
+
+.. code-block:: bash
+
+    cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$PWD/prefix"
+    cmake --build build --config Release
+    cmake --install build --config Release
+    cmake -S test_package -B example -DCMAKE_PREFIX_PATH="$PWD/prefix"
+    cmake --build example --config Release
+    ctest --test-dir example -C Release --output-on-failure
+
+The shared library is the default. For static linking add
+``-DBUILD_SHARED_LIBS=OFF`` to the first command and use a separate prefix.
+In your own project link the imported target. Deploy the shared library
+with your executable, placing the DLL beside it on Windows.
+
+.. code-block:: cmake
+
+    find_package(bm3dornl CONFIG REQUIRED)
+    target_link_libraries(my_program PRIVATE bm3dornl::bm3dornl)
+
+With Conan 2, configure a native profile and run ``conan create .`` from
+the repository root. Add ``-o "&:shared=False"`` for the static library.
+The recipe uses the workspace version, builds in the local cache and runs
+the same consumer. Use the CMakeToolchain generator and the installed
+package configuration.
+
+A single sinogram
+-----------------
+
+Rows are projection angles and columns are contiguous detector samples.
+This function accepts padded input rows and writes a packed output.
+
+.. code-block:: cpp
+
+    #include <bm3dornl.h>
+
+    int clean(const float *input, float *output, size_t angles,
+              size_t detectors, size_t row_stride) {
+        bm3dornl_config cfg;
+        int status = bm3dornl_config_init(&cfg, sizeof cfg, BM3DORNL_STREAK);
+        if (status != BM3DORNL_OK) return status;
+        bm3dornl_layout layout{1, angles, detectors, row_stride, 0, detectors, 0};
+        return bm3dornl_image_f32(&cfg, layout, input, output, nullptr, nullptr);
+    }
+
+Layout and ownership
+--------------------
+
+* Use ``bm3dornl_image_f32`` or ``bm3dornl_image_f64`` for one image. Use
+  ``bm3dornl_stack_f32`` or ``bm3dornl_stack_f64`` for a stack in
+  (plane, row, column) order. All dimensions are positive.
+* Strides are in **elements** of the chosen precision. Row stride must
+  cover the columns. With multiple planes, plane stride must cover
+  ``(rows - 1) * row_stride + cols``. Each buffer must contain at least
+  ``(planes - 1) * plane_stride + (rows - 1) * row_stride + cols`` elements.
+  Plane strides are ignored for addressing a single plane.
+* The caller owns all memory and keeps it alive for the synchronous call.
+  Supply aligned, readable, finite input and writable output. Exact in-place
+  use requires identical base addresses and strides. Otherwise the address
+  spans, including padding between rows and planes, must be disjoint.
+  Padding is untouched. A C pointer cannot convey allocation size or lifetime.
+* Independent calls may run concurrently with separate outputs. Internal
+  workers may run in parallel. The optional callback runs on the calling
+  thread at zero and after each completed plane. Return nonzero to stop
+  before the next plane. The final notification cannot cancel a finished run.
+  Keep the user pointer valid, leave buffers alone and never throw across C.
+* On cancellation, completed planes remain available. A processing error
+  may also leave a completed prefix. Check the return code and call
+  ``bm3dornl_status_string(status)`` for a static message.
+
+For bitwise comparisons with Python, pass float32 arrays to
+``bm3d_ring_artifact_removal`` and choose the matching image or stack call.
+That Python entry point processes values in float32 even for double inputs.
+The C float64 functions retain double precision. Their reference is the
+Python extension's ``_f64`` kernels with double-precision stack processing.
+
+Settings and versions
+---------------------
+
+Initialize the configuration for the requested mode. Keep ``struct_size``
+and ``mode`` unchanged. The initializer reads the core defaults. See
+:doc:`parameters` for the filter settings.
+
+* ``BM3DORNL_STREAK`` estimates vertical streaks. For
+  ``BM3DORNL_GENERIC`` supply the noise standard deviation as
+  ``sigma_random`` relative to the intensity span. Values up to 1e-6
+  estimate streak amplitude. Single-scale stacks normalize by the entire
+  stack span and estimate noise separately per plane.
+* ``BM3DORNL_MULTISCALE`` processes planes independently. Set
+  ``log_domain_input`` to 1 for attenuation or leave it at 0 for transmission.
+  ``num_scales`` is -1 for automatic selection or 0 through 3. The positive
+  ``filter_strength`` scales the threshold in the pyramid. Use a positive
+  ``debin_iterations`` count. See :doc:`parameters` for noise units.
+* ``patch_size`` is 1 through 64 and must fit both axes. ``step_size`` is
+  1 through the patch size. Use positive ``search_window`` and 1 through
+  256 for ``max_matches``. ``search_step`` zero selects the mode default.
+  ``threshold`` and ``sigma_random`` must be finite and nonnegative.
+
+``bm3dornl_version()`` returns the immutable library release string.
+The Cargo workspace, CMake package and Conan recipe share this version.
+CMake version requests select compatible patches within one minor series.
+``BM3DORNL_ABI_VERSION`` identifies the binary interface independently.
+ABI 1 keeps the layout and function signatures fixed. Configuration fields
+may be appended. Pass the caller's structure size to initialization. The
+library writes the supported prefix and records its size. Future libraries
+must accept the ABI 1 prefix and default missing fields. Breaking changes
+require a new ABI version.

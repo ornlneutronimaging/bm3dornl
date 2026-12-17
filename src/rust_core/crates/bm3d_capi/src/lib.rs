@@ -339,6 +339,52 @@ entry!(bm3dornl_stack_f64, f64, true);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::mem::offset_of;
+
+    #[test]
+    fn header_layout() {
+        let header = include_str!("../include/bm3dornl.h");
+        macro_rules! record {
+            ($structure:ident, $name:literal, $($field:ident : $type:ty => $c:literal),+) => {{
+                let mut declaration = String::from("typedef struct {\n");
+                let mut offset: usize = 0;
+                $(
+                    let _: fn(&$structure) -> &$type = |s| &s.$field;
+                    offset = offset.next_multiple_of(align_of::<$type>());
+                    assert_eq!(offset_of!($structure, $field), offset);
+                    offset += size_of::<$type>();
+                    declaration.push_str(concat!("    ", $c, " ", stringify!($field), ";\n"));
+                )+
+                declaration.push_str(concat!("} ", $name, ";"));
+                assert_eq!(offset.next_multiple_of(align_of::<$structure>()), size_of::<$structure>());
+                assert!(header.replace("\r\n", "\n").contains(&declaration));
+            }}
+        }
+        record!(Config, "bm3dornl_config",
+            struct_size: usize => "size_t",
+            mode: u32 => "uint32_t",
+            patch_size: u32 => "uint32_t",
+            step_size: u32 => "uint32_t",
+            search_window: u32 => "uint32_t",
+            max_matches: u32 => "uint32_t",
+            search_step: u32 => "uint32_t",
+            num_scales: i32 => "int32_t",
+            log_domain_input: u32 => "uint32_t",
+            debin_iterations: u32 => "uint32_t",
+            sigma_random: f64 => "double",
+            threshold: f64 => "double",
+            filter_strength: f64 => "double"
+        );
+        record!(Layout, "bm3dornl_layout",
+            planes: usize => "size_t",
+            rows: usize => "size_t",
+            cols: usize => "size_t",
+            input_row_stride: usize => "size_t",
+            input_plane_stride: usize => "size_t",
+            output_row_stride: usize => "size_t",
+            output_plane_stride: usize => "size_t"
+        );
+    }
 
     #[test]
     fn catches_processing_panics() {
@@ -350,7 +396,10 @@ mod tests {
         let header = include_str!("../include/bm3dornl.h");
         macro_rules! check {
             ($($name:ident),*) => {
-                $(assert!(header.lines().any(|line| line == format!("#define BM3DORNL_{} {}", stringify!($name), $name)));)*
+                $(
+                    let value = format!("#define BM3DORNL_{} {}", stringify!($name), $name);
+                    assert!(header.lines().any(|line| line == value), "{value}");
+                )*
             }
         }
         check!(

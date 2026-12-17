@@ -185,6 +185,17 @@ def test_c_api_bits(api, dtype, mode, planes, sigma, step):
     assert data.tobytes() == expected.tobytes()
 
 
+def test_larger_config_preserves_extension(api):
+    class Extended(ct.Structure):
+        _fields_ = [("prefix", Config), ("extra", ct.c_uint64)]
+
+    cfg = Extended(extra=99)
+    assert api.bm3dornl_config_init(ct.byref(cfg.prefix), ct.sizeof(cfg), 1) == 0
+    assert cfg.prefix.struct_size == ct.sizeof(Config)
+    assert cfg.prefix.threshold == 3.5
+    assert cfg.extra == 99
+
+
 def test_c_api_errors(api):
     cfg = config(api, 0)
     assert api.bm3dornl_version().decode() == __version__

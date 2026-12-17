@@ -1,0 +1,42 @@
+name: C API
+
+on:
+  pull_request:
+    branches: [next, qa, main]
+    paths:
+      - .github/workflows/c-api.yml
+      - CMakeLists.txt
+      - cmake/**
+      - conanfile.py
+      - test_package/**
+      - src/rust_core/Cargo.*
+      - src/rust_core/crates/bm3d_core/**
+      - src/rust_core/crates/bm3d_capi/**
+
+permissions:
+  contents: read
+
+jobs:
+  consumer:
+    name: C and C++ consumer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: stable
+      - name: Build and link both variants
+        shell: bash
+        run: |
+          for shared in ON OFF; do
+            cmake -S . -B build -DBUILD_SHARED_LIBS=$shared -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/prefix-$shared"
+            cmake --build build --config Release
+            cmake --install build --config Release
+            cmake -S test_package -B "example-$shared" -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/prefix-$shared"
+            cmake --build "example-$shared" --config Release
+            ctest --test-dir "example-$shared" -C Release --output-on-failure
+          done
