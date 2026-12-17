@@ -32,6 +32,7 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
         } else {
             staging.path().join(format!("slice_{index:0digits$}.tif"))
         };
+        original.targets.check(&target)?;
         let file =
             File::create_new(&target).map_err(|e| format!("Cannot create slice {index}. {e}"))?;
         let single = Planes {

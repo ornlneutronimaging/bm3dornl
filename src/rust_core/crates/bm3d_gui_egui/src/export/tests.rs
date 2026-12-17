@@ -938,6 +938,12 @@ fn chained_links_protect_the_intermediate_file() {
         path("a.h5"),
         "/data".into(),
     ));
+    for name in ["other/B.H5", "other/C.H5"] {
+        assert_eq!(
+            input.targets.check(&path(name)).unwrap_err(),
+            crate::data::TARGET_CONFLICT
+        );
+    }
     assert!(
         difference(path("b.h5"), SaveFormat::Hdf5)
             .protect_inputs(&input)
@@ -954,6 +960,12 @@ fn external_prefixes_require_an_unused_output() {
             "/data".into(),
         ));
         assert!(input.unresolved_sources);
+        let name = if std::env::var_os("HDF5_EXTFILE_PREFIX").is_some() {
+            "other/Pixels.bin"
+        } else {
+            "other/SOURCE.h5"
+        };
+        assert!(input.targets.check(Path::new(name)).is_err());
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -1002,4 +1014,143 @@ fn external_prefixes_require_an_unused_output() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+fn assert_blocked(input: &Volume3D, path: &Path, format: SaveFormat) {
+    let req = difference(path.to_owned(), format);
+    let result = export(req, input, Some(input), &Progress::default());
+    assert!(
+        matches!(result,Err(ref message) if message == crate::data::TARGET_CONFLICT),
+        "{result:?}"
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn fallback_link_keeps_reading_the_original_pixels() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    if let Some(path) = std::env::var_os("BM3D_FALLBACK_INDEX") {
+        let index = PathBuf::from(path);
+        let load = || {
+            loaded(crate::data::LoadingJob::start_hdf5(
+                index.clone(),
+                "/link/data".into(),
+            ))
+        };
+        let original = load();
+        assert_eq!(original.raw_data()[[1, 1, 1]], 17.);
+        let candidate = index.with_file_name("raw.h5");
+        assert_blocked(&original, &candidate, SaveFormat::Hdf5);
+        assert_blocked(
+            &original,
+            &index.with_file_name("RAW.H5"),
+            SaveFormat::Sequence,
+        );
+        let mut app = crate::App::default();
+        app.setup_volume(original.clone());
+        app.processed_volume = Some(Volume3D::new(Array3::zeros((2, 3, 4))));
+        app.return_to_main_app(&candidate);
+        let ctx = eframe::egui::Context::default();
+        let start = std::time::Instant::now();
+        while app.save_dialog.saving() {
+            app.save_dialog.poll_export(&ctx);
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(!candidate.exists());
+        assert_eq!(load().raw_data(), original.raw_data());
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::create_dir(dir.join("scans")).unwrap();
+    let index = dir.join("scans/index.h5");
+    let data = Array3::from_shape_fn((2, 3, 4), |(z, y, x)| (12 * z + 4 * y + x) as f32);
+    hdf5_metno::File::create(dir.join("raw.h5"))
+        .unwrap()
+        .new_dataset_builder()
+        .with_data(data.view())
+        .create("data")
+        .unwrap();
+    hdf5_metno::File::create(&index)
+        .unwrap()
+        .link_external("raw.h5", "/", "link")
+        .unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .current_dir(dir)
+        .env_remove("HDF5_EXT_PREFIX")
+        .env("BM3D_FALLBACK_INDEX", &index)
+        .args([
+            "--exact",
+            "export::tests::fallback_link_keeps_reading_the_original_pixels",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "{stdout} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn missing_virtual_sources_and_later_targets_stay_reserved() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let scans = dir.join("scans");
+    let results = dir.join("results");
+    std::fs::create_dir(&scans).unwrap();
+    std::fs::create_dir(&results).unwrap();
+    let index = scans.join("index.h5");
+    let shape = (3, 3, 4);
+    let plane = (1, 3, 4);
+    hdf5_metno::File::create(scans.join("present.h5"))
+        .unwrap()
+        .new_dataset_builder()
+        .with_data(Array3::from_elem(plane, 7.5f32).view())
+        .create("data")
+        .unwrap();
+    hdf5_metno::File::create(&index)
+        .unwrap()
+        .new_dataset::<f32>()
+        .shape(shape)
+        .virtual_map(
+            "../results/raw.h5",
+            "/data",
+            plane,
+            ..,
+            shape,
+            (0..1, .., ..),
+        )
+        .virtual_map(
+            "slice_000001.tif",
+            "/data",
+            plane,
+            ..,
+            shape,
+            (1..2, .., ..),
+        )
+        .virtual_map("present.h5", "/data", plane, .., shape, (2..3, .., ..))
+        .create("data")
+        .unwrap();
+    let load = || {
+        loaded(crate::data::LoadingJob::start_hdf5(
+            index.clone(),
+            "/data".into(),
+        ))
+    };
+    let input = load();
+    assert_eq!(input.raw_data()[[2, 0, 0]], 7.5);
+    assert_eq!(input.raw_data()[[0, 0, 0]], 0.);
+    assert_blocked(&input, &results.join("raw.h5"), SaveFormat::Hdf5);
+    assert_blocked(&input, &dir.join("PRESENT.H5"), SaveFormat::Hdf5);
+    assert_blocked(&input, &dir.join("slices"), SaveFormat::Sequence);
+    let safe = difference(results.join("separate.h5"), SaveFormat::Hdf5);
+    assert!(matches!(
+        export(safe, &input, Some(&input), &Progress::default()),
+        Ok(ExportStatus::Saved(_))
+    ));
+    assert_eq!(load().raw_data(), input.raw_data());
 }

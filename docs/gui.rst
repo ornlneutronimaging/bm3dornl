@@ -171,6 +171,11 @@ On Unix the finished folder inherits normal creation permissions and group
 rules from its parent. Single-file saves and launcher
 returns also reject overwriting an input file. This includes renamed inputs,
 their replacements and HDF5 files supplying linked or virtual datasets.
+An HDF5 input also reserves the filenames declared by external links,
+virtual datasets and external raw storage, even if a file is missing.
+Choose a different name for the output, sequence folder and each slice.
+The check ignores case and applies in every folder, including launcher
+returns. This prevents a new file from changing what the input reads.
 If the reader cannot identify every backing file, choose a new destination.
 This applies to chains of links and to external links or raw files whose
 locations may be redirected by an HDF5 search prefix.

@@ -78,6 +78,7 @@ impl SaveRequest {
     }
 
     pub(super) fn protect_inputs(&self, original: &crate::data::Volume3D) -> Result<(), String> {
+        original.targets.check(&self.path)?;
         if let Some(selected) = &self.replace {
             if original.unresolved_sources {
                 return Err("Cannot identify every HDF5 source. Choose a new output file.".into());

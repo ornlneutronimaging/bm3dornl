@@ -10,3 +10,6 @@ pub use loader::{Hdf5Entry, LoadingJob, build_hdf5_tree, find_3d_datasets};
 #[cfg(test)]
 pub use loader::{load_hdf5_dataset, load_tiff_stack};
 pub use volume::{AxisMapping, Volume3D};
+
+pub(crate) const TARGET_CONFLICT: &str =
+    "The input refers to a file with this name. Choose another name.";

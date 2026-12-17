@@ -108,6 +108,9 @@ impl SaveDialog {
                             saved.display()
                         )),
                     ),
+                    Err(message) if message == crate::data::TARGET_CONFLICT => SaveState::Error(
+                        ErrorNotice::new("Could not save the volume.",message),
+                    ),
                     Err(message) => SaveState::Error(
                         ErrorNotice::new(
                             "Could not save the volume.",
