@@ -192,6 +192,96 @@ original file orientation. TIFF sequences retain the selected source names.
 The ``scale_count`` field counts filtered scales including full resolution.
 A BM4D pass that skips filtering records zero.
 
+Settings and batch processing
+-----------------------------
+
+**Save settings…** writes a UTF-8 TOML file. **Load settings…** checks the
+whole file, including inactive methods, before changing any controls.
+A rejected field leaves the current settings and results intact. Display
+options, filenames and dataset paths stay out of the file. A completed
+result keeps the settings used to produce it. Settings saves also protect
+the open volume's input files. Choose a new TOML filename if the reader
+cannot identify all HDF5 sources.
+New settings files inherit the usual folder permissions for a new file.
+On Unix, replacing a file keeps its mode and group. If the selected
+destination changes during saving, the error gives the recovery path.
+
+Load settings before opening a TIFF if you want to change its detector
+orientation. You can load settings with a volume open when the orientation
+matches. HDF5 always uses stored axes. The last test box is saved if one
+exists. Loading settings before opening data carries that box into the
+first matching volume. Opening another dataset clears the box.
+
+A minimal version 1 file uses fixed defaults for omitted parameters::
+
+   version = 1
+   method = "generic"
+   processing_axis = 1
+   detector = "as-is"
+
+Use ``generic``, ``streak``, ``multiscale-streak``, ``fourier-svd`` or
+``bm4d``. The processing axis is 0, 1 or 2. The detector is ``as-is``,
+``timepix``, ``ccd`` or ``qhy``. A saved file also contains:
+
+* ``[plane]`` with ``auto_sigma``, ``sigma_random``, ``patch_size``,
+  ``search_window``, ``max_matches``, ``use_hadamard_fast_mode``,
+  ``fft_alpha``, ``notch_width``, ``num_scales`` (0 for automatic)
+  and ``log_domain_input``. Version 1 defaults to automatic sigma, a
+  manual sigma of 0, patch size 8, search width 24, 16 matches,
+  FFT alpha 1, notch width 2 and automatic scales. Fast mode and
+  log-domain input are off. To use a positive manual sigma, set
+  ``auto_sigma = false`` as well as ``sigma_random``.
+* ``[bm4d]`` with ``profile`` (``normal`` or ``modified``), ``detail``
+  and ``sigma``, ``signal_range``, ``threshold``,
+  ``cube_size``, ``step_size``, ``search_window``, ``max_matches``
+  and ``slab_depth``. Version 1 selects the normal profile, detail 0
+  and automatic overrides by default. Saved overrides use ``"auto"``
+  to retain profile adaptation or a number to pin the value.
+* An optional ``[region]`` with ``start`` and ``end`` arrays in D0, D1, D2
+  order, zero-based with an exclusive end.
+
+To check a folder of HDF5 scans and then run them without a display in
+a shell that expands wildcards::
+
+   bm3dornl-gui --batch settings.toml --output filtered --dataset /scan --dry-run scans/*.h5
+   bm3dornl-gui --batch settings.toml --output filtered --dataset /scan scans/*.h5
+
+Each input can be a TIFF stack, a directory containing one TIFF sequence,
+or an HDF5 file. Without ``--dataset``, each HDF5 file must contain exactly
+one 3D dataset. When several soft links lead to the same dataset, specify
+its direct path, for example ``--dataset /entry/data/scan``. This skips
+tree discovery and avoids following a chain of aliases.
+
+A stack named ``scan.tif`` produces ``scan_processed.tiff``,
+a sequence named ``scan`` produces a ``scan_processed`` folder and
+``scan.h5`` produces ``scan_processed.h5`` with dataset ``/data``.
+Use a separate output directory. Existing outputs and duplicate names
+are rejected. The default processes the full input, even with a saved
+box. Add ``--use-region`` to filter and save only that box.
+
+Preflight reads one volume at a time and checks shapes and destinations.
+It rejects unresolved HDF5 sources, including missing virtual sources,
+and any overlap with planned outputs. Each input reserves its declared
+HDF5 target names across the whole batch, including individual output
+slices. BM4D warns per input if its estimated memory use exceeds
+available RAM or capacity is unknown.
+Any preflight error stops the batch before it writes output. A dry run
+leaves the output directory untouched and does not check write access.
+A real run checks write access before filtering, then reads each input
+again and verifies its source files and shape. Each read stages one
+float32 volume in temporary storage, or 32 GiB for 2048³ voxels. A runtime
+failure leaves completed outputs in place and processing continues with
+the next input. Ctrl-C stops at a cancellation point and cleans up the
+unfinished export. Progress and the summary print as plain text. A closed
+progress or error stream leaves processing and exit status unaffected. Exit
+codes are 0 for success, 1 for failure, 2 for usage errors and 130 for
+interruption.
+
+On Windows the executable attaches to the calling console for batch work.
+For shells that launch graphical executables asynchronously, run it from
+a command script or use ``start "" /wait bm3dornl-gui.exe`` with the same
+arguments in Command Prompt, then check ``%ERRORLEVEL%``.
+
 Temporary storage and saving
 ----------------------------
 
@@ -230,7 +320,8 @@ An HDF5 input also reserves the filenames declared by external links,
 virtual datasets and external raw storage, even if a file is missing.
 Choose a different name for the output, sequence folder and each slice.
 The check ignores case and applies in every folder, including launcher
-returns. This prevents a new file from changing what the input reads.
+returns and settings files. This prevents a new file from changing what
+the input reads.
 If a link chain or search prefix leaves file identities uncertain, choose
 a new destination. If a nested source cannot be traced or its name is a
 pattern, saving is disabled until you open the data file directly.
@@ -245,11 +336,12 @@ closing a minimized window. Use a regular file path for single-file exports and
 When replacing an existing file, reopen the path to read the new data.
 An open handle still refers to the old file.
 
-If another file appears at the chosen path or replaces the file you selected,
-BM3DORNL keeps the export separately. Open **Details** for the paths.
+If the final permission change or rename fails, or the destination changes
+during export, BM3DORNL keeps the finished file separately. Open **Details**
+for the recovery path. A failed launcher return also leaves the viewer open.
 On Unix, new files follow the usual creation permissions. Replacements keep
 the selected file's mode and group. If the system denies a group change,
-the original file stays in place. Choose a new name to save a separate copy.
+the original file stays in place.
 
 BM4D export settings
 --------------------

@@ -21,6 +21,29 @@ pub(super) struct Staging {
 }
 
 impl Staging {
+    fn new(path: &Path, extension: &str) -> Result<Self, String> {
+        let dir = path.parent().ok_or("Missing output directory.")?;
+        let mut builder = Builder::new();
+        #[cfg(unix)]
+        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+        let file = builder
+            .prefix("bm3dornl-")
+            .suffix(&format!(".{extension}"))
+            .tempfile_in(dir)
+            .map_err(|e| e.to_string())?;
+        let permissions = file
+            .as_file()
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .permissions();
+        // Encoders reopen the file, even if the umask removed owner write access.
+        #[cfg(unix)]
+        file.as_file()
+            .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+        Ok(Staging { file, permissions })
+    }
+
     pub(super) fn path(&self) -> &Path {
         self.file.path()
     }
@@ -77,71 +100,41 @@ impl SaveRequest {
         })
     }
 
+    pub fn create_new(
+        path: PathBuf,
+        data_type: SaveDataType,
+        format: SaveFormat,
+        dataset: String,
+    ) -> Result<Self, String> {
+        let request = Self::new(path, data_type, format, dataset)?;
+        if request.replace.is_some() {
+            return Err(format!("Output {} already exists.", request.path.display()));
+        }
+        Ok(request)
+    }
+
     pub(super) fn protect_inputs(&self, original: &crate::data::Volume3D) -> Result<(), String> {
-        if original.source_access == crate::data::SourceAccess::NoSave {
-            return Err(crate::data::UNKNOWN_SOURCES.into());
-        }
-        original.targets.check(&self.path)?;
-        if let Some(selected) = &self.replace {
-            if original.source_access == crate::data::SourceAccess::NewOnly {
-                return Err("Cannot identify every HDF5 source. Choose a new output file.".into());
-            }
-            let id = crate::data::FileId::read(selected.as_file())
-                .map_err(|e| format!("Cannot verify destination. {e}"))?;
-            if original.input_ids.contains(&id) {
-                return Err("Cannot overwrite an input. Choose a new destination.".into());
-            }
-        }
-        for input in original.inputs.iter() {
-            if input == &self.path
-                || (original.sequence && input.parent() == Some(self.path.as_path()))
-            {
-                return Err("Choose a destination separate from the input.".into());
-            }
-            if let Some(selected) = &self.replace {
-                match file_identity(input) {
-                    Ok(current) if current == *selected => {
-                        return Err(
-                            "Cannot overwrite a current input. Choose a new destination.".into(),
-                        );
-                    }
-                    Err(e) if e.kind() != ErrorKind::NotFound => {
-                        return Err(format!("Cannot verify input {}. {e}", input.display()));
-                    }
-                    _ => (),
-                }
-            }
-        }
-        Ok(())
+        protect_destination(&self.path, self.replace.as_ref(), original)
     }
 
     pub(super) fn stage(&self) -> Result<Staging, String> {
-        let dir = self.path.parent().ok_or("Missing output directory.")?;
-        let mut builder = Builder::new();
-        #[cfg(unix)]
-        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-        let file = builder
-            .prefix("bm3dornl-")
-            .suffix(&format!(".{}", self.format.extension()))
-            .tempfile_in(dir)
-            .map_err(|e| e.to_string())?;
-        let permissions = file
-            .as_file()
-            .metadata()
-            .map_err(|e| e.to_string())?
-            .permissions();
-        // Encoders reopen the file, even if the umask removed owner write access.
-        #[cfg(unix)]
-        file.as_file()
-            .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
-        Ok(Staging { file, permissions })
+        Staging::new(&self.path, self.format.extension())
     }
 
     pub(super) fn publish(self, staging: Staging, planes: &Planes<'_>) -> Outcome {
         if planes.progress.done.load(Ordering::Relaxed) != planes.data.dim().0 {
             return Ok(ExportStatus::Cancelled);
         }
+        let mut staging = staging;
+        let saved = staging.path().to_owned();
+        // Permission restoration can fail before the first rename.
+        staging.file.disable_cleanup(true);
+        Ok(self
+            .publish_complete(staging)
+            .unwrap_or_else(|error| ExportStatus::Retained { saved, error }))
+    }
+
+    fn publish_complete(self, staging: Staging) -> Outcome {
         let staging = staging
             .finish(self.replace.as_ref())
             .map_err(|e| format!("Could not preserve file permissions or group. {e}"))?;
@@ -152,6 +145,98 @@ impl SaveRequest {
             return replace(self.path, selected, staging);
         }
         publish_new(self.path, staging)
+    }
+}
+
+fn protect_destination(
+    path: &Path,
+    selected: Option<&Handle>,
+    original: &crate::data::Volume3D,
+) -> Result<(), String> {
+    if original.source_access == crate::data::SourceAccess::NoSave {
+        return Err(crate::data::UNKNOWN_SOURCES.into());
+    }
+    original.targets.check(path)?;
+    if let Some(selected) = selected {
+        if original.source_access == crate::data::SourceAccess::NewOnly {
+            return Err("Cannot identify every HDF5 source. Choose a new output file.".into());
+        }
+        let id = crate::data::FileId::read(selected.as_file())
+            .map_err(|e| format!("Cannot verify destination. {e}"))?;
+        if original.input_ids.contains(&id) {
+            return Err("Cannot overwrite an input. Choose a new destination.".into());
+        }
+    }
+    for input in original.inputs.iter() {
+        if input == path || (original.sequence && input.parent() == Some(path)) {
+            return Err("Choose a destination separate from the input.".into());
+        }
+        if let Some(selected) = selected {
+            match file_identity(input) {
+                Ok(current) if current == *selected => {
+                    return Err(
+                        "Cannot overwrite a current input. Choose a new destination.".into(),
+                    );
+                }
+                Err(e) if e.kind() != ErrorKind::NotFound => {
+                    return Err(format!("Cannot verify input {}. {e}", input.display()));
+                }
+                _ => (),
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct SettingsTarget<'a> {
+    path: &'a Path,
+    selected: Option<Handle>,
+}
+impl<'a> SettingsTarget<'a> {
+    pub fn select(
+        path: &'a Path,
+        original: Option<&crate::data::Volume3D>,
+    ) -> Result<Self, String> {
+        let selected = match path.symlink_metadata() {
+            Ok(m) if !m.is_file() => return Err("Select a regular settings file.".into()),
+            Ok(_) => Some(file_identity(path).map_err(|e| e.to_string())?),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        if let Some(input) = original {
+            protect_destination(path, selected.as_ref(), input)?;
+        }
+        Ok(Self { path, selected })
+    }
+
+    pub fn write(self, text: &str) -> Result<(), String> {
+        use std::io::Write;
+        let Self { path, selected } = self;
+        let mut staging = Staging::new(path, "toml")?;
+        staging
+            .file
+            .write_all(text.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let staging = staging
+            .finish(selected.as_ref())
+            .map_err(|e| format!("Cannot set settings permissions or group. {e}"))?;
+        let status = if let Some(handle) = selected {
+            if matches_file(path, &handle) {
+                replace(path.to_owned(), &handle, staging)
+            } else {
+                conflict(path.to_owned(), staging)
+            }
+        } else {
+            publish_new(path.to_owned(), staging)
+        }?;
+        match status {
+            ExportStatus::Saved(_) => Ok(()),
+            ExportStatus::Conflict { saved, .. } => Err(format!(
+                "Settings destination changed. Settings kept at {}.",
+                saved.display()
+            )),
+            _ => unreachable!(),
+        }
     }
 }
 

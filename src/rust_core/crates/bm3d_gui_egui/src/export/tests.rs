@@ -790,6 +790,51 @@ fn hdf5_return_restores_disk_axes_and_hdf5_load_has_numbered_slices() {
 }
 
 #[test]
+fn failed_publication_keeps_the_finished_file() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let data = Array3::from_elem((2, 3, 4), 0.375);
+    for format in [SaveFormat::Tiff, SaveFormat::Hdf5] {
+        let mut request = SaveRequest::new(
+            dir.path().join("output"),
+            SaveDataType::Original,
+            format,
+            "/data".into(),
+        )
+        .unwrap();
+        let planes = Planes {
+            data: data.view(),
+            subtract: None,
+            info: None,
+            progress: &Progress::default(),
+        };
+        let staging = request.stage().unwrap();
+        let expected = staging.path().to_owned();
+        if format == SaveFormat::Tiff {
+            save_as_tiff(&planes, &expected, false).unwrap();
+        } else {
+            save_as_hdf5(&planes, &expected, "/data").unwrap();
+        }
+        request.path = dir.path().join("missing").join("output");
+        let ExportStatus::Retained { saved, error } = request.publish(staging, &planes).unwrap()
+        else {
+            panic!("Expected publication failure")
+        };
+        assert_eq!(saved, expected);
+        assert!(!error.is_empty());
+        if format == SaveFormat::Tiff {
+            assert_eq!(load_tiff_stack(&saved).unwrap().raw_data(), data.view());
+        } else {
+            let file = hdf5_metno::File::open(saved).unwrap();
+            assert_eq!(
+                file.dataset("/data").unwrap().read_raw::<f32>().unwrap(),
+                data.as_slice().unwrap()
+            );
+        }
+    }
+}
+
+#[test]
 fn launch_folder_and_reject_renamed_inputs_even_after_reusing_the_name() {
     use crate::data::{Detector, LoadingJob};
     let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
@@ -1274,6 +1319,14 @@ fn verify_untraceable_index(index: &Path, candidate: &str) {
     let output = index.with_file_name("return.h5");
     app.processed_volume = Some(input.clone());
     assert_launcher_refused(&mut app, &output);
+    let settings = index.with_file_name("settings.toml");
+    assert_eq!(
+        SettingsTarget::select(&settings, Some(&input))
+            .err()
+            .unwrap(),
+        UNKNOWN_SOURCES
+    );
+    assert!(!settings.exists());
     assert_eq!(load().raw_data(), input.raw_data());
     app.setup_volume(Volume3D::new(Array3::zeros((2, 3, 4))));
     assert!(app.error.is_none() && !app.saving_blocked());

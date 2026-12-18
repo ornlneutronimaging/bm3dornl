@@ -111,7 +111,22 @@ impl Default for Bm3dParameters {
     }
 }
 
+// The slider snaps edits to tenths if the parsed value differs even by f64 roundoff.
+fn parse_slider_value(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(f64::from)
+}
+
 impl Bm3dParameters {
+    #[cfg(test)]
+    pub(crate) fn expand_controls(&mut self, open: bool) {
+        self.show_advanced = open;
+        self.expert = open;
+    }
+
     pub fn validation_error(&self, volume: Option<&crate::data::Volume3D>) -> Option<String> {
         if !self.volumetric {
             return None;
@@ -286,7 +301,14 @@ impl Bm3dParameters {
                  1.0 = standard.",
             );
             if ui
-                .add(egui::Slider::new(&mut self.fft_alpha, 0.0..=5.0).step_by(0.1))
+                .add(
+                    egui::Slider::new(&mut self.fft_alpha, 0.0..=5.0)
+                        .step_by(0.1)
+                        .clamping(egui::SliderClamping::Edits)
+                        .custom_formatter(|v, _| (v as f32).to_string())
+                        .custom_parser(parse_slider_value)
+                        .update_while_editing(false),
+                )
                 .changed()
             {
                 changed = true;
@@ -299,7 +321,14 @@ impl Bm3dParameters {
                  Larger = accepts more off-axis frequencies.",
             );
             if ui
-                .add(egui::Slider::new(&mut self.notch_width, 0.5..=5.0).step_by(0.1))
+                .add(
+                    egui::Slider::new(&mut self.notch_width, 0.5..=5.0)
+                        .step_by(0.1)
+                        .clamping(egui::SliderClamping::Edits)
+                        .custom_formatter(|v, _| (v as f32).to_string())
+                        .custom_parser(parse_slider_value)
+                        .update_while_editing(false),
+                )
                 .changed()
             {
                 changed = true;
@@ -427,8 +456,9 @@ impl Bm3dParameters {
                 let sigma_response = ui.add(
                     egui::DragValue::new(&mut self.sigma_random)
                         .speed(0.0001)
+                        .update_while_editing(false)
                         .range(0.0..=0.5)
-                        .max_decimals(4),
+                        .custom_formatter(|v, _| (v as f32).to_string()),
                 );
                 if sigma_response.on_hover_text(tooltip).on_disabled_hover_text(tooltip).changed() {
                     changed = true;
@@ -531,7 +561,12 @@ impl Bm3dParameters {
                     );
 
                     if ui
-                        .add(egui::Slider::new(&mut self.search_window, 16..=64).step_by(4.0))
+                        .add(
+                            egui::Slider::new(&mut self.search_window, 16..=64)
+                                .step_by(4.0)
+                                .update_while_editing(false)
+                                .clamping(egui::SliderClamping::Edits),
+                        )
                         .changed()
                     {
                         changed = true;
@@ -547,7 +582,12 @@ impl Bm3dParameters {
                     );
 
                     if ui
-                        .add(egui::Slider::new(&mut self.max_matches, 8..=64).step_by(4.0))
+                        .add(
+                            egui::Slider::new(&mut self.max_matches, 8..=64)
+                                .step_by(4.0)
+                                .update_while_editing(false)
+                                .clamping(egui::SliderClamping::Edits),
+                        )
                         .changed()
                     {
                         changed = true;

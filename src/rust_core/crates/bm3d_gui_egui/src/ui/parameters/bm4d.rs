@@ -40,6 +40,8 @@ pub(super) fn show(
         ui.add(
             egui::Slider::new(&mut options.detail, 0.0..=1.0)
                 .step_by(0.01)
+                .clamping(egui::SliderClamping::Edits)
+                .custom_formatter(|v, _| v.to_string())
                 .update_while_editing(false)
                 .custom_parser(|text| text.trim().parse().ok().filter(|v| (0.0..=1.0).contains(v))),
         )
@@ -134,7 +136,7 @@ pub(super) fn show(
     }
 }
 
-fn field<T: egui::emath::Numeric>(
+fn field<T: egui::emath::Numeric + std::fmt::Display>(
     ui: &mut egui::Ui,
     name: &str,
     hint: &str,
@@ -150,9 +152,15 @@ fn field<T: egui::emath::Numeric>(
             *value = manual.then_some(default);
         }
         if let Some(number) = value {
-            ui.add(egui::DragValue::new(number).range(range).speed(speed))
-                .labelled_by(label.id)
-                .on_hover_text(hint);
+            ui.add(
+                egui::DragValue::new(number)
+                    .range(range)
+                    .speed(speed)
+                    .update_while_editing(false)
+                    .custom_formatter(|v, _| T::from_f64(v).to_string()),
+            )
+            .labelled_by(label.id)
+            .on_hover_text(hint);
         }
     });
 }

@@ -10,6 +10,10 @@ use std::{
 pub(crate) struct TargetNames(HashSet<String>);
 
 impl TargetNames {
+    pub fn extend(&mut self, other: &Self) {
+        self.0.extend(other.0.iter().cloned());
+    }
+
     fn add(&mut self, target: &str) {
         if let Some(name) = Path::new(target).file_name() {
             self.0.insert(name.to_string_lossy().to_lowercase());
