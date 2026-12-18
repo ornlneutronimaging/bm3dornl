@@ -10,7 +10,7 @@ Rust backend (PyO3 + maturin), plus a standalone egui GUI.
 
 ## Environment & commands (Pixi)
 
-This is a **Pixi** project — run everything through `pixi run`. Do NOT use bare
+Use Pixi 0.84 or newer (CI pins 0.86.0). This is a **Pixi** project — run everything through `pixi run`. Do NOT use bare
 `pip install` / `maturin` / `cargo` for the Python package outside the pixi env, and do
 NOT add `sys.path` hacks (`bm3dornl` is installed editable).
 
@@ -62,14 +62,14 @@ skip tests.
   mirror them. Guard tests (`tests/test_defaults.py` and
   `orchestration::tests::test_default_config_matches_spec`) catch drift — update them when
   defaults change.
-- **Commit attribution**: AI-assisted commits end with an `Assisted-With:` trailer
-  (e.g. `Assisted-With: Claude <model> <noreply@anthropic.com>`), NOT `Co-Authored-By:`.
+- Omit attribution trailers and footers from commits, pull requests, tags and release notes.
 - **Don't touch `.claude/worktrees/`** — managed by Claude Code for isolated sessions.
 
 ## Branches & review
 
-- Promotion: `next` (default/dev branch) → `qa` → `main`. All three require PR approval;
-  admins are exempt (`enforce_admins=false`), which is how releases are cut directly.
+- Landing on `next` requires a PR with one approval except for an explicitly
+  authorized admin fast-forward. Record the release SHA on `next`. Only authorized
+  fast-forwards to that commit may move `qa` and `main`.
 - Review workflow: changes are often implemented by **Codex** and **gated by Claude**.
   Gating = review the full diff against the surrounding code, verify correctness + f32/f64
   parity + the Python↔Rust boundary, run `pixi run lint`/`test`/`build`, and give a clear
@@ -78,8 +78,13 @@ skip tests.
 ## Releases
 
 Claude Code users: see the `release` skill (`.claude/skills/release/`). In short:
-`pixi run version-{minor,patch}` → refresh `Cargo.lock` (a build does it; `version.py` does
-not) → roll `CHANGELOG.md` → validate → commit → promote `next → qa → main` → tag `vX.Y.Z`,
-which triggers PyPI + crates.io + GitHub release via `.github/workflows/release.yml`.
+`pixi run version-{minor,patch}` → `pixi lock` → `pixi run build` → `pixi lock --check`.
+Check and stage both `pixi.lock` and `src/rust_core/Cargo.lock` with the metadata
+and changelog. Normally fast-forward `qa` to the recorded commit and obtain
+stakeholder acceptance before fast-forwarding `main`. An approved express release
+for a direct scientist request may skip QA and stakeholder acceptance. Both paths
+require full release checks and DOE public distribution approval before any
+lightweight tag. The stable tag triggers the library and GUI
+workflows, including PyPI, crates.io, GitHub and Homebrew.
 Versioning is pre-1.0 semver: behavior/feature changes → **minor**, backward-compatible
 fixes → **patch**.
