@@ -585,6 +585,12 @@ fn pruned_prethreshold_search<F: Bm3dFloat>(
                     for (&a, &b) in ref_buf.iter().zip(&table.work).skip(1) {
                         let delta = a - b;
                         sq += delta * delta;
+                        if mean_distance(sq, size, count) > cutoff {
+                            break;
+                        }
+                    }
+                    if mean_distance(sq, size, count) > cutoff {
+                        continue;
                     }
                     let distance = mean_distance(sq, size, count);
                     insert_candidate(matches, cap, &mut cutoff, distance, [z, y, x]);
@@ -681,8 +687,14 @@ fn pruned_prethreshold_search<F: Bm3dFloat>(
                             };
                             let delta = a - b;
                             sq += delta * delta;
+                            if mean_distance(sq, size, count) > cutoff {
+                                break;
+                            }
                             m &= m - 1;
                         }
+                    }
+                    if mean_distance(sq, size, count) > cutoff {
+                        continue;
                     }
                 } else if !use_bitmask && ref_cached && cand_cached {
                     let cbase = table.offsets[cand_idx];
@@ -690,6 +702,12 @@ fn pruned_prethreshold_search<F: Bm3dFloat>(
                     for (&a, &b) in ref_buf.iter().zip(cand_ac) {
                         let delta = a - b;
                         sq += delta * delta;
+                        if mean_distance(sq, size, count) > cutoff {
+                            break;
+                        }
+                    }
+                    if mean_distance(sq, size, count) > cutoff {
+                        continue;
                     }
                 } else {
                     if !cand_cached && !cand_fresh {
@@ -733,6 +751,12 @@ fn pruned_prethreshold_search<F: Bm3dFloat>(
                         };
                         let delta = a - b;
                         sq += delta * delta;
+                        if mean_distance(sq, size, count) > cutoff {
+                            break;
+                        }
+                    }
+                    if mean_distance(sq, size, count) > cutoff {
+                        continue;
                     }
                 }
                 let distance = mean_distance(sq, size, count);

@@ -11,6 +11,7 @@
 
 ### Changed
 
+- BM4D runs about 8 to 9% faster with the same output (#223).
 - Single-scale stack filtering raises `ValueError` for negative `threshold`,
   zero `search_window`, nonpositive `sigma_map_smoothing` when estimating
   a noise map, or an intensity range too wide for float32. Ctrl-C is checked after every plane, even without progress reporting.

@@ -79,17 +79,33 @@ impl<F: Bm3dFloat> CubeCache<F> {
             let key = &mut self.keys[slot];
             if key.origins != support || key.dc != dc {
                 entry.fill(F::zero());
-                for (j, &[z, y, x]) in support.iter().enumerate() {
-                    let factor = haar[[index, start + j]];
-                    for dz in 0..size {
-                        for dy in 0..size {
-                            let source = ((z + dz) * rows + y + dy) * cols + x;
-                            let target = (dz * size + dy) * size;
-                            for (out, &value) in entry[target..target + size]
-                                .iter_mut()
-                                .zip(&voxels[source..source + size])
-                            {
-                                *out += factor * value;
+                if size == 4 {
+                    for (j, &[z, y, x]) in support.iter().enumerate() {
+                        let factor = haar[[index, start + j]];
+                        for dz in 0..4 {
+                            for dy in 0..4 {
+                                let s = ((z + dz) * rows + y + dy) * cols + x;
+                                let t = (dz * 4 + dy) * 4;
+                                entry[t] += factor * voxels[s];
+                                entry[t + 1] += factor * voxels[s + 1];
+                                entry[t + 2] += factor * voxels[s + 2];
+                                entry[t + 3] += factor * voxels[s + 3];
+                            }
+                        }
+                    }
+                } else {
+                    for (j, &[z, y, x]) in support.iter().enumerate() {
+                        let factor = haar[[index, start + j]];
+                        for dz in 0..size {
+                            for dy in 0..size {
+                                let source = ((z + dz) * rows + y + dy) * cols + x;
+                                let target = (dz * size + dy) * size;
+                                for (out, &value) in entry[target..target + size]
+                                    .iter_mut()
+                                    .zip(&voxels[source..source + size])
+                                {
+                                    *out += factor * value;
+                                }
                             }
                         }
                     }
