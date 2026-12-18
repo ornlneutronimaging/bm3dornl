@@ -63,8 +63,9 @@ Error logs and crash reports
 ----------------------------
 
 In the top bar, open **Diagnostics** and select **Save error logs and crash
-reports**. This setting starts off and persists across launches. Reproduce
-the problem, then choose **Diagnostics** → **Open log folder**.
+reports**. This shared setting starts off and persists across launches.
+If the menu says recording is off here, choose **Start in this window**.
+Reproduce the problem, then choose **Diagnostics** → **Open log folder**.
 
 - Windows uses ``%LOCALAPPDATA%\bm3dornl\logs``.
 - macOS uses ``~/Library/Application Support/bm3dornl/logs``.

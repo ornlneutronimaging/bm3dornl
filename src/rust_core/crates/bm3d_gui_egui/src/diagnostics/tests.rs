@@ -18,6 +18,53 @@ fn setting_defaults_off_and_survives_restarts() {
 }
 
 #[test]
+fn inactive_window_can_revoke_shared_recording_in_one_click() {
+    use egui::{Event, Role, accesskit};
+    let temp = tempfile::tempdir().unwrap();
+    let inactive = Diagnostics::load(temp.path().to_owned());
+    let other = Diagnostics::load(temp.path().to_owned());
+    other.set_enabled(true).unwrap();
+    assert!(!inactive.active());
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let frame = |events| {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| inactive.preference_ui(ui));
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap()
+    };
+    let click = |role, label| {
+        let tree = frame(vec![]);
+        let (id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == role && node.label() == Some(label))
+            .unwrap();
+        frame(vec![Event::AccessKitActionRequest(
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: tree.tree_id,
+                target_node: *id,
+                data: None,
+            },
+        )]);
+    };
+    click(Role::CheckBox, "Save error logs and crash reports");
+    assert!(!other.active());
+    assert!(!inactive.opted_in());
+    assert!(inactive.log.lock().unwrap().is_none());
+
+    other.set_enabled(true).unwrap();
+    click(Role::Button, "Start in this window");
+    assert!(inactive.active());
+    assert!(inactive.log.lock().unwrap().is_some());
+}
+
+#[test]
 #[cfg(unix)]
 fn replaced_marker_cannot_authorize_a_write() {
     let temp = tempfile::tempdir().unwrap();

@@ -99,15 +99,16 @@ impl Diagnostics {
             problem: Mutex::default(),
         };
         if diagnostics.opted_in() {
-            diagnostics.enabled.store(true, Ordering::Release);
-            if diagnostics
-                .append("INFO", format_args!("GUI started"))
-                .is_err()
-            {
-                diagnostics.warn("Cannot start the log. Check folder permissions.");
-            }
+            diagnostics.start_session("GUI started");
         }
         diagnostics
+    }
+
+    fn start_session(&self, message: &'static str) {
+        self.enabled.store(true, Ordering::Release);
+        if self.append("INFO", format_args!("{message}")).is_err() {
+            self.warn("Cannot start the log. Check free space and folder permissions.");
+        }
     }
 
     fn marker(&self) -> PathBuf {
@@ -148,8 +149,7 @@ impl Diagnostics {
                 marker.write_all(b"on\n")?;
                 marker.persist_noclobber(self.marker())?;
             }
-            self.enabled.store(true, Ordering::Release);
-            self.append("INFO", format_args!("Diagnostics enabled"))?;
+            self.start_session("Diagnostics enabled");
         } else {
             self.enabled.store(false, Ordering::Release);
             *self.log.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -261,6 +261,30 @@ impl Diagnostics {
         *self.problem.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn preference_ui(&self, ui: &mut egui::Ui) {
+        let mut shared = self.opted_in();
+        if ui
+            .checkbox(&mut shared, "Save error logs and crash reports")
+            .changed()
+        {
+            *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            if self.set_enabled(shared).is_err() {
+                self.warn(if shared {
+                    "Could not save the setting. Check folder permissions."
+                } else {
+                    "Off in this window only. Check folder permissions and clear the checkbox again."
+                });
+            }
+        } else if shared && !self.enabled.load(Ordering::Acquire) {
+            ui.small("Enabled for new windows. Recording is off in this window.");
+            if ui.button("Start in this window").clicked() {
+                *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.start_session("Diagnostics enabled in this window");
+            }
+        }
+        ui.small("Clear the checkbox to stop recording in all windows.");
+    }
+
     fn open_folder(&'static self, folder: PathBuf) {
         const FAILED: &str = "Cannot open the folder. Copy the path above.";
         #[cfg(windows)]
@@ -301,23 +325,7 @@ pub fn menu(ui: &mut egui::Ui) {
             return;
         };
         let folder = diagnostics.root.join("logs");
-        let mut enabled = diagnostics.active();
-        if ui
-            .checkbox(&mut enabled, "Save error logs and crash reports")
-            .changed()
-        {
-            *diagnostics
-                .problem
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = None;
-            if diagnostics.set_enabled(enabled).is_err() {
-                diagnostics.warn(if enabled {
-                    "Could not save the setting or start logging. Check folder permissions."
-                } else {
-                    "Off for this session only. Check folder permissions and try again."
-                });
-            }
-        }
+        diagnostics.preference_ui(ui);
         ui.small("Files stay on this device. No input paths or file contents are recorded.");
         ui.add(
             egui::Label::new(folder.display().to_string())
