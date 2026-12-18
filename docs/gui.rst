@@ -65,6 +65,7 @@ Error logs and crash reports
 In the top bar, open **Diagnostics** and choose **On** under **Save error
 logs and crash reports**. This shared setting starts off and persists across launches.
 If the menu says recording is off here, choose **Start in this window**.
+The same setting applies to windowless batch runs, including dry runs.
 Reproduce the problem, then choose **Diagnostics** → **Open log folder**.
 
 - Windows uses ``%LOCALAPPDATA%\bm3dornl\logs``.
@@ -81,7 +82,8 @@ The files contain no input paths or file contents. Nothing is uploaded.
 Review the files before sharing them. Choose **Off** to stop recording
 in all copies of the GUI that share this folder. If a write is in progress,
 recording stops in this window and a warning asks you to choose **Off**
-again to stop the others. Existing files stay until you delete them.
+again to stop the others. A write already underway can finish. Existing
+files stay until you delete them.
 
 Features
 --------

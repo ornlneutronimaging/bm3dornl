@@ -8,19 +8,20 @@ use std::io::{self, Seek, SeekFrom, Write};
 use std::panic::{self, PanicHookInfo};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
 mod tests;
 
 const MAX_BYTES: u64 = 1024 * 1024;
+const TOKEN_LEN: usize = 24;
+const TOKEN_PREFIX: &str = "on-";
 static DIAGNOSTICS: OnceLock<Diagnostics> = OnceLock::new();
 
 struct Diagnostics {
     root: PathBuf,
-    enabled: AtomicBool,
+    session: RwLock<Option<Arc<str>>>,
     log: Mutex<Option<File>>,
     problem: Mutex<Option<&'static str>>,
 }
@@ -50,8 +51,8 @@ fn install_at(root: PathBuf) {
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         // A panic can happen while the log is locked.
-        if diagnostics.enabled.load(Ordering::Acquire) {
-            let _ = diagnostics.report(info);
+        if let Some(session) = diagnostics.session() {
+            let _ = diagnostics.report(&session, info);
         }
         previous(info);
     }));
@@ -67,7 +68,6 @@ pub fn error(summary: &'static str) {
 
 fn record(level: &str, message: Arguments<'_>) {
     if let Some(diagnostics) = DIAGNOSTICS.get()
-        && diagnostics.enabled.load(Ordering::Acquire)
         && diagnostics.append(level, message).is_err()
     {
         diagnostics.warn("Cannot write the log. Check free space and folder permissions.");
@@ -94,18 +94,18 @@ impl Diagnostics {
     fn load(root: PathBuf) -> Self {
         let diagnostics = Self {
             root,
-            enabled: AtomicBool::new(false),
+            session: RwLock::default(),
             log: Mutex::default(),
             problem: Mutex::default(),
         };
-        if diagnostics.opted_in() {
-            diagnostics.start_session("GUI started");
+        if let Some(token) = diagnostics.shared_token() {
+            diagnostics.start_session(token, "Application started");
         }
         diagnostics
     }
 
-    fn start_session(&self, message: &'static str) {
-        self.enabled.store(true, Ordering::Release);
+    fn start_session(&self, token: String, message: &'static str) {
+        *self.session.write().unwrap_or_else(|e| e.into_inner()) = Some(token.into());
         if self.append("INFO", format_args!("{message}")).is_err() {
             self.warn("Cannot start the log. Check free space and folder permissions.");
         }
@@ -115,48 +115,76 @@ impl Diagnostics {
         self.root.join("diagnostics.enabled")
     }
 
-    fn opted_in(&self) -> bool {
-        self.marker()
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_file() && m.len() == 3)
-            && fs::read(self.marker()).is_ok_and(|bytes| bytes == b"on\n")
+    fn shared_token(&self) -> Option<String> {
+        let path = self.marker();
+        let meta = path.symlink_metadata().ok()?;
+        if !meta.is_file() || meta.len() != (TOKEN_LEN + TOKEN_PREFIX.len()) as u64 {
+            return None;
+        }
+        let token = fs::read_to_string(path).ok()?;
+        let id = token.strip_prefix(TOKEN_PREFIX)?;
+        (id.len() == TOKEN_LEN && id.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(token)
+    }
+
+    fn session(&self) -> Option<Arc<str>> {
+        self.session.try_read().ok()?.clone()
+    }
+
+    fn current(&self, session: &Arc<str>) -> bool {
+        self.session().is_some_and(|s| Arc::ptr_eq(&s, session))
     }
 
     fn active(&self) -> bool {
-        self.enabled.load(Ordering::Acquire) && self.opted_in()
+        self.session()
+            .is_some_and(|s| self.shared_token().as_deref() == Some(&s))
     }
 
-    fn recording_permit(&self) -> io::Result<Option<Handle>> {
-        if !self.active() {
+    fn recording_permit(&self, session: &Arc<str>) -> io::Result<Option<Handle>> {
+        if !self.current(session) || self.shared_token().as_deref() != Some(session) {
             return Ok(None);
         }
-        self.lock_for_recording(File::open(self.marker())?)
+        self.lock_for_recording(session, File::open(self.marker())?)
     }
 
-    fn lock_for_recording(&self, marker: File) -> io::Result<Option<Handle>> {
+    fn lock_for_recording(&self, session: &Arc<str>, marker: File) -> io::Result<Option<Handle>> {
         // A panic must never wait for a lock.
         marker.try_lock_shared()?;
         let locked = Handle::from_file(marker)?;
-        let current = self.active() && locked == Handle::from_path(self.marker())?;
+        let current = self.shared_token().as_deref() == Some(session)
+            && locked == Handle::from_path(self.marker())?
+            && self.current(session);
         Ok(current.then_some(locked))
     }
 
     fn set_enabled(&self, enabled: bool) -> io::Result<()> {
         if enabled {
             fs::create_dir_all(&self.root)?;
-            if !self.opted_in() {
-                let mut marker = tempfile::NamedTempFile::new_in(&self.root)?;
-                marker.write_all(b"on\n")?;
+            let token = if let Some(token) = self.shared_token() {
+                token
+            } else {
+                // A fresh opt-in must not authorize pending events from another process.
+                let mut marker = tempfile::Builder::new()
+                    .prefix(TOKEN_PREFIX)
+                    .rand_bytes(TOKEN_LEN)
+                    .tempfile_in(&self.root)?;
+                let token = marker
+                    .path()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                marker.write_all(token.as_bytes())?;
                 marker.persist_noclobber(self.marker())?;
-            }
-            self.start_session("Diagnostics enabled");
+                token
+            };
+            self.start_session(token, "Diagnostics enabled");
         } else {
-            self.enabled.store(false, Ordering::Release);
+            *self.session.write().unwrap_or_else(|e| e.into_inner()) = None;
             if let Ok(mut log) = self.log.try_lock() {
                 *log = None;
             }
             if self.marker().try_exists()? {
-                if !self.opted_in() {
+                if self.shared_token().is_none() {
                     return Err(io::Error::other("Unexpected diagnostics setting"));
                 }
                 let marker = Handle::from_path(self.marker())?;
@@ -170,15 +198,13 @@ impl Diagnostics {
         Ok(())
     }
 
-    fn new_file(&self, prefix: &str, suffix: &str) -> io::Result<File> {
+    fn new_file(&self, prefix: &str, suffix: &str) -> io::Result<tempfile::NamedTempFile> {
         let folder = self.root.join("logs");
         fs::create_dir_all(&folder)?;
-        let (file, _) = tempfile::Builder::new()
+        tempfile::Builder::new()
             .prefix(&format!("{prefix}-{}-", timestamp()))
             .suffix(suffix)
-            .tempfile_in(folder)?
-            .keep()?;
-        Ok(file)
+            .tempfile_in(folder)
     }
 
     fn append(&self, level: &str, message: Arguments<'_>) -> io::Result<()> {
@@ -191,12 +217,15 @@ impl Diagnostics {
         message: Arguments<'_>,
         write_event: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
+        let Some(session) = self.session() else {
+            return Ok(());
+        };
         let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(_permit) = self.recording_permit()? else {
+        let Some(_permit) = self.recording_permit(&session)? else {
             return Ok(());
         };
         if log.is_none() {
-            *log = Some(self.new_file("gui", ".log")?);
+            *log = Some(self.new_file("gui", ".log")?.keep()?.0);
         }
         let file = log.as_mut().unwrap();
         let mut line = format!("{} {level} {message}\n", timestamp());
@@ -205,12 +234,18 @@ impl Diagnostics {
         }
         let size = file.stream_position()?;
         let header = header();
+        if !self.current(&session) {
+            return Ok(());
+        }
         if size < header.len() as u64 || size + line.len() as u64 > MAX_BYTES {
             file.rewind()?;
             file.set_len(0)?;
             file.write_all(header.as_bytes())?;
         }
         let start = file.stream_position()?;
+        if !self.current(&session) {
+            return Ok(());
+        }
         if let Err(error) = write_event(file, line.as_bytes()) {
             if file.set_len(start).is_err() || file.seek(SeekFrom::Start(start)).is_err() {
                 *log = None;
@@ -220,11 +255,11 @@ impl Diagnostics {
         Ok(())
     }
 
-    fn report(&self, info: &PanicHookInfo<'_>) -> io::Result<()> {
-        let Some(_permit) = self.recording_permit()? else {
+    fn report(&self, session: &Arc<str>, info: &PanicHookInfo<'_>) -> io::Result<()> {
+        if self.shared_token().as_deref() != Some(session) {
             return Ok(());
-        };
-        let mut file = self.new_file("crash", ".txt")?;
+        }
+        let mut report = Vec::new();
         // Formatted panic payloads can contain paths, metadata or pixel values.
         let message = info
             .payload()
@@ -232,7 +267,7 @@ impl Diagnostics {
             .copied()
             .filter(|text| !text.contains(['/', '\\', '\n', '\r']))
             .unwrap_or("[message withheld for privacy]");
-        writeln!(file, "{}Panic: {message}", header())?;
+        writeln!(report, "{}Panic: {message}", header())?;
         if let Some(location) = info.location() {
             let name = location
                 .file()
@@ -240,17 +275,35 @@ impl Diagnostics {
                 .next()
                 .unwrap_or_default();
             writeln!(
-                file,
+                report,
                 "Location: {name}:{}:{}",
                 location.line(),
                 location.column()
             )?;
         }
-        writeln!(file, "Backtrace:")?;
+        writeln!(report, "Backtrace:")?;
         for line in Backtrace::force_capture().to_string().lines() {
             if !line.contains(['/', '\\']) && !line.trim_start().starts_with("at ") {
-                writeln!(file, "{line}")?;
+                writeln!(report, "{line}")?;
             }
+        }
+        self.write_report(session, &report)
+    }
+
+    fn write_report(&self, session: &Arc<str>, report: &[u8]) -> io::Result<()> {
+        let Some(_permit) = self.recording_permit(session)? else {
+            return Ok(());
+        };
+        if !self.current(session) {
+            return Ok(());
+        }
+        let mut file = self.new_file("crash", ".txt")?;
+        if !self.current(session) {
+            return Ok(());
+        }
+        file.write_all(report)?;
+        if self.current(session) {
+            file.keep()?;
         }
         Ok(())
     }
@@ -264,7 +317,8 @@ impl Diagnostics {
     }
 
     fn preference_ui(&self, ui: &mut egui::Ui) {
-        let shared = self.opted_in();
+        let token = self.shared_token();
+        let shared = token.is_some();
         ui.label("Save error logs and crash reports");
         let mut choice = None;
         // Another window can change the setting between drawing and clicking.
@@ -287,11 +341,13 @@ impl Diagnostics {
                     "Off in this window only. Check folder permissions and choose Off again."
                 });
             }
-        } else if shared && !self.enabled.load(Ordering::Acquire) {
+        } else if let Some(token) = token
+            && !self.active()
+        {
             ui.small("Enabled for new windows. Recording is off in this window.");
             if ui.button("Start in this window").clicked() {
                 *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                self.start_session("Diagnostics enabled in this window");
+                self.start_session(token, "Diagnostics enabled in this window");
             }
         }
         ui.small("Off stops recording in all windows.");

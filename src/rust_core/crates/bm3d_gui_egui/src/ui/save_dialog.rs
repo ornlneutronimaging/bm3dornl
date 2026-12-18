@@ -96,7 +96,8 @@ impl SaveDialog {
                     }
                     Ok(ExportStatus::Cancelled) => SaveState::Idle,
                     Ok(ExportStatus::PermissionsNotSet { path, error }) => SaveState::Error(
-                        ErrorNotice::new(
+                        ErrorNotice::custom(
+                            "Could not set TIFF sequence permissions.",
                             format!("The slices were saved in {}.", path.display()),
                             "Its permissions could not be set, so only you can open it. Change its permissions to share it.",
                         )

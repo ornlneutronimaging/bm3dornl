@@ -6,15 +6,20 @@ fn setting_defaults_off_and_survives_restarts() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("app");
     let settings = Diagnostics::load(root.clone());
-    assert!(!settings.enabled.load(Ordering::Acquire));
+    assert!(!settings.active());
     assert!(!root.exists());
     settings.set_enabled(true).unwrap();
     let restored = Diagnostics::load(root.clone());
-    assert!(restored.enabled.load(Ordering::Acquire));
+    assert!(restored.active());
     restored.set_enabled(false).unwrap();
     assert!(!settings.active());
-    assert!(settings.recording_permit().unwrap().is_none());
-    assert!(!Diagnostics::load(root).enabled.load(Ordering::Acquire));
+    assert!(
+        settings
+            .recording_permit(&settings.session().unwrap())
+            .unwrap()
+            .is_none()
+    );
+    assert!(!Diagnostics::load(root).active());
 }
 
 #[test]
@@ -58,7 +63,7 @@ fn inactive_window_can_revoke_shared_recording_in_one_click() {
         assert!(!inactive.active());
         click(Role::RadioButton, "Off", concurrent_off);
         assert!(!other.active());
-        assert!(!inactive.opted_in());
+        assert!(inactive.shared_token().is_none());
         assert!(inactive.log.lock().unwrap().is_none());
     }
 
@@ -70,7 +75,12 @@ fn inactive_window_can_revoke_shared_recording_in_one_click() {
     assert!(!inactive.active());
     click(Role::RadioButton, "On", false);
     assert!(inactive.active());
-    let permit = other.recording_permit().unwrap().unwrap();
+    assert!(!other.active());
+    other.set_enabled(true).unwrap();
+    let permit = other
+        .recording_permit(&other.session().unwrap())
+        .unwrap()
+        .unwrap();
     click(Role::RadioButton, "Off", false);
     assert!(inactive.problem().unwrap().contains("Choose Off again"));
     assert!(!inactive.active());
@@ -81,12 +91,59 @@ fn inactive_window_can_revoke_shared_recording_in_one_click() {
 }
 
 #[test]
+fn new_opt_in_elsewhere_does_not_resume_recording() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = Diagnostics::load(temp.path().to_owned());
+    local.set_enabled(true).unwrap();
+    let other = Diagnostics::load(temp.path().to_owned());
+    other.set_enabled(false).unwrap();
+    assert!(!local.active());
+    other.set_enabled(true).unwrap();
+    assert!(other.active());
+    assert!(!local.active());
+    let pending = local.session().unwrap();
+    assert!(local.recording_permit(&pending).unwrap().is_none());
+    local.write_report(&pending, b"old panic").unwrap();
+    local.set_enabled(true).unwrap();
+    assert!(local.active());
+    local.write_report(&pending, b"old panic").unwrap();
+    assert!(
+        fs::read_dir(temp.path().join("logs")).unwrap().all(|e| e
+            .unwrap()
+            .path()
+            .extension()
+            .unwrap()
+            == "log")
+    );
+}
+
+#[test]
+fn local_off_discards_a_prepared_report_even_when_revocation_is_busy() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = Diagnostics::load(temp.path().to_owned());
+    local.set_enabled(true).unwrap();
+    let pending = local.session().unwrap();
+    let _permit = local.recording_permit(&pending).unwrap().unwrap();
+    assert_eq!(
+        local.set_enabled(false).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    local.write_report(&pending, b"old panic").unwrap();
+    local.set_enabled(true).unwrap();
+    local.write_report(&pending, b"old panic").unwrap();
+    assert_eq!(fs::read_dir(temp.path().join("logs")).unwrap().count(), 2);
+}
+
+#[test]
 fn a_busy_writer_cannot_block_opt_out() {
     let temp = tempfile::tempdir().unwrap();
     let local = Diagnostics::load(temp.path().to_owned());
     local.set_enabled(true).unwrap();
     let other = Diagnostics::load(temp.path().to_owned());
-    let permit = other.recording_permit().unwrap().unwrap();
+    let permit = other
+        .recording_permit(&other.session().unwrap())
+        .unwrap()
+        .unwrap();
     let result = std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::channel();
         let settings = &local;
@@ -112,12 +169,22 @@ fn local_opt_out_blocks_a_pending_report_on_a_fresh_marker() {
     let local = Diagnostics::load(temp.path().to_owned());
     let other = Diagnostics::load(temp.path().to_owned());
     local.set_enabled(true).unwrap();
-    assert!(local.active());
+    let session = local.session().unwrap();
     local.set_enabled(false).unwrap();
     other.set_enabled(true).unwrap();
     let marker = File::open(local.marker()).unwrap();
-    assert!(local.lock_for_recording(marker).unwrap().is_none());
-    assert!(other.recording_permit().unwrap().is_some());
+    assert!(
+        local
+            .lock_for_recording(&session, marker)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        other
+            .recording_permit(&other.session().unwrap())
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -129,8 +196,16 @@ fn replaced_marker_cannot_authorize_a_write() {
     let old = File::open(settings.marker()).unwrap();
     settings.set_enabled(false).unwrap();
     settings.set_enabled(true).unwrap();
-    assert!(settings.lock_for_recording(old).unwrap().is_none());
-    let permit = settings.recording_permit().unwrap().unwrap();
+    assert!(
+        settings
+            .lock_for_recording(&settings.session().unwrap(), old)
+            .unwrap()
+            .is_none()
+    );
+    let permit = settings
+        .recording_permit(&settings.session().unwrap())
+        .unwrap()
+        .unwrap();
     assert!(matches!(
         File::open(settings.marker()).unwrap().try_lock(),
         Err(std::fs::TryLockError::WouldBlock)
@@ -181,7 +256,7 @@ fn unrelated_setting_file_cannot_enable_logging_or_be_replaced() {
     let path = temp.path().join("diagnostics.enabled");
     fs::write(&path, b"bad").unwrap();
     let settings = Diagnostics::load(temp.path().to_owned());
-    assert!(!settings.enabled.load(Ordering::Acquire));
+    assert!(!settings.active());
     assert!(settings.set_enabled(true).is_err());
     assert!(!temp.path().join("logs").exists());
     assert_eq!(fs::read(path).unwrap(), b"bad");

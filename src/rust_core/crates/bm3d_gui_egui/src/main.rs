@@ -115,6 +115,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
 
 /// Print an argument error and the usage text to stderr, then exit with code 2.
 fn usage_error(message: &str) -> ! {
+    diagnostics::error("Invalid command-line arguments.");
     attach_parent_console(Stream::Stderr);
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "{message}\n\n{USAGE}");
@@ -164,7 +165,13 @@ fn is_tiff(path: &std::path::Path) -> bool {
 fn main() -> eframe::Result<()> {
     diagnostics::install();
     if std::env::args_os().skip(1).any(|arg| arg == "--batch") {
-        std::process::exit(batch::main(std::env::args_os().skip(1)));
+        let status = batch::main(std::env::args_os().skip(1));
+        match status {
+            0 => diagnostics::info(format_args!("Batch completed")),
+            130 => diagnostics::info(format_args!("Batch interrupted")),
+            _ => diagnostics::error("Batch failed."),
+        }
+        std::process::exit(status);
     }
     let Options {
         file: startup_file,
