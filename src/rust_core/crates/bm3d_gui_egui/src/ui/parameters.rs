@@ -289,6 +289,9 @@ impl Bm3dParameters {
                 .labelled_by(title.id);
         });
         self.volumetric = selected.is_none();
+        if self.volumetric != previous.0 {
+            self.invalid_sigma = false;
+        }
         if let Some(mode) = selected {
             self.mode = mode;
         }

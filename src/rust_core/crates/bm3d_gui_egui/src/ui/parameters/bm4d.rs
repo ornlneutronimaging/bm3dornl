@@ -381,6 +381,8 @@ mod tests {
         }
         check_edit("-1", Edit::Sigma(None), Start::HideExpert);
         check_edit("0.05", Edit::Sigma(Some(0.05)), Start::HideExpert);
+        check_edit("-1", Edit::Sigma(None), Start::SwitchMethod);
+        check_edit("0.05", Edit::Sigma(Some(0.05)), Start::SwitchMethod);
     }
 
     #[test]
@@ -530,7 +532,7 @@ mod tests {
         frame(vec![]);
         assert_eq!(app.bm3d_params.volume_options, expected, "{text} {start:?}");
         let error = app.bm3d_params.validation_error(app.volume.as_ref());
-        if matches!(edit, Edit::Sigma(None)) {
+        if matches!(edit, Edit::Sigma(None)) && !matches!(start, Start::SwitchMethod) {
             assert!(error.unwrap().contains("Sigma"));
             assert_eq!(
                 app.processing_manager.state(),
