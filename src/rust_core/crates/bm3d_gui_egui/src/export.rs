@@ -145,13 +145,10 @@ fn export(
     request.protect_inputs(original)?;
     let mut data = original.detector.disk_order(original.raw_data());
     let mut subtract = None;
-    let mut info = None;
+    let mut info = original.run_info.clone();
     if request.data_type != SaveDataType::Original {
         let volume = processed.ok_or("No processed volume available.")?;
-        info = volume.bm4d_info.clone();
-        if let Some(metadata) = &mut info {
-            metadata["output"] = request.data_type.name().into();
-        }
+        info = volume.run_info.clone();
         let result = original.detector.disk_order(volume.raw_data());
         if result.dim() != data.dim() {
             return Err("The volumes have different shapes.".into());
@@ -161,6 +158,9 @@ fn export(
         } else {
             data = result;
         }
+    }
+    if let Some(metadata) = &mut info {
+        metadata["output"] = request.data_type.name().into();
     }
     let planes = Planes {
         data,

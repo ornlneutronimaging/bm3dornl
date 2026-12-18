@@ -110,6 +110,49 @@ pub fn bm4d_denoise_streaming_with_info<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     adaptation: Bm4dAdaptation,
     progress: Option<&ProgressCallback<'_>>,
+    read: impl FnMut(Range<usize>) -> Result<Array3<F>, String>,
+    write: impl FnMut(Range<usize>, Array3<F>) -> Result<(), String>,
+) -> Result<Bm4dRun<F>, String> {
+    bm4d_denoise_streaming_in_range(shape, config, adaptation, None, progress, read, write)
+}
+
+/// Full-volume statistics for normalizing a subvolume.
+#[derive(Clone, Copy)]
+pub struct Bm4dIntensity<F>(F, F, F, F);
+
+impl<F: Bm3dFloat> Bm4dIntensity<F> {
+    /// Measure the full volume's finite extrema and robust intensity range.
+    pub fn measure(
+        shape: [usize; 3],
+        slab_depth: usize,
+        mut read: impl FnMut(Range<usize>) -> Result<Array3<F>, String>,
+    ) -> Result<Self, String> {
+        let [depth, rows, cols] = shape;
+        let len = depth
+            .checked_mul(rows)
+            .and_then(|n| n.checked_mul(cols))
+            .filter(|&n| n > 0 && n <= isize::MAX as usize)
+            .ok_or("Invalid volume shape")?;
+        let (min, max, origin, span) =
+            normalization(depth, len, slab_depth.clamp(1, depth), None, &mut |range| {
+                let expected = (range.len(), rows, cols);
+                let slab = read(range)?;
+                if slab.dim() != expected {
+                    return Err("Incorrect slab dimensions".into());
+                }
+                Ok(slab)
+            })?;
+        Ok(Self(min, max, origin, span))
+    }
+}
+
+/// Stream BM4D with optional full-volume intensity statistics for a subvolume.
+pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
+    shape: (usize, usize, usize),
+    config: &Bm4dConfig<F>,
+    adaptation: Bm4dAdaptation,
+    intensity: Option<Bm4dIntensity<F>>,
+    progress: Option<&ProgressCallback<'_>>,
     mut read: impl FnMut(Range<usize>) -> Result<Array3<F>, String>,
     mut write: impl FnMut(Range<usize>, Array3<F>) -> Result<(), String>,
 ) -> Result<Bm4dRun<F>, String> {
@@ -138,8 +181,10 @@ pub fn bm4d_denoise_streaming_with_info<F: Bm3dFloat>(
         }
     };
 
-    let (min, max, origin, span) =
-        normalization(depth, len, slab_depth, config.signal_range, &mut read)?;
+    let (min, max, origin, span) = match (intensity, config.signal_range) {
+        (Some(Bm4dIntensity(lo, hi, origin, span)), None) => (lo, hi, origin, span),
+        _ => normalization(depth, len, slab_depth, config.signal_range, &mut read)?,
+    };
     if !span.is_finite() {
         return Err("volume intensity range must be finite".into());
     }
@@ -479,9 +524,7 @@ impl Geometry {
             count,
             // A reference can contribute via any cube in its search window.
             // Its own search window must fit in the loaded input as well.
-            halo: (params.search_window / 2)
-                .saturating_mul(2)
-                .saturating_add(size - 1),
+            halo: params.halo(),
         })
     }
 

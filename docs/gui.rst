@@ -144,6 +144,54 @@ BM4D for reconstructed volumes
    and choose a spacing that fits before processing. Hiding the controls
    retains overrides. See :doc:`parameters`.
 
+Test a region
+-------------
+
+Choose the method and settings, then click **Test region…**. The three
+views average finite input values along D0, D1 and D2. Large projections
+group voxels into display pixels. The calculation runs in the background
+and reports planes read. **Cancel** or Esc closes the projection dialog.
+Completed projections are reused until you load another dataset.
+
+Drag a rectangle or resize its edges to update the visible axes. The other
+views show the same box. For an exact selection, tab to **First** and
+**Last** on each axis. Both endpoints are included and count from 1.
+Moving First beyond Last advances Last to the same slice.
+The dimensions underneath give the crop size in voxels. **Reset** restores
+the centered box. **Whole volume** selects all slices. These coordinates
+refer to the input after any detector orientation, independent of the
+viewer's axis mapping.
+
+Click **Process region** or press Cmd+Enter (Ctrl+Enter on Linux and
+Windows). Plane methods filter the complete planes of the selected slices
+with the same gray range and scales as a full run.
+
+BM4D uses the full volume's gray range at full resolution. With automatic
+sigma, it estimates noise from the selected region and its neighbors.
+Coarser scales also measure their gray range locally, so a preview can
+differ from a full run. BM4D aligns the box to the reference and binning
+grids and expands it to retain the full run's scales. This can require
+much of a small volume. The preview trims the extra voxels before display
+and export.
+
+The **Region preview** compares the cropped original, processed result and
+difference. **Save crop…** or Cmd+S (Ctrl+S) exports only the selection.
+**Edit region** returns to the box. **Back to full volume** leaves the
+full result unchanged. Reopen **Test region…** to try another method with
+the same box. The preview shows the slice position in input coordinates.
+Esc asks before discarding an unsaved preview. Loading another dataset
+clears the selection.
+
+TIFF image descriptions and HDF5 dataset attributes include run settings
+and bounds for each axis. For example, D0 slices 3 through 7 are stored
+as ``region_start_d0 = 2`` and ``region_end_d0 = 7``. All stored bounds
+are zero-based with an exclusive end. ``context_start_d0`` and
+``context_end_d0`` include the extra voxels used for filtering.
+``disk_offset_d0`` and ``disk_end_d0`` locate the saved crop in the
+original file orientation. TIFF sequences retain the selected source names.
+The ``scale_count`` field counts filtered scales including full resolution.
+A BM4D pass that skips filtering records zero.
+
 Temporary storage and saving
 ----------------------------
 

@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
-use bm3d_core::bm4d::{Bm4dOptions, bm4d_denoise_streaming_with_info};
+use bm3d_core::bm4d::{Bm4dIntensity, Bm4dOptions, bm4d_denoise_streaming_in_range};
 use bm3d_io::VolumeWriter;
 use ndarray::s;
 
@@ -57,10 +57,36 @@ pub(super) fn filter_with_progress(
     };
     let mut scanned = 0;
     let mut written = 0;
-    let status = bm4d_denoise_streaming_with_info(
+    let full = input.full_data();
+    let intensity = if full.dim() != source.dim() && config.signal_range.is_none() {
+        if let Some(&cached) = input.intensity.get() {
+            Some(cached)
+        } else {
+            let (_, rows, cols) = full.dim();
+            let depth = config
+                .slab_depth
+                .min((64 * 1024 * 1024 / 4 / rows / cols).max(1));
+            let measured = Bm4dIntensity::measure(full.dim().into(), depth, |range| {
+                check()?;
+                scanned += range.len();
+                report(scanned, 0)?;
+                Ok(full.slice(s![range, .., ..]).to_owned())
+            });
+            if stopped.get() {
+                return Ok(None);
+            }
+            let measured = measured?;
+            let _ = input.intensity.set(measured);
+            Some(measured)
+        }
+    } else {
+        None
+    };
+    let status = bm4d_denoise_streaming_in_range(
         source.dim(),
         &config,
         adaptation,
+        intensity,
         Some(&progress),
         |range| {
             check()?;
@@ -89,7 +115,14 @@ pub(super) fn filter_with_progress(
     let run = status?;
     let mapped = output.finish(source.dim()).map_err(storage_error)?;
     let mut volume = Volume3D::new(mapped);
-    volume.bm4d_info = Some(bm3d_io::bm4d_metadata(options, run));
+    let levels = if run.primary.is_some() {
+        config.binned_levels(adaptation, source.dim().into()) + 1
+    } else {
+        0
+    };
+    let mut info = bm3d_io::bm4d_metadata(options, run);
+    info[super::SCALE_COUNT] = levels.into();
+    volume.run_info = Some(info);
     Ok(Some(volume))
 }
 

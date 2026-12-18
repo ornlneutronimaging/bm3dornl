@@ -14,7 +14,16 @@ pub(crate) const UNSAFE_DRIVE: &str = "This drive cannot publish the folder safe
 
 pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Outcome {
     let (count, height, width) = planes.data.dim();
-    if count == 0 || (original.sequence && original.inputs.len() != count) {
+    let names = if original.sequence {
+        Some(
+            original
+                .sequence_paths()
+                .ok_or("Missing source slice names.")?,
+        )
+    } else {
+        None
+    };
+    if count == 0 {
         return Err("Check the source slice count before saving.".into());
     }
     let parent = path.parent().ok_or("Missing output directory.")?;
@@ -32,12 +41,10 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
     let digits = (count - 1).to_string().len().max(6);
     let big = should_use_bigtiff((1, height, width));
     planes.write(|index, page| {
-        let target = if original.sequence {
-            staging.path().join(
-                original.inputs[index]
-                    .file_name()
-                    .ok_or("Missing slice name.")?,
-            )
+        let target = if let Some(names) = names {
+            staging
+                .path()
+                .join(names[index].file_name().ok_or("Missing slice name.")?)
         } else {
             staging.path().join(format!("slice_{index:0digits$}.tif"))
         };

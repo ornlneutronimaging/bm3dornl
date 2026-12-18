@@ -6,6 +6,7 @@ mod app_tests;
 mod data;
 mod export;
 mod processing;
+mod region;
 mod ui;
 
 // A subprocess can inherit another test's HDF5 file lock across exec.
@@ -199,6 +200,10 @@ enum DisplayMode {
 }
 
 struct App {
+    region: Option<region::RegionDialog>,
+    pending_region: bool,
+    last_region: Option<data::Bounds>,
+    projections: Option<[egui::TextureHandle; 3]>,
     detector: Detector,
     // Data state
     volume: Option<Volume3D>,
@@ -255,6 +260,10 @@ fn scan_label(done: usize, depth: usize) -> String {
 impl Default for App {
     fn default() -> Self {
         Self {
+            region: None,
+            pending_region: false,
+            last_region: None,
+            projections: None,
             detector: Detector::default(),
             volume: None,
             processed_volume: None,
@@ -400,6 +409,10 @@ impl App {
     fn setup_volume(&mut self, volume: Volume3D) {
         self.reset_for_load();
         self.processing_manager.reset();
+        self.region = None;
+        self.pending_region = false;
+        self.last_region = None;
+        self.projections = None;
         self.windows = Windows::default();
         self.save_dialog = SaveDialog::default();
         let shape = volume.original_shape();
@@ -502,8 +515,29 @@ impl App {
         }
     }
 
+    fn open_region(&mut self) {
+        if self.can_start_job()
+            && let Some(source) = &self.volume
+        {
+            self.memory_warning = None;
+            self.region = Some(region::RegionDialog::open(
+                source,
+                self.last_region,
+                self.projections.take(),
+            ));
+        }
+    }
+
+    fn close_region(&mut self) {
+        if let Some(dialog) = self.region.take() {
+            self.last_region = Some(dialog.bounds);
+            self.projections = dialog.images;
+        }
+    }
+
     fn can_start_job(&self) -> bool {
-        !self.save_dialog.is_open
+        self.region.is_none()
+            && !self.save_dialog.is_open
             && !self.processing_manager.is_processing()
             && self.loading.is_none()
             && self.hdf5_tree.is_none()
@@ -639,7 +673,8 @@ impl App {
                 .pending_memory_override
                 .take()
                 .filter(|_| self.can_start_job());
-            if pending.is_some() {
+            let pending_region = std::mem::take(&mut self.pending_region) && self.can_start_job();
+            if pending.is_some() || pending_region {
                 ui.memory_mut(|memory| memory.stop_text_input());
             }
             let shortcut =
@@ -652,7 +687,7 @@ impl App {
                 && let Some(info) = self
                     .processed_volume
                     .as_ref()
-                    .and_then(|v| v.bm4d_info.as_ref())
+                    .and_then(|v| v.run_info.as_ref())
                 && let Some(sigma) = info["sigma"].as_f64()
             {
                 let source = if info["sigma_source"] == "estimated" {
@@ -706,7 +741,28 @@ impl App {
                     )
                     .on_hover_text(format!("Run the selected method ({process_hint})"))
                     .clicked();
-            if (clicked || shortcut || override_requested) && editing {
+            if ui
+                .add_enabled(
+                    self.can_start_job()
+                        && !clicked
+                        && !shortcut
+                        && pending.is_none()
+                        && !override_requested,
+                    egui::Button::new("Test region…"),
+                )
+                .on_hover_text(
+                    "Select a smaller box on three mean projections and preview this method",
+                )
+                .clicked()
+            {
+                self.pending_region = true;
+                ui.ctx().request_discard("Commit settings for the preview");
+                ui.ctx().request_repaint();
+            }
+            if pending_region {
+                self.open_region();
+                ui.ctx().request_repaint();
+            } else if (clicked || shortcut || override_requested) && editing {
                 // Numeric editors commit on the pass that observes focus loss.
                 self.pending_memory_override = Some(override_requested);
                 ui.ctx()
@@ -870,10 +926,20 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.save_dialog.poll_export(ctx);
+        if let Some(dialog) = &mut self.region {
+            dialog.logic(ctx);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
+        if let Some(dialog) = &mut self.region {
+            if dialog.show(ui, &self.bm3d_params) {
+                self.close_region();
+                ctx.request_repaint();
+            }
+            return;
+        }
         self.handle_shortcuts(ctx);
 
         // A volume load in progress: fold the result in when done, show a
@@ -935,7 +1001,7 @@ impl eframe::App for App {
 
         // Save dialog
         let has_processed = self.processed_volume.is_some();
-        if let Some(request) = self.save_dialog.show(ctx, has_processed)
+        if let Some(request) = self.save_dialog.show(ctx, has_processed, false)
             && let Some(original) = &self.volume
         {
             self.save_dialog.start(

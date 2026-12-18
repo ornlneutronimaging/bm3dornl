@@ -44,6 +44,10 @@ impl SaveDialog {
         }
     }
 
+    pub fn completed(&self) -> bool {
+        matches!(self.state, SaveState::Completed { .. })
+    }
+
     pub fn saving(&self) -> bool {
         matches!(self.state, SaveState::Saving(_))
     }
@@ -142,7 +146,12 @@ impl SaveDialog {
     }
 
     /// Show save dialog. Returns Some(SaveRequest) if user confirms save.
-    pub fn show(&mut self, ctx: &egui::Context, has_processed: bool) -> Option<SaveRequest> {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        has_processed: bool,
+        crop: bool,
+    ) -> Option<SaveRequest> {
         if !self.is_open {
             return None;
         }
@@ -150,12 +159,13 @@ impl SaveDialog {
         let mut save_request = None;
         let mut should_close = false;
 
-        egui::Window::new("Save Volume")
+        egui::Window::new(if crop {"Save region crop"} else {"Save Volume"})
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.set_min_width(300.0);
+                if crop {ui.label("Only the selected region will be saved.");}
 
                 match &mut self.state {
                     SaveState::Saving(job) => {
@@ -266,10 +276,10 @@ impl SaveDialog {
                             if ui.button(if sequence {"Save folder…"} else {"Save..."}).clicked() {
                                 let dialog = rfd::FileDialog::new();
                                 let dialog = if sequence {
-                                    dialog.set_title("Name a new TIFF sequence folder").set_file_name("slices")
+                                    dialog.set_title("Name a new TIFF sequence folder").set_file_name(if crop {"crop-slices"} else {"slices"})
                                 } else {
                                     let ext = self.format.extension();
-                                    dialog.add_filter(self.format.name(), &[ext]).set_file_name(format!("volume.{ext}"))
+                                    dialog.add_filter(self.format.name(), &[ext]).set_file_name(format!("{}.{ext}",if crop {"crop"}else{"volume"}))
                                 };
                                 if let Some(path) = dialog.save_file() {
                                     match SaveRequest::new(

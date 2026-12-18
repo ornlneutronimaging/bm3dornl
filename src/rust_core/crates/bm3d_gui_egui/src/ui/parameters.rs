@@ -214,44 +214,50 @@ impl Bm3dParameters {
         changed
     }
 
+    const METHODS: [(Option<RingRemovalMode>, &'static str, &'static str); 5] = [
+        (
+            Some(RingRemovalMode::MultiscaleStreak),
+            "Multiscale Streak",
+            "Wide ring artifacts",
+        ),
+        (
+            Some(RingRemovalMode::Streak),
+            "Streak",
+            "Narrow streaks in sinograms",
+        ),
+        (
+            Some(RingRemovalMode::Generic),
+            "Generic",
+            "Denoise independent planes with BM3D",
+        ),
+        (
+            None,
+            "BM4D",
+            "Denoise a reconstructed volume across all three axes",
+        ),
+        (
+            Some(RingRemovalMode::FourierSvd),
+            "Fourier-SVD",
+            "Fast FFT-guided SVD destriping",
+        ),
+    ];
+
+    pub fn method_label(&self) -> &'static str {
+        let selected = (!self.volumetric).then_some(self.mode);
+        Self::METHODS.iter().find(|m| m.0 == selected).unwrap().1
+    }
+
     /// Show mode selection dropdown
     fn show_mode_selection(&mut self, ui: &mut egui::Ui) -> bool {
         let previous = (self.volumetric, self.mode);
-        let methods = [
-            (
-                Some(RingRemovalMode::MultiscaleStreak),
-                "Multiscale Streak",
-                "Wide ring artifacts",
-            ),
-            (
-                Some(RingRemovalMode::Streak),
-                "Streak",
-                "Narrow streaks in sinograms",
-            ),
-            (
-                Some(RingRemovalMode::Generic),
-                "Generic",
-                "Denoise independent planes with BM3D",
-            ),
-            (
-                None,
-                "BM4D",
-                "Denoise a reconstructed volume across all three axes",
-            ),
-            (
-                Some(RingRemovalMode::FourierSvd),
-                "Fourier-SVD",
-                "Fast FFT-guided SVD destriping",
-            ),
-        ];
         let mut selected = (!self.volumetric).then_some(self.mode);
-        let label = methods.iter().find(|m| m.0 == selected).unwrap().1;
+        let label = self.method_label();
         ui.horizontal(|ui| {
             let title = ui.label("Method");
             egui::ComboBox::from_id_salt("bm3d_mode")
                 .selected_text(label)
                 .show_ui(ui, |ui| {
-                    for (method, name, hint) in methods {
+                    for (method, name, hint) in Self::METHODS {
                         ui.selectable_value(&mut selected, method, name)
                             .on_hover_text(hint);
                     }

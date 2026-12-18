@@ -1,3 +1,5 @@
+mod bounds;
+pub use bounds::Bounds;
 mod detector;
 mod hdf5_sources;
 mod identity;
