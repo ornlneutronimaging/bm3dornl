@@ -12,7 +12,16 @@ pub struct ErrorNotice {
 }
 
 impl ErrorNotice {
-    pub fn new(summary: impl Into<String>, next_step: impl Into<String>) -> Self {
+    pub fn new(summary: &'static str, next_step: impl Into<String>) -> Self {
+        Self::custom(summary, summary, next_step)
+    }
+
+    pub fn custom(
+        log_message: &'static str,
+        summary: impl Into<String>,
+        next_step: impl Into<String>,
+    ) -> Self {
+        crate::diagnostics::error(log_message);
         Self {
             summary: summary.into(),
             next_step: next_step.into(),

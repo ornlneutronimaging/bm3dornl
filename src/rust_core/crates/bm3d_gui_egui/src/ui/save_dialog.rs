@@ -297,8 +297,8 @@ impl SaveDialog {
                                         self.hdf5_dataset_path.clone(),
                                     ) {
                                         Ok(request) => save_request = Some(request),
-                                        Err(message) => self.state = SaveState::Error(ErrorNotice::new(
-                                            message, if sequence {"Existing destinations are protected."} else {"Choose a regular file or a new path."},
+                                        Err(message) => self.state = SaveState::Error(ErrorNotice::custom(
+                                            "Invalid export destination.", message, if sequence {"Existing destinations are protected."} else {"Choose a regular file or a new path."},
                                         )),
                                     }
                                 }

@@ -120,6 +120,10 @@ impl ProcessingManager {
 
     pub fn start_bm4d(&mut self, input: Volume3D, options: Bm4dOptions<f32>) {
         self.reset();
+        crate::diagnostics::info(format_args!(
+            "BM4D shape={:?} {options:?}",
+            input.original_shape()
+        ));
         let (tx, rx) = channel();
         self.progress_rx = Some(rx);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
@@ -159,6 +163,10 @@ impl ProcessingManager {
     ) {
         // Cancel any existing processing
         self.cancel();
+        crate::diagnostics::info(format_args!(
+            "BM3D shape={:?} axis={slice_axis} mode={mode:?} multiscale={use_multiscale} {config:?}",
+            input.original_shape()
+        ));
 
         // Reset state
         self.cancel_flag = Arc::new(AtomicBool::new(false));

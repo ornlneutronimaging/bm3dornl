@@ -1,0 +1,154 @@
+use super::*;
+use crate::ui::ErrorNotice;
+
+#[test]
+fn setting_defaults_off_and_survives_restarts() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("app");
+    let settings = Diagnostics::load(root.clone());
+    assert!(!settings.enabled.load(Ordering::Acquire));
+    assert!(!root.exists());
+    settings.set_enabled(true).unwrap();
+    let restored = Diagnostics::load(root.clone());
+    assert!(restored.enabled.load(Ordering::Acquire));
+    restored.set_enabled(false).unwrap();
+    assert!(!Diagnostics::load(root).enabled.load(Ordering::Acquire));
+}
+
+#[test]
+fn unrelated_setting_file_cannot_enable_logging_or_be_replaced() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("diagnostics.enabled");
+    fs::write(&path, b"bad").unwrap();
+    let settings = Diagnostics::load(temp.path().to_owned());
+    assert!(!settings.enabled.load(Ordering::Acquire));
+    assert!(settings.set_enabled(true).is_err());
+    assert!(!temp.path().join("logs").exists());
+    assert_eq!(fs::read(path).unwrap(), b"bad");
+}
+
+#[test]
+fn full_log_restarts_with_version_and_latest_event() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = Diagnostics::load(temp.path().to_owned());
+    settings.set_enabled(true).unwrap();
+    let mut guard = settings.log.lock().unwrap();
+    let file = guard.as_mut().unwrap();
+    file.set_len(MAX_BYTES).unwrap();
+    file.seek(io::SeekFrom::End(0)).unwrap();
+    drop(guard);
+    settings
+        .append("ERROR", format_args!("last error"))
+        .unwrap();
+    let log = fs::read_dir(temp.path().join("logs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let text = fs::read_to_string(log.path()).unwrap();
+    assert!(text.len() < MAX_BYTES as usize);
+    assert!(text.contains(env!("CARGO_PKG_VERSION")));
+    assert!(text.ends_with("ERROR last error\n"));
+}
+
+#[test]
+fn panic_process() {
+    let Some(root) = env::var_os("BM3D_TEST_DIAGNOSTICS_ROOT") else {
+        return;
+    };
+    install_at(root.into());
+    let settings = DIAGNOSTICS.get().unwrap();
+    match env::var("BM3D_TEST_DIAGNOSTICS_CASE").unwrap().as_str() {
+        "off" => {}
+        "disable" => {
+            settings.set_enabled(true).unwrap();
+            settings.set_enabled(false).unwrap();
+        }
+        _ => settings.set_enabled(true).unwrap(),
+    }
+    let _ = ErrorNotice::new("Could not load the data.", "Retry.")
+        .with_details("/home/private/scan.h5");
+    let mut app = crate::App {
+        volume: Some(crate::Volume3D::new(ndarray::Array3::from_elem(
+            (9, 10, 11),
+            7890.25,
+        ))),
+        ..Default::default()
+    };
+    app.bm3d_params.auto_sigma = false;
+    app.bm3d_params.sigma_random = 0.125;
+    app.start_processing(None, true);
+    app.processing_manager.cancel();
+    app.bm3d_params.volumetric = true;
+    app.bm3d_params.volume_options.sigma = Some(0.25);
+    app.start_processing(None, true);
+    app.processing_manager.cancel();
+    if env::var("BM3D_TEST_DIAGNOSTICS_CASE").unwrap() == "private" {
+        let value = r"C:\private\scan.h5";
+        panic!("Bad data in {value}");
+    }
+    panic!("diagnostic test panic");
+}
+
+#[test]
+fn only_opted_in_process_writes_errors_and_reports() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    for case in ["off", "on", "disable", "private"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("app");
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "diagnostics::tests::panic_process",
+                "--nocapture",
+            ])
+            .env("BM3D_TEST_DIAGNOSTICS_ROOT", &root)
+            .env("BM3D_TEST_DIAGNOSTICS_CASE", case)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(if case == "private" {
+                "Bad data in"
+            } else {
+                "diagnostic test panic"
+            }),
+            "{stderr}"
+        );
+        if case == "off" {
+            assert!(!root.exists());
+            continue;
+        }
+        let mut files = fs::read_dir(root.join("logs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        files.sort();
+        let log = fs::read_to_string(files.pop().unwrap()).unwrap();
+        assert!(log.contains(env::consts::OS));
+        assert!(!log.contains("private"));
+        if case == "disable" {
+            assert!(files.is_empty());
+            assert!(!log.contains("ERROR"));
+            continue;
+        }
+        assert!(log.contains("ERROR Could not load the data."));
+        assert!(log.contains("BM3D shape=[9, 10, 11] axis=1"), "{log}");
+        assert!(log.contains("sigma_random: 0.125"));
+        assert!(log.contains("BM4D shape=[9, 10, 11]"));
+        assert!(log.contains("sigma: Some(0.25)"));
+        assert!(!log.contains("7890.25"));
+        assert_eq!(files.len(), 1);
+        let report = fs::read_to_string(&files[0]).unwrap();
+        assert!(report.contains("Location: tests.rs:"));
+        assert!(report.split_once("Backtrace:\n").unwrap().1.contains("0:"));
+        assert!(!report.contains(['/', '\\']));
+        if case == "private" {
+            assert!(report.contains("withheld"));
+            assert!(!report.contains("scan.h5"));
+        } else {
+            assert!(report.contains("Panic: diagnostic test panic"));
+        }
+    }
+}

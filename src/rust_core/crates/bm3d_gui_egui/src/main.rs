@@ -5,6 +5,7 @@
 mod app_tests;
 mod batch;
 mod data;
+mod diagnostics;
 mod export;
 mod processing;
 mod region;
@@ -161,6 +162,7 @@ fn is_tiff(path: &std::path::Path) -> bool {
 }
 
 fn main() -> eframe::Result<()> {
+    diagnostics::install();
     if std::env::args_os().skip(1).any(|arg| arg == "--batch") {
         std::process::exit(batch::main(std::env::args_os().skip(1)));
     }
@@ -198,6 +200,7 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     )
+    .inspect_err(|_| diagnostics::error("GUI startup or event loop failed."))
 }
 
 /// Which volume to display in single view mode
@@ -409,7 +412,8 @@ impl App {
                 self.loading = Some(LoadingJob::start_tiff_stack(path, self.detector));
             }
             _ => {
-                self.error = Some(ErrorNotice::new(
+                self.error = Some(ErrorNotice::custom(
+                    "Unsupported file type.",
                     format!("Cannot open .{} files.", extension),
                     "Open an HDF5 (.h5, .hdf5, .nxs) or TIFF (.tif, .tiff) file.",
                 ));
@@ -443,6 +447,7 @@ impl App {
         self.windows = Windows::default();
         self.save_dialog = SaveDialog::default();
         let shape = volume.original_shape();
+        diagnostics::info(format_args!("Loaded shape={shape:?}"));
         self.axis_mapping_widget = Some(AxisMappingWidget::new(shape));
 
         self.windows.original.update(&volume, 0);
@@ -527,11 +532,17 @@ impl App {
                 "Check the processing axis and parameters."
             };
             self.error = Some(ErrorNotice::new("Processing failed.", step).with_details(message));
+            diagnostics::info(format_args!("{step}"));
+        } else if was_running
+            && matches!(self.processing_manager.state(), ProcessingState::Cancelled)
+        {
+            diagnostics::info(format_args!("Processing cancelled"));
         }
 
         if matches!(self.processing_manager.state(), ProcessingState::Completed)
             && let Some(result) = self.processing_manager.take_processed_result()
         {
+            diagnostics::info(format_args!("Processing completed"));
             let mut processed = result;
             if let Some(original) = &self.volume {
                 processed.set_axis_mapping(original.axis_mapping());
@@ -940,7 +951,8 @@ impl App {
             Ok(request) => request,
             Err(message) => {
                 self.error = Some(
-                    ErrorNotice::new(
+                    ErrorNotice::custom(
+                        "Invalid return destination.",
                         message,
                         "Ask the launcher to supply a regular file path for --called-from-app.",
                     )
@@ -1096,6 +1108,7 @@ impl eframe::App for App {
                     },
                 );
                 self.settings_controls(ui);
+                diagnostics::menu(ui);
                 if let Some(path) = &self.file_path {
                     ui.separator();
                     ui.label(format!(
@@ -1168,7 +1181,8 @@ impl eframe::App for App {
                         if selection.shape.len() == 3 {
                             dataset_to_load = Some(selection.dataset_path);
                         } else {
-                            self.error = Some(ErrorNotice::new(
+                            self.error = Some(ErrorNotice::custom(
+                                "Invalid dataset dimensions.",
                                 format!("This dataset is {}D.", selection.shape.len()),
                                 "Choose a 3D dataset.",
                             ));

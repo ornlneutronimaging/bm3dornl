@@ -59,6 +59,27 @@ and orientation unchanged. A missing or unknown name exits with code 2.
 HDF5 input is unaffected. Exports, including HDF5 returns to the launcher,
 restore the input file's orientation.
 
+Error logs and crash reports
+----------------------------
+
+In the top bar, open **Diagnostics** and select **Save error logs and crash
+reports**. This setting starts off and persists across launches. Reproduce
+the problem, then choose **Diagnostics** → **Open log folder**.
+
+- Windows uses ``%LOCALAPPDATA%\bm3dornl\logs``.
+- macOS uses ``~/Library/Application Support/bm3dornl/logs``.
+- Linux uses ``$XDG_DATA_HOME/bm3dornl/logs`` or ``~/.local/share/bm3dornl/logs``.
+
+Each session writes a ``gui-*.log`` file (up to 1 MiB) with the version, OS,
+volume shape, processing settings and error summaries. A Rust panic also
+writes a ``crash-*.txt`` report with the source location and backtrace.
+Messages that could include private data are withheld. Native faults and
+abrupt termination may leave only the log.
+
+The files contain no input paths or file contents. Nothing is uploaded.
+Review the files before sharing them. Turning logging off keeps existing
+files, which you can delete from the folder.
+
 Features
 --------
 
