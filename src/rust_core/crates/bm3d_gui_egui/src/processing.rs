@@ -647,6 +647,31 @@ mod tests {
     }
 
     #[test]
+    fn automatic_sigma_errors_point_to_the_input() {
+        for sigma in [None, Some(0.0)] {
+            let mut app = crate::App::default();
+            app.bm3d_params.volumetric = true;
+            app.bm3d_params.volume_options.sigma = sigma;
+            let (tx, rx) = channel();
+            app.processing_manager.progress_rx = Some(rx);
+            app.processing_manager.state = ProcessingState::Volume { done: 0, total: 0 };
+            let message = "normalized sigma must be finite and nonnegative";
+            tx.send(ProcessingProgress::Error(message.into())).unwrap();
+            app.poll_processing();
+            assert_eq!(
+                app.error,
+                Some(
+                    crate::ErrorNotice::new(
+                        "Processing failed.",
+                        "Check the input for NaN, infinity or extreme values.",
+                    )
+                    .with_details(message)
+                )
+            );
+        }
+    }
+
+    #[test]
     fn bm4d_retries_keep_the_last_good_volume_until_success() {
         let mut app = crate::App::default();
         app.bm3d_params.volumetric = true;

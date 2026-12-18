@@ -277,7 +277,7 @@ impl Settings {
             Method::Bm4d => p.mode,
         };
         p.processing_axis = self.processing_axis;
-        p.volume_options = self.bm4d;
+        p.set_volume_options(self.bm4d);
         p.auto_sigma = self.plane.auto_sigma;
         p.sigma_random = self.plane.sigma_random;
         p.patch_size = self.plane.patch_size;

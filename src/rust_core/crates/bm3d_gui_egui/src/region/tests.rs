@@ -63,6 +63,41 @@ fn padding_respects_volume_edges_and_slice_axis() {
 }
 
 #[test]
+fn rejected_sigma_blocks_region_until_corrected() {
+    let mut app = App::default();
+    app.setup_volume(input());
+    app.bm3d_params.volumetric = true;
+    app.bm3d_params.volume_options.sigma = Some(3.0);
+    assert!(!app.test_region_after_sigma_edit("-1"));
+    app.open_region();
+    assert!(app.region.is_none());
+    let source = app.volume.as_ref().unwrap();
+    let bounds = Bounds::center(source.original_shape());
+    assert!(matches!(Run::start(source, bounds, &app.bm3d_params), Err(e) if e.contains("Sigma")));
+
+    assert!(app.test_region_after_sigma_edit("2"));
+    let ctx = egui::Context::default();
+    let dialog = app.region.as_mut().unwrap();
+    wait(|| {
+        dialog.poll(&ctx);
+        matches!(dialog.phase, Phase::Editing)
+    });
+    dialog.start(&app.bm3d_params, true);
+    let Phase::Filtering(run) = &mut dialog.phase else {
+        panic!("Expected region worker")
+    };
+    wait(|| {
+        let Some((_, result)) = run.poll(&dialog.source).unwrap() else {
+            return false;
+        };
+        let info = result.run_info.unwrap();
+        assert_eq!(info["sigma_source"], "supplied");
+        assert_eq!(info["sigma"], 2.0);
+        true
+    });
+}
+
+#[test]
 fn preview_uses_neighbors_and_preserves_completed_volume() {
     let mut app = App::default();
     let source = input();

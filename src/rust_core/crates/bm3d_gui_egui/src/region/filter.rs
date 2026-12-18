@@ -24,8 +24,10 @@ pub fn context(
         return Err("Select at least one voxel on each axis within the input.".into());
     }
     let padded = if params.volumetric {
+        if let Some(error) = params.validation_error(Some(input)) {
+            return Err(error);
+        }
         let (config, adaptation) = params.volume_options.resolve();
-        config.validate()?;
         let levels = config.binned_levels(adaptation, shape);
         let bin = 1usize << levels;
         let grid = config.hard.step_size * bin;

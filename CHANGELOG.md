@@ -46,6 +46,8 @@
 
 - Finished TIFF and HDF5 exports survive publication failures. The viewer shows the recovery path, including for launcher returns.
 
+- The BM4D editor keeps the last valid Sigma and blocks both Process and
+  Test region until you correct an invalid entry or select automatic estimation.
 - `bm4d_denoise` identifies `return_info` in the error message when the value
   is not a Python or NumPy boolean.
 - Python stack calls reject unknown modes and nonpositive `batch_size` values

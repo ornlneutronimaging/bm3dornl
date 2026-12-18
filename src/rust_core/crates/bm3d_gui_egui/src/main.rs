@@ -531,6 +531,15 @@ impl App {
         if was_running && let ProcessingState::Error(message) = self.processing_manager.state() {
             let step = if message.starts_with("Temporary volume storage") {
                 "Check free space and permissions in the temporary folder."
+            } else if self.bm3d_params.volumetric
+                && self
+                    .bm3d_params
+                    .volume_options
+                    .sigma
+                    .is_some_and(|s| s > 0.0)
+                && message.starts_with("normalized sigma")
+            {
+                "Sigma is too large for the signal range. Reduce Sigma in Expert mode."
             } else if self.bm3d_params.volumetric && message.contains("finite") {
                 "Check the input for NaN, infinity or extreme values."
             } else if self.bm3d_params.volumetric {
@@ -570,6 +579,7 @@ impl App {
     fn open_region(&mut self) {
         if self.can_start_job()
             && let Some(source) = &self.volume
+            && self.bm3d_params.validation_error(Some(source)).is_none()
         {
             self.memory_warning = None;
             self.region = Some(region::RegionDialog::open(
@@ -771,13 +781,14 @@ impl App {
                 _ => {}
             }
             let error = self.bm3d_params.validation_error(self.volume.as_ref());
+            let can_process = error.is_none() && self.can_start_job();
             if let Some(message) = &error {
                 ui.label(message);
             }
             let override_requested = if let Some(message) = &self.memory_warning {
                 ui.label(message);
                 let proceed = ui
-                    .add_enabled(self.can_start_job(), egui::Button::new("Run anyway"))
+                    .add_enabled(can_process, egui::Button::new("Run anyway"))
                     .clicked();
                 if ui.button("Cancel").clicked() {
                     self.memory_warning = None;
@@ -788,15 +799,12 @@ impl App {
             };
             let clicked = self.memory_warning.is_none()
                 && ui
-                    .add_enabled(
-                        error.is_none() && self.can_start_job(),
-                        egui::Button::new("Process"),
-                    )
+                    .add_enabled(can_process, egui::Button::new("Process"))
                     .on_hover_text(format!("Run the selected method ({process_hint})"))
                     .clicked();
             if ui
                 .add_enabled(
-                    self.can_start_job()
+                    can_process
                         && !clicked
                         && !shortcut
                         && pending.is_none()
