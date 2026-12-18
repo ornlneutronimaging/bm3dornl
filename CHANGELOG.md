@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- Windows x64 and ARM64 users can install BM3DORNL for their account without
+  administrator rights, launch it from Start and remove it from Installed apps.
+
 ### Fixed
 
 - `bm4d_denoise` identifies `return_info` in the error message when the value

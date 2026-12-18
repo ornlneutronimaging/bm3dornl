@@ -14,7 +14,7 @@ pip install bm3dornl-gui
 Or install together with the bm3dornl library:
 
 ```bash
-pip install bm3dornl[gui]
+pip install "bm3dornl[gui]"
 ```
 
 ## Usage
