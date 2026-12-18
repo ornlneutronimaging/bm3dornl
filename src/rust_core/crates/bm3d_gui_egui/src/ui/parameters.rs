@@ -9,6 +9,7 @@ use eframe::egui;
 pub struct Bm3dParameters {
     pub volumetric: bool,
     pub volume_options: Bm4dOptions<f32>,
+    invalid_sigma: bool,
     expert: bool,
     finish_expert_edit: bool,
     pub mode: RingRemovalMode,
@@ -92,6 +93,7 @@ impl Default for Bm3dParameters {
         Self {
             volumetric: false,
             volume_options: Bm4dOptions::default(),
+            invalid_sigma: false,
             expert: false,
             finish_expert_edit: false,
             mode: RingRemovalMode::default(),
@@ -130,6 +132,11 @@ impl Bm3dParameters {
     pub fn validation_error(&self, volume: Option<&crate::data::Volume3D>) -> Option<String> {
         if !self.volumetric {
             return None;
+        }
+        if self.invalid_sigma {
+            return Some(
+                "Sigma unchanged. In Expert mode, enter a finite, nonnegative float32 value or uncheck Sigma for automatic estimation.".into(),
+            );
         }
         bm4d::validate(self.volume_options, volume?.original_shape()).err()
     }
@@ -192,6 +199,7 @@ impl Bm3dParameters {
                 ui,
                 &mut self.volume_options,
                 &mut self.expert,
+                &mut self.invalid_sigma,
                 keep_editor,
                 volume.map(|v| v.original_shape()),
             );

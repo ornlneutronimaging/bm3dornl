@@ -519,6 +519,15 @@ impl App {
         if was_running && let ProcessingState::Error(message) = self.processing_manager.state() {
             let step = if message.starts_with("Temporary volume storage") {
                 "Check free space and permissions in the temporary folder."
+            } else if self.bm3d_params.volumetric
+                && self
+                    .bm3d_params
+                    .volume_options
+                    .sigma
+                    .is_some_and(|s| s > 0.0)
+                && message.starts_with("normalized sigma")
+            {
+                "Sigma is too large for the signal range. Reduce Sigma in Expert mode."
             } else if self.bm3d_params.volumetric && message.contains("finite") {
                 "Check the input for NaN, infinity or extreme values."
             } else if self.bm3d_params.volumetric {

@@ -5,6 +5,7 @@ pub(super) fn show(
     ui: &mut egui::Ui,
     options: &mut Bm4dOptions<f32>,
     expert: &mut bool,
+    invalid_sigma: &mut bool,
     keep_editor: bool,
     shape: Option<[usize; 3]>,
 ) {
@@ -55,15 +56,7 @@ pub(super) fn show(
         ..Default::default()
     }
     .resolve();
-    field(
-        ui,
-        "Sigma",
-        "Noise SD in input units. Zero estimates noise.",
-        &mut options.sigma,
-        base.sigma,
-        0.0..=f32::MAX,
-        0.001,
-    );
+    sigma_field(ui, &mut options.sigma, base.sigma, invalid_sigma);
     field(
         ui,
         "Signal range",
@@ -133,7 +126,65 @@ pub(super) fn show(
     );
     if ui.button("Reset BM4D defaults").clicked() {
         *options = Bm4dOptions::default();
+        *invalid_sigma = false;
     }
+}
+
+fn parse_sigma(text: &str) -> Option<f64> {
+    let text = text.trim().replace('−', "-");
+    let value = text.parse::<f64>().ok()?;
+    if !(0.0..=f64::from(f32::MAX)).contains(&value) {
+        return None;
+    }
+    // Underflow must not turn a nonzero entry into automatic estimation.
+    if value <= f64::from(f32::from_bits(1)) / 2.0 {
+        let mantissa = text.split(['e', 'E']).next()?;
+        if mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+            return None;
+        }
+    }
+    Some(value)
+}
+
+fn sigma_field(ui: &mut egui::Ui, sigma: &mut Option<f32>, default: f32, invalid: &mut bool) {
+    let hint = "Noise SD in input units. Zero estimates noise.";
+    ui.horizontal(|ui| {
+        let mut manual = sigma.is_some();
+        let label = ui.checkbox(&mut manual, "Sigma").on_hover_text(hint);
+        if label.changed() {
+            *sigma = manual.then_some(default);
+            *invalid = false;
+        }
+        if let Some(number) = sigma {
+            let rejected = std::cell::Cell::new(None);
+            let response = ui
+                .add(
+                    egui::DragValue::new(number)
+                        .range(0.0..=f32::MAX)
+                        .speed(0.001)
+                        .update_while_editing(false)
+                        .custom_formatter(|v, _| {
+                            if v == f64::from(f32::MAX) {
+                                v.to_string()
+                            } else {
+                                format!("{:?}", v as f32)
+                            }
+                        })
+                        .custom_parser(|text| {
+                            let parsed = parse_sigma(text);
+                            rejected.set(Some(parsed.is_none()));
+                            parsed
+                        }),
+                )
+                .labelled_by(label.id)
+                .on_hover_text(hint);
+            if let Some(error) = rejected.get() {
+                *invalid = error;
+            } else if response.changed() || response.gained_focus() {
+                *invalid = false;
+            }
+        }
+    });
 }
 
 fn field<T: egui::emath::Numeric + std::fmt::Display>(
@@ -280,6 +331,7 @@ mod tests {
 
     #[derive(Debug)]
     enum Start {
+        Enter,
         Shortcut,
         Button,
         HideExpert,
@@ -311,7 +363,62 @@ mod tests {
         check_detail_edit("1.2", 0.4, Start::SwitchMethod);
     }
 
+    #[test]
+    fn typed_sigma_is_validated_before_processing() {
+        for (text, sigma) in [
+            ("0", Some(0.0)),
+            ("1e-3", Some(0.001)),
+            ("-1", None),
+            ("nan", None),
+            ("inf", None),
+            ("1e90", None),
+            ("1e-90", None),
+            ("1e-999", None),
+        ] {
+            for start in [Start::Enter, Start::Button, Start::Shortcut] {
+                check_edit(text, Edit::Sigma(sigma), start);
+            }
+        }
+        check_edit("-1", Edit::Sigma(None), Start::HideExpert);
+        check_edit("0.05", Edit::Sigma(Some(0.05)), Start::HideExpert);
+    }
+
+    #[test]
+    fn sigma_overflow_points_to_the_parameter() {
+        let mut app = crate::App::default();
+        let mut data = Array3::zeros((5, 5, 5));
+        data[[0, 0, 0]] = 0.25;
+        app.setup_volume(crate::Volume3D::from_input(data));
+        app.bm3d_params.volumetric = true;
+        app.bm3d_params.volume_options.sigma = Some(f32::MAX);
+        app.start_processing(Some(u64::MAX), false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.processing_manager.is_processing() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            app.poll_processing();
+        }
+        assert_eq!(
+            app.error,
+            Some(
+                crate::ErrorNotice::new(
+                    "Processing failed.",
+                    "Sigma is too large for the signal range. Reduce Sigma in Expert mode."
+                )
+                .with_details("normalized sigma must be finite and nonnegative")
+            )
+        );
+    }
+
+    enum Edit {
+        Detail(f64),
+        Sigma(Option<f32>),
+    }
+
     fn check_detail_edit(text: &str, expected: f64, start: Start) {
+        check_edit(text, Edit::Detail(expected), start);
+    }
+
+    fn check_edit(text: &str, edit: Edit, start: Start) {
         let data = Array3::from_shape_fn((8, 6, 7), |(z, y, x)| {
             ((31 * z + 23 * y + 11 * x) % 37) as f32
         });
@@ -321,13 +428,17 @@ mod tests {
         app.bm3d_params.expert = true;
         app.bm3d_params.volume_options.detail = 0.4;
         app.bm3d_params.volume_options.sigma = Some(3.0);
-        let (config, adaptation) = Bm4dOptions {
-            detail: expected,
-            ..app.bm3d_params.volume_options
-        }
-        .resolve();
-        let reference =
-            bm4d_denoise_with_adaptation(data.view(), &config, adaptation, None).unwrap();
+        let mut expected = app.bm3d_params.volume_options;
+        let (role, name) = match edit {
+            Edit::Detail(value) => {
+                expected.detail = value;
+                (Role::Slider, "Detail")
+            }
+            Edit::Sigma(value) => {
+                expected.sigma = value.or(expected.sigma);
+                (Role::CheckBox, "Sigma")
+            }
+        };
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut window = eframe::Frame::_new_kittest();
@@ -341,15 +452,15 @@ mod tests {
             output.platform_output.accesskit_update.unwrap()
         };
         let mut tree = frame(vec![]);
-        let (slider, _) = tree
+        let (label, _) = tree
             .nodes
             .iter()
-            .find(|(_, n)| n.role() == Role::Slider && n.label() == Some("Detail"))
+            .find(|(_, n)| n.role() == role && n.label() == Some(name))
             .unwrap();
         let (editor, _) = tree
             .nodes
             .iter()
-            .find(|(_, n)| n.role() == Role::SpinButton && n.labelled_by().contains(slider))
+            .find(|(_, n)| n.role() == Role::SpinButton && n.labelled_by().contains(label))
             .unwrap();
         let action = move |target_node, action| {
             Event::AccessKitActionRequest(accesskit::ActionRequest {
@@ -365,6 +476,7 @@ mod tests {
         for ch in chars {
             frame(vec![Event::Text(ch.to_string())]);
         }
+        tree = frame(vec![]);
         let click = |tree: &accesskit::TreeUpdate, role, name: &str| {
             let (id, _) = tree
                 .nodes
@@ -399,18 +511,40 @@ mod tests {
                 );
             }
         }
-        let process = if matches!(start, Start::Shortcut) {
+        let process = if matches!(start, Start::Shortcut | Start::Enter) {
             Event::Key {
                 key: egui::Key::Enter,
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: egui::Modifiers::COMMAND,
+                modifiers: if matches!(start, Start::Enter) {
+                    egui::Modifiers::NONE
+                } else {
+                    egui::Modifiers::COMMAND
+                },
             }
         } else {
             click(&tree, Role::Button, "Process")
         };
         frame(vec![process]);
+        frame(vec![]);
+        assert_eq!(app.bm3d_params.volume_options, expected, "{text} {start:?}");
+        let error = app.bm3d_params.validation_error(app.volume.as_ref());
+        if matches!(edit, Edit::Sigma(None)) {
+            assert!(error.unwrap().contains("Sigma"));
+            assert_eq!(
+                app.processing_manager.state(),
+                &crate::ProcessingState::Idle
+            );
+            return;
+        }
+        assert!(error.is_none());
+        if matches!(start, Start::Enter) {
+            return;
+        }
+        let (config, adaptation) = expected.resolve();
+        let reference =
+            bm4d_denoise_with_adaptation(data.view(), &config, adaptation, None).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.processing_manager.is_processing() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(1));
