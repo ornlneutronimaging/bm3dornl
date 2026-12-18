@@ -200,6 +200,43 @@ stacks in both ``"streak"`` and ``"generic"`` modes use local noise maps.
      - Gaussian width of the power spectral density (PSD) model. PSD describes
        how noise power varies across frequencies.
 
+Weak scans and column uncertainty
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Single-scale ``mode="streak"`` is the default for 2D sinograms and 3D stacks.
+The same column uncertainty adjustment applies to the GUI **Streak** method,
+the zero-scale fallback for ``multiscale=True`` and ``estimate_streak_profile``.
+In C, ``BM3DORNL_STREAK`` enables it for ``bm3dornl_image_f32``,
+``bm3dornl_image_f64``, ``bm3dornl_stack_f32`` and ``bm3dornl_stack_f64``.
+
+A column median over ``N`` views carries an uncertainty set by the
+angular spread of the high-pass residual and its
+positive correlation across projection angles. On low-count scans that
+uncertainty can rival or exceed real detector gain offsets, and log-converted
+Poisson counts become skewed; subtracting raw column medians writes excess
+median variance and skew into constant column offsets, which ramp-filtered back
+projection concentrates into rings and spots near the rotation axis.
+
+Each slice estimates every column's standard error from the data itself, using
+debiased positive angular autocorrelation across all view lags, a strictly
+positive pooled noise floor across columns, an approximate high-pass skew
+correction on weak scans, and finite-sample degrees-of-freedom guards: scans
+with two or fewer actual views skip column subtraction, whereas in longer scans
+any column with two or fewer effective views (whether isolated or across every
+column in the slice) keeps its unrestricted subtraction, and isolated columns
+propagate a finite noise-scale proxy so adjacent detector stripes are still
+removed. Collaborative filtering runs after subtracting the full unrestricted
+profile, and restoration is added only after Wiener filtering on columns whose
+smoothed offset is below ``2.4`` propagated standard errors. Columns at or
+above ``2.4`` standard errors receive zero restoration and match the
+unrestricted output bit for bit, even in mixed scans where surrounding weak
+columns are adjusted; restoration also scales down by view count (reaching full
+weight at ``90`` views and zero at ``50`` or fewer) and by estimated inter-view
+correlation, leaving clear scans, few-view scans, and strongly correlated views
+untouched as a whole. No extra setting is
+required; ``mode="generic"``, ``mode="fourier_svd"``, and active multiscale
+pyramid levels (one or more coarse scales) are unchanged.
+
 Advanced Parameters
 -------------------
 

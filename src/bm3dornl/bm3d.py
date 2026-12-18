@@ -13,7 +13,10 @@ def estimate_streak_profile(sinogram, sigma_smooth=3.0, iterations=3):
     """
     Estimate the vertical streak profile iteratively.
 
-    This is a wrapper that calls the Rust implementation.
+    The profile reduces weak column corrections according to uncertainty
+    across views. Offsets clearly above their angular standard error retain
+    the full smoothed column-median estimate. With one or two views, the
+    profile is zero.
 
     Parameters
     ----------
@@ -72,11 +75,11 @@ def bm3d_ring_artifact_removal(
     sinogram : np.ndarray
         Input with shape ``(H, W)`` or ``(N, H, W)``.
     mode : str, optional
-        Use ``"generic"`` for white noise. Use ``"streak"`` to estimate and
-        subtract a vertical streak profile before BM3D. Use ``"fourier_svd"``
-        for Fourier-SVD preprocessing and BM3D on each image independently.
-        Mode names are case-insensitive.
-        Default: ``"streak"``.
+        Case-insensitive. ``"streak"`` (default) subtracts a column profile
+        before BM3D. Single-scale processing reduces weak corrections after
+        Wiener filtering and skips subtraction for one or two views.
+        ``"generic"`` handles white noise. ``"fourier_svd"`` applies Fourier-SVD
+        then BM3D per image.
     sigma_random : float, optional
         Random-noise standard deviation. Values at or below 1e-6 estimate it
         from each sinogram; the estimate is the column-to-column streak

@@ -188,6 +188,16 @@ STREAK_PROFILE_BINDINGS = [
     ("estimate_streak_profile_rust_f64", np.float64),
 ]
 
+STREAK_PAIR_BINDINGS = [
+    ("estimate_streak_profile_and_restore_rust", np.float32),
+    ("estimate_streak_profile_and_restore_rust_f64", np.float64),
+]
+
+SIGMA_MAP_BINDINGS = [
+    ("compute_streak_sigma_map_rust", np.float32),
+    ("compute_streak_sigma_map_rust_f64", np.float64),
+]
+
 
 @pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize(
@@ -198,6 +208,32 @@ def test_streak_profile_binding_output_does_not_depend_on_layout(name, dtype, la
     fn = getattr(bm3d_rust, name)
     assert_same_output(
         lambda x: fn(x, 3.0, 3), noisy_step_edges((ROWS, COLS), dtype=dtype), layout
+    )
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize(
+    "name,dtype", STREAK_PAIR_BINDINGS, ids=binding_ids(STREAK_PAIR_BINDINGS)
+)
+def test_streak_pair_binding_output_does_not_depend_on_layout(name, dtype, layout):
+    fn = getattr(bm3d_rust, name)
+    assert_same_output(
+        lambda x: np.stack(fn(x, 3.0, 2)),
+        noisy_step_edges((ROWS, COLS), dtype=dtype),
+        layout,
+    )
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize(
+    "name,dtype", SIGMA_MAP_BINDINGS, ids=binding_ids(SIGMA_MAP_BINDINGS)
+)
+def test_sigma_map_binding_output_does_not_depend_on_layout(name, dtype, layout):
+    fn = getattr(bm3d_rust, name)
+    assert_same_output(
+        lambda x: fn(x, 20.0, 1.1),
+        noisy_step_edges((ROWS, COLS), dtype=dtype),
+        layout,
     )
 
 

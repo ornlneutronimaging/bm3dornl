@@ -23,6 +23,20 @@
 - Single-scale stack filtering raises `ValueError` for negative `threshold`,
   zero `search_window`, nonpositive `sigma_map_smoothing` when estimating
   a noise map, or an intensity range too wide for float32. Ctrl-C is checked after every plane, even without progress reporting.
+- **Behavior change** — Single-scale `mode="streak"` (the default for 2D
+  sinograms and 3D stacks) adjusts weak column corrections. This also applies
+  to the zero-scale multiscale fallback, `estimate_streak_profile` and the C
+  image and stack functions `bm3dornl_image_f32`, `bm3dornl_image_f64`,
+  `bm3dornl_stack_f32` and `bm3dornl_stack_f64` in `BM3DORNL_STREAK` mode.
+  The filter estimates each column's uncertainty from the data
+  across all angular lags with local-mean autocorrelation debiasing, a positive
+  pooled noise floor, and two-view scan protection, shrinking only column
+  corrections that are not clearly larger than their uncertainty and backing off
+  automatically by view count (full weight at 90 views, zero at 50 or fewer) and
+  estimated inter-view correlation (#103). Clear columns
+  and few-effective-view columns in longer scans keep the unrestricted
+  output bit for bit, while weak low-photon scans no longer gain extra column
+  error or central rings after ramp back projection.
 
 ### Fixed
 
