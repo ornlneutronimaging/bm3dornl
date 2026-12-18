@@ -216,19 +216,21 @@ projection concentrates into rings and spots near the rotation axis.
 
 Each slice estimates every column's standard error from the data itself, using
 debiased positive angular autocorrelation across all view lags, a strictly
-positive pooled noise floor across columns, and finite-sample degrees-of-freedom
-guards: scans with two or fewer actual views skip column subtraction, whereas
-an isolated column with two or fewer effective views inside a longer scan keeps
-its unrestricted subtraction and propagates a finite noise-scale proxy so
-adjacent detector stripes are still removed. Collaborative filtering runs after
-subtracting the full unrestricted profile, and restoration is added only after
-Wiener filtering on columns whose smoothed offset is below ``2.4`` propagated
-standard errors. Columns at or above ``2.4`` standard errors receive zero
-restoration and match the unrestricted output bit for bit, even in mixed scans
-where surrounding weak columns are adjusted; scans where every column is clear,
-short-angle scans, and strongly correlated views are untouched as a whole. No
-extra setting is required; ``mode="generic"``, ``mode="fourier_svd"``, and
-active multiscale pyramid levels (one or more coarse scales) are unchanged.
+positive pooled noise floor across columns, an approximate high-pass skew
+correction on weak scans, and finite-sample degrees-of-freedom guards: scans
+with two or fewer actual views skip column subtraction, whereas in longer scans
+any column with two or fewer effective views (whether isolated or across every
+column in the slice) keeps its unrestricted subtraction, and isolated columns
+propagate a finite noise-scale proxy so adjacent detector stripes are still
+removed. Collaborative filtering runs after subtracting the full unrestricted
+profile, and restoration is added only after Wiener filtering on columns whose
+smoothed offset is below ``2.4`` propagated standard errors. Columns at or
+above ``2.4`` standard errors receive zero restoration and match the
+unrestricted output bit for bit, even in mixed scans where surrounding weak
+columns are adjusted; scans where every column is clear, short-angle scans, and
+strongly correlated views are untouched as a whole. No extra setting is
+required; ``mode="generic"``, ``mode="fourier_svd"``, and active multiscale
+pyramid levels (one or more coarse scales) are unchanged.
 
 Advanced Parameters
 -------------------

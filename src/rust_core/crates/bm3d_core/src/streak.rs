@@ -1889,9 +1889,12 @@ pub fn streak_profile_and_restoration<F: Bm3dFloat>(
         }
     }
 
-    let se_prof = propagate_se_to_profile(&stats.se_med, &stats.se_prop, iterations);
-    if rows <= 2 || se_prof.iter().all(|s| !s.is_finite()) {
+    if rows <= 2 {
         return (prof0.clone(), prof0);
+    }
+    let se_prof = propagate_se_to_profile(&stats.se_med, &stats.se_prop, iterations);
+    if se_prof.iter().all(|s| !s.is_finite()) {
+        return (prof0, Array1::zeros(cols));
     }
 
     let p64: Vec<f64> = prof0.iter().map(|v| v.to_f64().unwrap_or(0.0)).collect();
@@ -1935,6 +1938,8 @@ pub fn streak_profile_and_restoration<F: Bm3dFloat>(
 
     let mut diff_work = stats.raw_diff.clone();
     let med_raw_diff = median_slice(&mut diff_work);
+    // Approximate inverse high-pass skew scale (1.1592 at sigma = 6 vs first-order
+    // weakly skewed sum(h^2)/sum(h^3) = 1.1267, compensating zero-count clipping).
     let skew_step = if stats.use_hp {
         med_raw_diff / (0.5 * (stats.f_var + stats.f_skew))
     } else {
@@ -3044,5 +3049,63 @@ mod tests {
                 "phi={phi}: predicted SE {pred_mean} must calibrate to empirical draw SE {emp_mean}"
             );
         }
+    }
+
+    #[test]
+    fn test_all_infinite_longer_scan_keeps_unrestricted_unlike_two_view_scan() {
+        use rand::prelude::*;
+        use rand_distr::{Distribution, Normal};
+
+        let mut rng = StdRng::seed_from_u64(9632);
+        let noise = Normal::new(0.0f64, 0.025).unwrap();
+        let (rows, cols) = (180usize, 32usize);
+
+        // Alternating-column mid-scan step survives horizontal G_3 subtraction on every
+        // column, driving n_eff <= 2 (infinite SE) across all 32 columns of a 180-view scan.
+        let mut sino64 = Array2::<f64>::zeros((rows, cols));
+        for r in 0..rows {
+            let half_step = if r < rows / 2 { 0.12 } else { -0.12 };
+            for c in 0..cols {
+                let sign = if c % 2 == 0 { 1.0 } else { -1.0 };
+                let stripe = if c == 8 {
+                    0.25
+                } else if c == 23 {
+                    -0.20
+                } else {
+                    0.0
+                };
+                sino64[[r, c]] = sign * half_step + stripe + noise.sample(&mut rng);
+            }
+        }
+        let residual0 = &sino64 - &gaussian_blur_2d(sino64.view(), 3.0, 3.0);
+        let (_, se_res) = column_median_and_uncertainty(residual0.view());
+        assert!(
+            se_res.iter().all(|s| s.is_infinite()),
+            "Every column residual must have infinite SE: {:?}",
+            se_res
+        );
+
+        let (prof64, rest64) = streak_profile_and_restoration(sino64.view(), 3.0, 2);
+        let unres64 = streak_profile(sino64.view(), 3.0, 2, false);
+        let gated64 = streak_profile(sino64.view(), 3.0, 2, true);
+        assert_eq!(prof64, unres64);
+        assert_eq!(gated64, unres64);
+        assert!(rest64.iter().all(|&v| v == 0.0));
+        assert!(prof64[8] > 0.08 && prof64[23] < -0.06);
+
+        let sino32 = sino64.mapv(|v| v as f32);
+        let (prof32, rest32) = streak_profile_and_restoration(sino32.view(), 3.0f32, 2);
+        let unres32 = streak_profile(sino32.view(), 3.0f32, 2, false);
+        let gated32 = streak_profile(sino32.view(), 3.0f32, 2, true);
+        assert_eq!(prof32, unres32);
+        assert_eq!(gated32, unres32);
+        assert!(rest32.iter().all(|&v| v == 0.0));
+
+        // Contrast with a scan that actually has only 2 views: column subtraction is skipped.
+        let two_view = sino64.slice(ndarray::s![0..2, ..]).to_owned();
+        let (p2, r2) = streak_profile_and_restoration(two_view.view(), 3.0, 2);
+        let g2 = streak_profile(two_view.view(), 3.0, 2, true);
+        assert_eq!(p2, r2);
+        assert!(g2.iter().all(|&v| v == 0.0));
     }
 }

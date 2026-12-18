@@ -71,7 +71,7 @@ def shell(offset):
     return 0.18 * (chord(85) - chord(81) * 81 / 85)
 
 
-def _unrestricted_2d_f32(sinogram_f32, sigma_random=0.0):
+def _unrestricted_2d_f32(sinogram_f32, sigma_random=0.0, step_size=4, max_matches=16):
     d_min = np.float32(sinogram_f32.min())
     d_max = np.float32(sinogram_f32.max())
     rng32 = np.float32(d_max - d_min)
@@ -96,10 +96,29 @@ def _unrestricted_2d_f32(sinogram_f32, sigma_random=0.0):
         (1, 8),
     )
     ht = bm3d_rust.bm3d_hard_thresholding(
-        z_sub, z_sub, psd, smap, sig, 2.7, 8, 4, 24, 16, search_step=4
+        z_sub,
+        z_sub,
+        psd,
+        smap,
+        sig,
+        2.7,
+        8,
+        step_size,
+        24,
+        max_matches,
+        search_step=step_size,
     )
     wf = bm3d_rust.bm3d_wiener_filtering(
-        z_sub, ht, psd, smap, sig, 8, 4, 24, 16, search_step=4
+        z_sub,
+        ht,
+        psd,
+        smap,
+        sig,
+        8,
+        step_size,
+        24,
+        max_matches,
+        search_step=step_size,
     )
     return wf * rng32 + d_min
 
@@ -581,3 +600,211 @@ def test_strong_stripe_beside_few_effective_views_column_is_removed():
             err_3d = abs(float((out_3d[0, :, 20] - truth[:, 20]).mean()))
             assert err_2d < err_in - 0.03
             assert err_3d < err_in - 0.03
+
+
+_FROZEN_0140_ALLINF2D_B64 = (
+    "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"
+    "irY="
+)
+
+_FROZEN_0140_ALLINF3D_B64 = (
+    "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"
+)
+
+
+def test_all_infinite_longer_scan_keeps_0140_bytes_2d_and_3d():
+    rows, cols = 180, 32
+    ra = np.arange(rows, dtype=np.uint64)[:, None]
+    ca = np.arange(cols, dtype=np.uint64)[None, :]
+    xh = (
+        ra * np.uint64(6364136223846793005)
+        + ca * np.uint64(1442695040888963407)
+        + np.uint64(17)
+    )
+    xh = (xh ^ (xh >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    noise_dyadic = (
+        ((xh >> np.uint64(32)) % np.uint64(9)).astype(np.float32) - np.float32(4.0)
+    ) * np.float32(0.015625)
+    half_step = np.where(
+        np.arange(rows)[:, None] < (rows // 2),
+        np.float32(0.125),
+        np.float32(-0.125),
+    )
+    alt_sign = np.where(
+        (np.arange(cols)[None, :] % 2) == 0, np.float32(1.0), np.float32(-1.0)
+    )
+    ai0 = np.float32(0.5) + alt_sign * half_step + noise_dyadic
+    ai1 = np.float32(0.5625) - alt_sign * half_step + np.roll(noise_dyadic, 5, axis=0)
+    ai0[:, [8, 23]] += np.array([0.25, -0.1875], dtype=np.float32)
+    ai1[:, [8, 23]] += np.array([-0.25, 0.1875], dtype=np.float32)
+    ai2d = np.ascontiguousarray(ai0, dtype=np.float32)
+    ai3d = np.ascontiguousarray(np.stack([ai0, ai1], axis=0), dtype=np.float32)
+
+    z0 = np.ascontiguousarray(
+        (ai2d - np.float32(ai2d.min()))
+        / (np.float32(ai2d.max()) - np.float32(ai2d.min())),
+        dtype=np.float32,
+    )
+    prof_ai, rest_ai = bm3d_rust.estimate_streak_profile_and_restore_rust(z0, 3.0, 2)
+    unres_ai = bm3d_rust.estimate_streak_profile_rust(
+        z0, 3.0, 2, shrink_by_significance=False
+    )
+    gated_ai = bm3d_rust.estimate_streak_profile_rust(
+        z0, 3.0, 2, shrink_by_significance=True
+    )
+    assert rest_ai.astype("<f4").tobytes() == b"\x00" * (4 * cols)
+    assert prof_ai.astype("<f4").tobytes() == unres_ai.astype("<f4").tobytes()
+    assert gated_ai.astype("<f4").tobytes() == unres_ai.astype("<f4").tobytes()
+    assert float(prof_ai[8]) > 0.1 and float(prof_ai[23]) < -0.08
+
+    # Separate 2-actual-view guard still skips column subtraction
+    two_view = np.ascontiguousarray(ai2d[:2], dtype=np.float32)
+    p2, r2 = bm3d_rust.estimate_streak_profile_and_restore_rust(two_view, 3.0, 2)
+    assert p2.astype("<f4").tobytes() == r2.astype("<f4").tobytes()
+    assert bm3d_rust.estimate_streak_profile_rust(two_view, 3.0, 2).astype(
+        "<f4"
+    ).tobytes() == b"\x00" * (4 * cols)
+
+    out_2d = bm3d_ring_artifact_removal(ai2d, mode="streak", step_size=8, max_matches=1)
+    out_2d_k0 = bm3d_ring_artifact_removal(
+        ai2d,
+        mode="streak",
+        multiscale=True,
+        num_scales=0,
+        log_domain_input=True,
+        threshold=2.7,
+        step_size=8,
+        max_matches=1,
+    )
+    out_3d = bm3d_ring_artifact_removal(ai3d, mode="streak", step_size=8, max_matches=1)
+    assert out_2d.astype("<f4").tobytes() == out_2d_k0.astype("<f4").tobytes()
+    np.testing.assert_allclose(
+        out_2d,
+        _unrestricted_2d_f32(ai2d, step_size=8, max_matches=1),
+        rtol=0.0,
+        atol=5e-7,
+    )
+    assert (
+        out_3d.astype("<f4").tobytes()
+        == _unrestricted_3d_f32(ai3d, step_size=8, max_matches=1)
+        .astype("<f4")
+        .tobytes()
+    )
+
+    raw_ai2d, arr_ai2d = _decode_frozen_f32(_FROZEN_0140_ALLINF2D_B64, ai2d.shape)
+    raw_ai3d, arr_ai3d = _decode_frozen_f32(_FROZEN_0140_ALLINF3D_B64, ai3d.shape)
+    if (sys.platform, platform.machine()) == ("linux", "aarch64"):
+        assert out_2d.astype("<f4").tobytes() == raw_ai2d
+        assert out_3d.astype("<f4").tobytes() == raw_ai3d
+    else:
+        np.testing.assert_allclose(out_2d, arr_ai2d, rtol=0.0, atol=5e-7)
+        np.testing.assert_allclose(out_3d, arr_ai3d, rtol=0.0, atol=5e-7)

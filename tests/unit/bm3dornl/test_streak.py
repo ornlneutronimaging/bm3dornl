@@ -245,7 +245,7 @@ def estimate_streak_profile_python(sinogram, sigma_smooth=3.0, iterations=3):
             )
 
     if np.all(~np.isfinite(se_med)):
-        return np.zeros(cols, dtype=np.float32)
+        return prof0.astype(np.float32)
 
     spike = np.zeros(65, dtype=np.float64)
     spike[32] = 1.0
@@ -284,6 +284,8 @@ def estimate_streak_profile_python(sinogram, sigma_smooth=3.0, iterations=3):
     rel_scan = (1.0 - _smoothstep_python(med_tau, 1.0, 1.15, 1.55)) * rows_rel
 
     med_raw_diff = float(np.median(raw_diff))
+    # Approximate inverse high-pass skew scale (1.1592 at sigma = 6 vs first-order
+    # weakly skewed f_var / f_skew = 1.1267).
     skew_dc = iterations * (
         med_raw_diff / (0.5 * (f_var + f_skew)) if use_hp else med_raw_diff
     )
