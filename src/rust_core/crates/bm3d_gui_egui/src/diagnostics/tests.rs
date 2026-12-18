@@ -18,6 +18,61 @@ fn setting_defaults_off_and_survives_restarts() {
 }
 
 #[test]
+#[cfg(unix)]
+fn replaced_marker_cannot_authorize_a_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = Diagnostics::load(temp.path().to_owned());
+    settings.set_enabled(true).unwrap();
+    let old = File::open(settings.marker()).unwrap();
+    settings.set_enabled(false).unwrap();
+    settings.set_enabled(true).unwrap();
+    assert!(settings.lock_for_recording(old).unwrap().is_none());
+    let permit = settings.recording_permit().unwrap().unwrap();
+    assert!(matches!(
+        File::open(settings.marker()).unwrap().try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(permit);
+    settings.set_enabled(false).unwrap();
+}
+
+#[test]
+fn partial_event_rolls_back_to_the_current_header_or_previous_event() {
+    for rotate in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let settings = Diagnostics::load(temp.path().to_owned());
+        settings.set_enabled(true).unwrap();
+        let path = fs::read_dir(temp.path().join("logs"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let expected = if rotate {
+            let mut guard = settings.log.lock().unwrap();
+            let file = guard.as_mut().unwrap();
+            file.set_len(MAX_BYTES).unwrap();
+            file.seek(io::SeekFrom::End(0)).unwrap();
+            header()
+        } else {
+            fs::read_to_string(&path).unwrap()
+        };
+        let failed = settings.append_with("INFO", format_args!("unwritten"), |file, line| {
+            file.write_all(&line[..8])?;
+            Err(io::Error::other("short event"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        settings.append("ERROR", format_args!("retry")).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let event = text.strip_prefix(&expected).unwrap();
+        let (time, message) = event.split_once(' ').unwrap();
+        assert!(time.parse::<u64>().is_ok());
+        assert_eq!(message, "ERROR retry\n");
+    }
+}
+
+#[test]
 fn unrelated_setting_file_cannot_enable_logging_or_be_replaced() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("diagnostics.enabled");

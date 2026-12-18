@@ -1,9 +1,10 @@
 use eframe::egui;
+use same_file::Handle;
 use std::backtrace::Backtrace;
 use std::env;
 use std::fmt::Arguments;
 use std::fs::{self, File};
-use std::io::{self, Seek, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::panic::{self, PanicHookInfo};
 use std::path::PathBuf;
 use std::process::Command;
@@ -124,14 +125,19 @@ impl Diagnostics {
         self.enabled.load(Ordering::Acquire) && self.opted_in()
     }
 
-    fn recording_permit(&self) -> io::Result<Option<File>> {
+    fn recording_permit(&self) -> io::Result<Option<Handle>> {
         if !self.active() {
             return Ok(None);
         }
+        self.lock_for_recording(File::open(self.marker())?)
+    }
+
+    fn lock_for_recording(&self, marker: File) -> io::Result<Option<Handle>> {
         // Revocation waits for active writes. A panic must never wait for a lock.
-        let marker = File::open(self.marker())?;
         marker.try_lock_shared()?;
-        Ok(self.opted_in().then_some(marker))
+        let locked = Handle::from_file(marker)?;
+        let current = self.opted_in() && locked == Handle::from_path(self.marker())?;
+        Ok(current.then_some(locked))
     }
 
     fn set_enabled(&self, enabled: bool) -> io::Result<()> {
@@ -151,8 +157,11 @@ impl Diagnostics {
                 if !self.opted_in() {
                     return Err(io::Error::other("Unexpected diagnostics setting"));
                 }
-                let marker = File::open(self.marker())?;
-                marker.lock()?;
+                let marker = Handle::from_path(self.marker())?;
+                marker.as_file().lock()?;
+                if marker != Handle::from_path(self.marker())? {
+                    return Err(io::Error::other("Diagnostics setting changed"));
+                }
                 fs::remove_file(self.marker())?;
             }
         }
@@ -171,6 +180,15 @@ impl Diagnostics {
     }
 
     fn append(&self, level: &str, message: Arguments<'_>) -> io::Result<()> {
+        self.append_with(level, message, File::write_all)
+    }
+
+    fn append_with(
+        &self,
+        level: &str,
+        message: Arguments<'_>,
+        write_event: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
         let Some(_permit) = self.recording_permit()? else {
             return Ok(());
@@ -190,7 +208,14 @@ impl Diagnostics {
             file.set_len(0)?;
             file.write_all(header.as_bytes())?;
         }
-        file.write_all(line.as_bytes())
+        let start = file.stream_position()?;
+        if let Err(error) = write_event(file, line.as_bytes()) {
+            if file.set_len(start).is_err() || file.seek(SeekFrom::Start(start)).is_err() {
+                *log = None;
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn report(&self, info: &PanicHookInfo<'_>) -> io::Result<()> {
