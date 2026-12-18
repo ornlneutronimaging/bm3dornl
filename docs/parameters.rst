@@ -305,24 +305,29 @@ standard deviation of each transformed noise coefficient.
 define this multiplier in equation (8) without prescribing its numeric value,
 and Section 4.1 describes the filtering profile and scale selection.
 
-In a 24-case paired sweep from 2 to 10 across a Shepp–Logan phantom and
-stationary and moving discs at 500 and 5,000 incident counts, together with
-six injected stripe placements on three measured slices, thresholds 4, 4.5
-and 5 each reduced the injected stripe residual on all six measured
-placements. At 5, the mean phantom sinogram root mean square error (RMSE)
-dropped slightly from 0.024066 to 0.023998, while 8 of the 24 phantom cases
-worsened (concentrated in the 500-count groups); at 6 and above, placement
-160/390 on weak measured slice 10 worsened sharply when a broad-run guard
-cancelled the correction across that region. Because the gains above 3.5 are
-small and uneven across exposure levels and the measured evidence is too
-limited to justify changing the default, **3.5** is retained.
+The sweep used commit ``1e0e04a575bed49ef20e970ffc1e34f6f404c97c`` (release build, ``--data``, seeds 0–3, 12 Rayon threads).
+This commit includes multiscale wall protection added after version 0.14.0.
+
+The 24 paired cases cover a Shepp–Logan phantom and stationary and moving
+discs at 500 and 5,000 incident counts, with ten thresholds from 2 to 10.
+Raising the threshold from 3.5 to 5 reduced mean phantom sinogram root mean
+square error (RMSE) from 0.024066 to 0.023998. RMSE increased in 8 of 24
+cases, including 6 at 500 counts.
+
+Compared with 3.5, thresholds 4, 4.5 and 5 each reduced the injected stripe
+residual at all six placements on three measured slices. On slice 10 at
+placement 160/390, the residual RMS rose from 0.007770 at 5 to 0.016767 at
+6 and exceeded 0.0225 at 8 and 10. The small, uneven phantom gains and
+limited measured evidence support keeping **3.5** as the default.
 
 The sweep pairs striped and unstriped projections with shared Poisson noise
 and scores overall column bias, near-wall and far-from-wall injected bands,
-and disturbance on unstriped controls. Run the 480-call phantom sweep with
+and disturbance on unstriped controls. Build the extension at the cited
+commit with ``pixi run build``, then run the 480-call phantom sweep with
 ``pixi run python benchmarks/multiscale_threshold.py`` (or summarize saved
-output with ``--summary``). Passing ``--data`` with optional ``sino.npy``
-and ``tomostack_small.h5`` scan fixtures adds 130 calls.
+output with ``--summary``). For the 130 additional calls, set ``--data`` to
+a directory containing both ``sino.npy`` and ``tomostack_small.h5``. These
+scan fixtures are separate from the repository.
 
 Example Usage
 -------------

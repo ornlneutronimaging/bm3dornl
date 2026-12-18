@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from benchmarks.multiscale_threshold import scores, stripe_sites
+from benchmarks.multiscale_threshold import THRESHOLDS, scores, stripe_sites, summarize
 
 
 def test_shared_noise_and_detail_have_separate_scores():
@@ -31,3 +31,18 @@ def test_disc_far_stripes_sit_more_than_64_columns_from_walls():
     near, far = stripe_sites(321)
     assert min(abs(col - wall) for col in near for wall in (40, 280)) == 0
     assert min(abs(col - wall) for col in far for wall in (40, 280)) > 64
+
+
+def test_summary_separates_measured_residuals_from_simulations():
+    rows = [
+        ["head", "500", "0", str(t), "0", "0", "0", "0", "0", "1"] for t in THRESHOLDS
+    ]
+    rows.append(["sim", "", "", "3.5", "1", "", "", "0", "1", "0"])
+    assert "Measured" not in summarize(rows)
+    rows.extend(
+        ["10_160_390", "", "", str(t), str(t / 100), "1", "2", "3", "", ""]
+        for t in reversed(THRESHOLDS)
+    )
+    summary = summarize(rows)
+    assert "\nsim |" not in summary
+    assert "10_160_390 | 0.020000 | 0.027000 | 0.030000 | 0.035000" in summary

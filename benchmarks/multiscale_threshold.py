@@ -193,6 +193,16 @@ def summarize(rows):
         f"6.0 vs 3.5 summed RMSE delta: head@5000 (4 cases) = {head_hi_diff:+.6f}, "
         f"other 20 cases = {other_diff:+.6f}, all 24 = {head_hi_diff + other_diff:+.6f}"
     )
+    measured = defaultdict(dict)
+    for row in rows:
+        if row[8] == "":
+            measured[row[0]][float(row[3])] = float(row[4])
+    if measured:
+        lines.append("\nMeasured stripe residual RMS by threshold")
+        lines.append("slice_start_single | " + " | ".join(map(str, THRESHOLDS)))
+        for label, residuals in measured.items():
+            values = " | ".join(f"{residuals[t]:.6f}" for t in THRESHOLDS)
+            lines.append(f"{label} | {values}")
     return "\n".join(lines)
 
 
