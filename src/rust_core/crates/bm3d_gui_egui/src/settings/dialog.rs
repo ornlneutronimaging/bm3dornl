@@ -101,6 +101,10 @@ impl App {
 
     pub(crate) fn save_parameters(&mut self) {
         if self.can_start_job() && !self.saving_blocked() {
+            if let Some(message) = self.bm3d_params.validation_error(None) {
+                self.error = Some(ErrorNotice::new("Cannot save settings.", message));
+                return;
+            }
             self.begin_settings(Some(Settings::capture(
                 &self.bm3d_params,
                 self.detector,

@@ -424,6 +424,32 @@ mod tests {
     }
 
     #[test]
+    fn rejected_sigma_blocks_settings_save_until_valid_settings_load() {
+        let mut app = crate::App::default();
+        app.setup_volume(crate::Volume3D::from_input(Array3::zeros((5, 5, 5))));
+        app.bm3d_params.volumetric = true;
+        app.bm3d_params.expert = true;
+        app.bm3d_params.volume_options.sigma = Some(2.0);
+        let settings = crate::settings::Settings::capture(&app.bm3d_params, app.detector, None);
+        app.bm3d_params.volume_options.sigma = Some(3.0);
+        edit_parameter(&mut app, Role::CheckBox, "Sigma", "-1", &Start::Enter);
+        let message = app.bm3d_params.validation_error(None).unwrap();
+        app.save_parameters();
+        assert!(app.settings_job.is_none());
+        assert_eq!(
+            app.error,
+            Some(crate::ErrorNotice::new("Cannot save settings.", message))
+        );
+        app.install_settings(settings).unwrap();
+        assert_eq!(app.bm3d_params.volume_options.sigma, Some(2.0));
+        assert!(
+            app.bm3d_params
+                .validation_error(app.volume.as_ref())
+                .is_none()
+        );
+    }
+
+    #[test]
     fn sigma_overflow_points_to_the_parameter() {
         let mut app = crate::App::default();
         let mut data = Array3::zeros((5, 5, 5));

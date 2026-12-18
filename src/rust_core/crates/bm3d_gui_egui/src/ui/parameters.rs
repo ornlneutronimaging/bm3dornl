@@ -123,6 +123,11 @@ fn parse_slider_value(text: &str) -> Option<f64> {
 }
 
 impl Bm3dParameters {
+    pub(crate) fn set_volume_options(&mut self, options: Bm4dOptions<f32>) {
+        self.volume_options = options;
+        self.invalid_sigma = false;
+    }
+
     #[cfg(test)]
     pub(crate) fn expand_controls(&mut self, open: bool) {
         self.show_advanced = open;
