@@ -629,6 +629,22 @@ def test_memmap_input_and_output_match_in_memory(tmp_path, precision):
         bm4d_denoise(np.asarray(alias), out=target, **options)
 
 
+def test_private_memmap_input_keeps_unsaved_edits(tmp_path):
+    path = tmp_path / "input.dat"
+    shape = (48, 64, 64)
+    rng = np.random.default_rng(12)
+    rng.normal(0.5, 0.05, shape).astype(np.float32).tofile(path)
+    source = np.memmap(path, mode="c", dtype=np.float32, shape=shape)
+    # Copy-on-write pages that differ from the file on disk.
+    source[::2] += 0.25
+    edited = np.array(source)
+    out = np.memmap(tmp_path / "out", mode="w+", dtype=np.float32, shape=shape)
+    options = dict(sigma=0.05, search_window=3, max_matches=4, slab_depth=2)
+    expected = bm4d_denoise(edited, **options)
+    np.testing.assert_array_equal(bm4d_denoise(source, out=out, **options), expected)
+    np.testing.assert_array_equal(source, edited)
+
+
 @pytest.mark.parametrize("mode", ["r", "c", "copy"])
 def test_rejects_output_without_a_writable_file_mapping(tmp_path, mode):
     volume = np.full((4, 4, 4), 3, dtype=np.float32)
