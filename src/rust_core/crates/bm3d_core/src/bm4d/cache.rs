@@ -25,12 +25,19 @@ impl<F: Bm3dFloat> CubeCache<F> {
         1 << slots.ilog2()
     }
 
-    pub(super) fn fixed_bytes(size: usize) -> u64 {
+    /// Upper bound on bytes of a cache whose groups hold at most `group` cubes.
+    pub(super) fn retained_bytes(size: usize, group: usize) -> u64 {
         let coefficients = (size as u64)
             .saturating_pow(3)
             .saturating_mul(size_of::<F>() as u64);
+        // Each key keeps the origins of the widest support stored in its slot.
+        let origins = (group.max(4) as u64).saturating_mul(size_of::<Origin>() as u64);
         (Self::slots(size) as u64)
-            .saturating_mul(coefficients.saturating_add(size_of::<Key>() as u64))
+            .saturating_mul(
+                coefficients
+                    .saturating_add(size_of::<Key>() as u64)
+                    .saturating_add(origins),
+            )
             .saturating_add((size as u64).saturating_mul(size_of::<F>() as u64))
     }
 

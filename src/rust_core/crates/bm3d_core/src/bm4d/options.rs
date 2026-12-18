@@ -28,11 +28,20 @@ fn worker_bytes<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     size: usize,
     radius: usize,
+    hard_matches: usize,
 ) -> u64 {
-    let max_matches = config.wiener.max_matches;
-    let caches = if max_matches > 1 {
-        let mut slab = shape;
-        slab[0] = slab[0].min(config.slab_depth);
+    let hard_size = config.hard.cube_size;
+    let wiener_matches = config.wiener.max_matches;
+    // The smaller stage cube admits at least as many origins as the larger one.
+    let window = 2 * radius + 1;
+    let candidates = shape.into_iter().fold(1_usize, |count, extent| {
+        let origins = extent.saturating_sub(hard_size.min(size)).saturating_add(1);
+        count.saturating_mul(window.min(origins))
+    });
+    let group = |matches: usize| 1_usize << candidates.min(matches).max(1).ilog2();
+    let mut slab = shape;
+    slab[0] = slab[0].min(config.slab_depth);
+    let wiener = if wiener_matches > 1 {
         let tile = super::tiling::tile_shape_bound(slab, config.wiener.step_size, size, radius);
         // The Wiener prefix table includes the matching halo and a zero boundary.
         let halo = (2 * radius).saturating_add(size.saturating_sub(1));
@@ -43,34 +52,29 @@ fn worker_bytes<F: Bm3dFloat>(
                     let len = span.saturating_add(halo.saturating_mul(2)).min(extent);
                     bytes.saturating_mul((len as u64).saturating_add(1))
                 });
-        let wiener = super::cache::CubeCache::<F>::fixed_bytes(size)
+        // The noisy and pilot caches.
+        super::cache::CubeCache::<F>::retained_bytes(size, group(wiener_matches))
             .saturating_mul(2)
-            .saturating_add(sums);
-        let hard_size = config.hard.cube_size;
-        let tile = super::tiling::tile_shape_bound(slab, config.hard.step_size, hard_size, radius);
-        let hard = super::cache::CubeCache::<F>::fixed_bytes(hard_size).saturating_add(
-            super::matching::TilePrethreshold::<F>::estimated_bytes(tile, shape, radius, hard_size),
-        );
-        hard.max(wiener)
+            .saturating_add(sums)
     } else {
         0
     };
-    // The smaller stage cube admits at least as many origins as the larger one.
-    let window = 2 * radius + 1;
-    let candidates = shape.into_iter().fold(1_usize, |count, extent| {
-        let origins = extent
-            .saturating_sub(config.hard.cube_size)
-            .saturating_add(1);
-        count.saturating_mul(window.min(origins))
-    });
-    let group = 1_u64 << candidates.min(max_matches).max(1).ilog2();
+    let hard = if hard_matches > 1 {
+        let tile = super::tiling::tile_shape_bound(slab, config.hard.step_size, hard_size, radius);
+        super::cache::CubeCache::<F>::retained_bytes(hard_size, group(hard_matches)).saturating_add(
+            super::matching::TilePrethreshold::<F>::estimated_bytes(tile, shape, radius, hard_size),
+        )
+    } else {
+        0
+    };
+    let group = group(wiener_matches.max(hard_matches)) as u64;
     let square = group.saturating_mul(group);
     // Haar bases for all powers of two through the largest group stay live.
     let bases = square
         .saturating_add(square / 3)
         .saturating_mul(size_of::<F>() as u64);
     let cubes = group
-        .saturating_mul((size as u64).saturating_pow(3))
+        .saturating_mul((size.max(hard_size) as u64).saturating_pow(3))
         .saturating_mul(size_of::<F>() as u64);
     let covariance = if config.sigma == F::zero() && size >= 4 {
         square.saturating_mul(size_of::<f64>() as u64)
@@ -78,104 +82,245 @@ fn worker_bytes<F: Bm3dFloat>(
         0
     };
     // The noisy group and inverse scratch share the peak with either covariance or pilot.
-    caches
+    hard.max(wiener)
         .saturating_add(bases)
         .saturating_add(cubes.saturating_mul(2))
         .saturating_add(covariance.max(cubes))
 }
 
+// Freed buffers the allocator keeps, as a share of live buffers.
+const RETENTION_PERCENT: u64 = 20;
+
+/// Live heap bytes of each phase of one streamed run, excluding the input and output stores.
+#[derive(Debug, Default)]
+struct Phases {
+    /// Noise profile estimation.
+    noise: u64,
+    /// Reduction of the input to the 2x binned volume.
+    binning: u64,
+    /// Filtering of the binned volume in memory.
+    level: u64,
+    /// Full-resolution slabs.
+    full: u64,
+}
+
+impl Phases {
+    fn peak(&self) -> u64 {
+        self.noise.max(self.binning).max(self.level).max(self.full)
+    }
+}
+
+fn stream_peak<F: Bm3dFloat>(
+    config: &Bm4dConfig<F>,
+    adaptation: Bm4dAdaptation,
+    shape: [usize; 3],
+    threads: usize,
+) -> u64 {
+    phases(config, adaptation, shape, threads).peak()
+}
+
+fn phases<F: Bm3dFloat>(
+    config: &Bm4dConfig<F>,
+    adaptation: Bm4dAdaptation,
+    [depth, rows, cols]: [usize; 3],
+    threads: usize,
+) -> Phases {
+    let bytes = |d: usize, r: usize, c: usize| {
+        (d as u64)
+            .saturating_mul(r as u64)
+            .saturating_mul(c as u64)
+            .saturating_mul(size_of::<F>() as u64)
+    };
+    let plane = bytes(1, rows, cols);
+    let planes = |count: usize| plane.saturating_mul(count as u64);
+    let multiscale = super::reference::multiscale_applies(config, adaptation, (depth, rows, cols));
+    let slab = config.slab_depth.min(depth);
+    let estimated = config.sigma == F::zero();
+    let hard_size = config.hard.cube_size;
+    let mut size = config.wiener.cube_size;
+    let mut hard_matches = config.hard.max_matches;
+    // Effective search windows; a level with a binned guide searches narrower.
+    let narrow = estimated && multiscale && adaptation.narrow_search;
+    let window = |stage: &super::Bm4dStageParams<F>| {
+        if narrow {
+            stage.search_window.min(super::FINE_SEARCH_WINDOW)
+        } else {
+            stage.search_window
+        }
+    };
+    let (hard_window, wiener_window) = (window(&config.hard), window(&config.wiener));
+    if estimated {
+        if adaptation.escalate_wiener_cube_size && config.detail != 1.0 {
+            size = size.max(5);
+        }
+        if adaptation.escalate_max_matches {
+            hard_matches = hard_matches.max(32);
+        }
+    }
+    let radius = (hard_window / 2).max(wiener_window / 2);
+    // Each stage reads its search halo on both sides of the planes it filters.
+    let halo = |window: usize, cube: usize| (window / 2 * 2).saturating_add(cube.saturating_sub(1));
+    let (hard_halo, wiener_halo) = (halo(hard_window, hard_size), halo(wiener_window, size));
+    let pilot = slab
+        .saturating_add(wiener_halo)
+        .saturating_mul(2)
+        .min(depth);
+    let input = slab
+        .saturating_add(hard_halo.max(wiener_halo).saturating_mul(2))
+        .min(depth);
+    let batch = super::tiling::batch_voxel_bound(
+        [slab, rows, cols],
+        config.wiener.step_size,
+        size,
+        radius,
+        threads,
+    );
+    let accumulators = batch.saturating_mul(size_of::<(F, F)>() as u64);
+    let shape = [depth, rows, cols];
+    let mixed = config.detail > 0. && config.detail < 1.;
+    let worker_depth = if mixed && multiscale {
+        super::pyramid::max_pass_depth(depth, slab)
+    } else {
+        slab
+    };
+    let workers = super::tiling::active_workers(
+        shape,
+        worker_depth,
+        config.hard.step_size,
+        config.hard.cube_size,
+        radius,
+        threads,
+    );
+    let scratch =
+        worker_bytes(shape, config, size, radius, hard_matches).saturating_mul(workers as u64);
+    // A reader that converts dtype or layout holds a second copy until the stage starts.
+    let stage = planes(input).saturating_add(
+        planes(input).max(
+            planes(slab)
+                .saturating_add(accumulators)
+                .saturating_add(scratch),
+        ),
+    );
+    let (retained, recompose) = if multiscale && config.detail < 1.0 {
+        let pass = super::pyramid::max_pass_depth(depth, slab);
+        // The slab joined with up to two held planes, the result and its correction.
+        let push = slab
+            .saturating_add(2)
+            .saturating_add(pass.saturating_mul(2));
+        (bytes(depth / 2, rows / 2, cols / 2), planes(push))
+    } else {
+        (0, 0)
+    };
+    // Paired column weights and means on the four-voxel grid, one set per detail endpoint.
+    let columns = if multiscale && adaptation.binned_levels >= 2 {
+        bytes(depth / 4, rows / 4, cols / 4).saturating_mul(2 + 2 * u64::from(mixed))
+    } else {
+        0
+    };
+    let (noise, kept) = if estimated {
+        let sizes = [hard_size, size, config.wiener.cube_size];
+        super::noise::NoiseProfile::<F>::estimated_bytes((depth, rows, cols), slab, &sizes, threads)
+    } else {
+        (0, bytes(depth, 3, 1))
+    };
+    // Correlated noise keeps a pair table for each stage of each filter.
+    let pairs = if estimated {
+        let pair = |stage: &super::Bm4dStageParams<F>, cube_size, search_window, max_matches| {
+            super::reference::PairCorrelation::estimated_bytes(&super::Bm4dStageParams {
+                cube_size,
+                search_window,
+                max_matches,
+                ..*stage
+            })
+        };
+        let wiener_matches = config.wiener.max_matches;
+        pair(&config.hard, hard_size, hard_window, hard_matches)
+            .saturating_add(pair(&config.wiener, size, wiener_window, wiener_matches))
+            .saturating_mul(1 + u64::from(mixed))
+    } else {
+        0
+    };
+    // The finer filter of a mixed run builds its tables before the binned level.
+    let early = if mixed { pairs / 2 } else { 0 };
+    let noise = noise.saturating_add(early);
+    let kept = kept.saturating_add(early);
+    let mut fine = kept
+        .saturating_add(pairs - early)
+        .saturating_add(planes(pilot))
+        .saturating_add(retained)
+        .saturating_add(columns)
+        .saturating_add(stage.max(recompose));
+    if mixed {
+        fine = fine.saturating_add(planes(pilot.saturating_add(slab)));
+    }
+    if !multiscale {
+        return Phases {
+            noise,
+            full: fine,
+            ..Phases::default()
+        };
+    }
+    let half = [depth / 2, rows / 2, cols / 2];
+    let binned = bytes(half[0], half[1], half[2]);
+    let chunk = (slab / 2).max(1).saturating_mul(2).min(depth / 2 * 2);
+    // Each binned chunk is read, possibly converted, and reduced into the binned volume.
+    let binning = kept.saturating_add(binned).saturating_add(
+        planes(chunk)
+            .saturating_mul(2)
+            .saturating_add(planes(chunk) / 8),
+    );
+    let guide = Bm4dConfig {
+        detail: 0.0,
+        ..*config
+    };
+    // The binned input and its estimate stay live while the binned level runs in memory.
+    let level = stream_peak(&guide, adaptation.for_binned_level(), half, threads)
+        .max(columns.saturating_add(binned / 8));
+    Phases {
+        noise,
+        binning,
+        level: kept
+            .saturating_add(binned.saturating_mul(2))
+            .saturating_add(level),
+        full: fine,
+    }
+}
+
 impl<F: Bm3dFloat> Bm4dOptions<F> {
-    /// Estimate peak bytes for streaming, including an optional in-memory destination.
+    /// Estimate the additional RAM of streaming, including an optional in-memory destination.
     ///
-    /// The measured streaming budget is 121% of the working volume. Wide slabs
-    /// may need more for overlapping inputs, accumulation, caches and group transforms.
-    /// Thread count, page residency and noise adaptation affect actual use.
+    /// Counts live slab, binned-level, accumulator and per-worker buffers plus 20% for
+    /// freed buffers the allocator keeps. Excludes memory already in use and mapped files.
     pub fn estimated_peak_bytes(self, shape: [usize; 3], resident_output: bool) -> u64 {
         self.peak_for_threads(shape, resident_output, rayon::current_num_threads())
     }
 
-    fn peak_for_threads(
-        self,
-        [depth, rows, cols]: [usize; 3],
-        resident_output: bool,
-        threads: usize,
-    ) -> u64 {
-        let (config, adaptation) = self.resolve();
-        let plane = (rows as u64)
-            .saturating_mul(cols as u64)
-            .saturating_mul(size_of::<F>() as u64);
-        let bytes = plane.saturating_mul(depth as u64);
-        if bytes > isize::MAX as u64 {
+    fn peak_for_threads(self, shape: [usize; 3], resident_output: bool, threads: usize) -> u64 {
+        let buffers = self.buffer_bytes(shape, threads);
+        if buffers == u64::MAX {
             return u64::MAX;
         }
-        let multiscale =
-            super::reference::multiscale_applies(&config, adaptation, (depth, rows, cols));
-        let budget = (u128::from(bytes) * 121)
-            .div_ceil(100)
-            .min(u128::from(u64::MAX)) as u64;
-        let slab = config.slab_depth.min(depth);
-        let mut size = config.wiener.cube_size;
-        let mut radius = config.wiener.search_window / 2;
-        if config.sigma == F::zero() {
-            if adaptation.escalate_wiener_cube_size && self.detail != 1.0 {
-                size = size.max(5);
-            }
-            if multiscale && adaptation.narrow_search {
-                radius = radius.min(super::FINE_SEARCH_WINDOW / 2);
-            }
-        }
-        let halo = config
-            .wiener
-            .search_window
-            .saturating_sub(1)
-            .saturating_add(size.saturating_sub(1));
-        let pilot = slab.saturating_add(halo).saturating_mul(2).min(depth);
-        let input = slab.saturating_add(halo.saturating_mul(2)).min(depth);
-        let work = pilot.saturating_add(input).saturating_add(slab);
-        let batch = super::tiling::batch_voxel_bound(
-            [slab, rows, cols],
-            config.wiener.step_size,
-            size,
-            radius,
-            threads,
-        );
-        let accumulators = batch.saturating_mul(size_of::<(F, F)>() as u64);
-        let shape = [depth, rows, cols];
-        let mixed = self.detail > 0. && self.detail < 1.;
-        let worker_depth = if mixed && multiscale {
-            super::pyramid::max_pass_depth(depth, slab)
-        } else {
-            slab
-        };
-        let workers = super::tiling::active_workers(
-            shape,
-            worker_depth,
-            config.hard.step_size,
-            config.hard.cube_size,
-            radius,
-            threads,
-        );
-        let scratch = worker_bytes(shape, &config, size, radius).saturating_mul(workers as u64);
-        let correction = if multiscale && self.detail < 1.0 {
-            (depth / 2 * (rows / 2) * (cols / 2) * size_of::<F>()) as u64
-        } else {
-            0
-        };
-        let mut peak = budget.max(
-            plane
-                .saturating_mul(work as u64)
-                .saturating_add(accumulators)
-                .saturating_add(scratch)
-                .saturating_add(correction),
-        );
-        if mixed {
-            peak = peak.saturating_add(plane.saturating_mul(pilot.saturating_add(slab) as u64));
-        }
+        let peak = buffers.saturating_add(buffers / 100 * RETENTION_PERCENT);
         if resident_output {
-            peak.saturating_add(bytes)
+            let volume = shape.iter().fold(size_of::<F>() as u64, |bytes, &extent| {
+                bytes.saturating_mul(extent as u64)
+            });
+            peak.saturating_add(volume)
         } else {
             peak
         }
+    }
+
+    fn buffer_bytes(self, [depth, rows, cols]: [usize; 3], threads: usize) -> u64 {
+        let (config, adaptation) = self.resolve();
+        let bytes = (rows as u64)
+            .saturating_mul(cols as u64)
+            .saturating_mul(size_of::<F>() as u64)
+            .saturating_mul(depth as u64);
+        if bytes > isize::MAX as u64 {
+            return u64::MAX;
+        }
+        stream_peak(&config, adaptation, [depth, rows, cols], threads)
     }
 
     /// Resolve the stage parameters and automatic noise policy.
@@ -205,6 +350,7 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Bm4dStageParams;
     use super::*;
 
     #[test]
@@ -217,10 +363,10 @@ mod tests {
             slab_depth: Some(24),
             ..Default::default()
         };
-        let peak = options.peak_for_threads([24; 3], false, 1);
+        let peak = options.buffer_bytes([24; 3], 1);
         assert!((10 << 20..11 << 20).contains(&peak));
         options.max_matches = Some(1);
-        assert!(options.peak_for_threads([24; 3], false, 1) < 1 << 20);
+        assert!(options.buffer_bytes([24; 3], 1) < 1 << 20);
     }
 
     #[test]
@@ -230,7 +376,7 @@ mod tests {
             ..Default::default()
         };
         // Nine tiles per z block. The 33-plane final range spans two blocks.
-        let peak = |depth, threads| options.peak_for_threads([depth, 128, 128], false, threads);
+        let peak = |depth, threads| options.buffer_bytes([depth, 128, 128], threads);
         assert!(peak(64, 18) > peak(64, 9));
         assert_eq!(peak(64, 18), peak(64, 32));
         assert_eq!(peak(63, 18), peak(63, 9));
@@ -243,13 +389,15 @@ mod tests {
             sigma: Some(1.0),
             ..Default::default()
         };
-        let one = options.peak_for_threads([32; 3], false, 1);
+        // A supplied sigma keeps only the per-plane SDs: three copies of 32 values.
+        let kept = 3 * 32 * 4;
+        let one = options.buffer_bytes([32; 3], 1);
         assert!(one >= 640 * 1024 + (2 << 20));
-        let two = options.peak_for_threads([32; 3], false, 2);
-        assert_eq!(two, 2 * one - 640 * 1024);
-        assert_eq!(two, options.peak_for_threads([32; 3], false, 8));
+        let two = options.buffer_bytes([32; 3], 2);
+        assert_eq!(two, 2 * one - 640 * 1024 - kept);
+        assert_eq!(two, options.buffer_bytes([32; 3], 8));
         options.max_matches = Some(1);
-        assert!(options.peak_for_threads([32; 3], false, 1) < 1 << 20);
+        assert!(options.buffer_bytes([32; 3], 1) < 1 << 20);
     }
 
     #[test]
@@ -260,11 +408,31 @@ mod tests {
             max_matches: Some(8192),
             ..Default::default()
         };
-        let large = options.peak_for_threads([64; 3], false, 1);
+        let large = options.buffer_bytes([64; 3], 1);
         assert!(large >= (8192 * 8192 + 4096 * 4096) * 4);
         options.max_matches = Some(usize::MAX);
-        assert_eq!(large, options.peak_for_threads([64; 3], false, 1));
-        assert!(options.peak_for_threads([4; 3], false, 8) < 4 << 20);
+        assert_eq!(large, options.buffer_bytes([64; 3], 1));
+        assert!(options.buffer_bytes([4; 3], 8) < 4 << 20);
+    }
+
+    #[test]
+    fn cache_keys_keep_the_origins_of_full_groups() {
+        let (config, _) = Bm4dOptions::<f32> {
+            sigma: Some(1.0),
+            ..Default::default()
+        }
+        .resolve();
+        let wide = Bm4dConfig {
+            wiener: Bm4dStageParams {
+                max_matches: 64,
+                ..config.wiener
+            },
+            ..config
+        };
+        let shape = [64, 128, 128];
+        // Both Wiener caches of 4096 keys gain 32 origins of three indices each.
+        let gained = worker_bytes(shape, &wide, 4, 5, 16) - worker_bytes(shape, &config, 4, 5, 16);
+        assert!(gained >= 2 * 4096 * 32 * 24);
     }
 
     #[test]
@@ -273,52 +441,103 @@ mod tests {
             sigma: Some(1.0),
             ..Default::default()
         };
-        let scratch = worker_bytes([32; 3], &options.resolve().0, 4, 5);
+        let scratch = worker_bytes([32; 3], &options.resolve().0, 4, 5, 16);
         assert_eq!(
-            options.peak_for_threads([32; 3], false, 1),
-            640 * 1024 + scratch
+            options.buffer_bytes([32; 3], 1),
+            640 * 1024 + 3 * 32 * 4 + scratch
         );
         let bytes = 32 * 512 * 512 * 4;
-        let peak = options.peak_for_threads([32, 512, 512], false, 1);
+        let peak = options.buffer_bytes([32, 512, 512], 1);
         assert!(peak >= 3 * bytes + 4 * 24 * 48 * 48 * 8);
         assert!(peak < 4 * bytes);
     }
 
-    #[test]
-    fn peak_includes_only_the_retained_coarse_correction() {
-        let mut options = Bm4dOptions::<f32>::default();
-        let shape = [32, 128, 128];
-        let fine = 10 * 1024 * 1024;
-        let correction = 16 * 64 * 64 * 4;
-        let scratch = |opts: Bm4dOptions<f32>, size, radius| {
-            8 * worker_bytes(shape, &opts.resolve().0, size, radius)
-        };
-        assert_eq!(
-            options.peak_for_threads(shape, false, 8),
-            fine + correction + scratch(options, 5, 3)
-        );
-        options.detail = 1.0;
-        assert_eq!(
-            options.peak_for_threads(shape, false, 8),
-            fine + scratch(options, 4, 3)
-        );
-        options.detail = 0.0;
-        options.sigma = Some(0.1);
-        assert_eq!(
-            options.peak_for_threads(shape, false, 8),
-            fine + scratch(options, 4, 5)
-        );
+    fn default_phases<F: Bm3dFloat>(
+        options: Bm4dOptions<F>,
+        shape: [usize; 3],
+        threads: usize,
+    ) -> Phases {
+        let (config, adaptation) = options.resolve();
+        phases(&config, adaptation, shape, threads)
     }
 
     #[test]
-    fn peak_includes_overlap_and_resident_output() {
+    fn only_detail_below_one_keeps_the_coarse_correction() {
+        let mut options = Bm4dOptions::<f32>::default();
+        let shape = [32, 128, 128];
+        let correction = 16 * 64 * 64 * 4;
+        let smooth = default_phases(options, shape, 8).full;
+        options.detail = 1.0;
+        assert!(smooth >= default_phases(options, shape, 8).full + correction);
+        options.detail = 0.0;
+        options.sigma = Some(0.1);
+        let fine = 10 * 1024 * 1024;
+        let scratch = 8 * worker_bytes(shape, &options.resolve().0, 4, 5, 16);
+        assert_eq!(options.buffer_bytes(shape, 8), fine + 3 * 32 * 4 + scratch);
+    }
+
+    #[test]
+    fn noise_estimation_counts_sampled_cube_coefficients() {
+        let shape = [64, 256, 256];
+        // Sixteen slabs of 4096 blocks, 64 coefficients each.
+        let coefficients = 16 * 4096 * 64 * 8;
+        let noise = default_phases(Bm4dOptions::<f32>::default(), shape, 1).noise;
+        assert!(noise >= coefficients + 16 * 4096 * 64);
+        let supplied = Bm4dOptions::<f32> {
+            sigma: Some(0.1),
+            ..Default::default()
+        };
+        assert_eq!(default_phases(supplied, shape, 1).noise, 0);
+    }
+
+    #[test]
+    fn halo_follows_the_narrowed_search_window() {
+        let shape = [512; 3];
+        let full = |search_window| {
+            let options = Bm4dOptions::<f32> {
+                search_window,
+                ..Default::default()
+            };
+            default_phases(options, shape, 4).full
+        };
+        assert_eq!(full(None), full(Some(7)));
+        assert!(full(None) < full(Some(11)));
+    }
+
+    #[test]
+    fn mixed_detail_allocates_its_pilot_after_binning() {
+        let shape = [64, 256, 256];
+        let binning = |detail| {
+            let options = Bm4dOptions::<f32> {
+                detail,
+                ..Default::default()
+            };
+            default_phases(options, shape, 4).binning
+        };
+        // Only the finer filter's pair tables precede binning, not its 82-plane pilot.
+        assert!(binning(0.5) - binning(0.0) < 1 << 20);
+    }
+
+    #[test]
+    fn deep_volumes_peak_while_the_binned_level_runs() {
         let shape = [2048, 256, 256];
         let mib = 1 << 20;
-        let estimate = Bm4dOptions::<f32>::default().peak_for_threads(shape, false, 32);
-        assert!((619 * mib..620 * mib).contains(&estimate));
+        let binned = 64 * mib;
+        let options = Bm4dOptions::<f32>::default();
+        // The binned input and its estimate outweigh the full-resolution slabs.
+        let level = default_phases(options, shape, 1);
+        assert_eq!(level.peak(), level.level);
+        assert!(level.level > 2 * binned && level.level < 3 * binned);
+        let serial = options.buffer_bytes(shape, 1);
+        let estimate = options.buffer_bytes(shape, 32);
+        assert!(estimate > serial);
         assert_eq!(
-            Bm4dOptions::<f32>::default().peak_for_threads(shape, true, 32),
-            estimate + 512 * mib
+            options.peak_for_threads(shape, false, 32),
+            estimate + estimate / 100 * 20
+        );
+        assert_eq!(
+            options.peak_for_threads(shape, true, 32),
+            options.peak_for_threads(shape, false, 32) + 512 * mib
         );
         let wide = [32, 2048, 2048];
         let mut options = Bm4dOptions::<f32>::default();
@@ -330,10 +549,41 @@ mod tests {
             options.estimated_peak_bytes([usize::MAX; 3], true),
             u64::MAX
         );
+        let double = Bm4dOptions::<f64>::default().buffer_bytes(shape, 32);
+        assert!(double > 4 * binned && double < 2 * estimate);
+    }
+
+    #[test]
+    fn resident_output_saturates_for_degenerate_shapes() {
+        let options = Bm4dOptions::<f32>::default();
+        let shape = [usize::MAX, 2, 0];
         assert_eq!(
-            Bm4dOptions::<f64>::default().peak_for_threads(shape, false, 32),
-            1_299_227_608
+            options.peak_for_threads(shape, true, 4),
+            options.peak_for_threads(shape, false, 4)
         );
+    }
+
+    #[test]
+    fn one_slab_holds_the_pilot_input_and_a_converted_copy() {
+        let shape = [512; 3];
+        let bytes = 512 * 512 * 512 * 4;
+        let options = Bm4dOptions::<f32> {
+            slab_depth: Some(512),
+            ..Default::default()
+        };
+        let peak = options.buffer_bytes(shape, 4);
+        assert!(peak >= 4 * bytes && peak < 6 * bytes);
+    }
+
+    #[test]
+    fn small_volumes_count_one_worker_without_process_overhead() {
+        let options = Bm4dOptions::<f64>::default();
+        let one = options.buffer_bytes([8, 9, 10], 1);
+        let (config, _) = options.resolve();
+        let worker = worker_bytes([8, 9, 10], &config, 5, 5, 32);
+        // Beyond the worker: slab planes and the pair tables of both stages.
+        assert!(one >= worker && one < worker + (2 << 20));
+        assert_eq!(options.buffer_bytes([8, 9, 10], 32), one);
     }
 
     #[test]

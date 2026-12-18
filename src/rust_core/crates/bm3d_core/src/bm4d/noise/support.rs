@@ -190,6 +190,21 @@ fn enclosed_or_linear(at: impl Fn(usize) -> u8, level: u8, inner: usize) -> bool
 }
 
 impl NoiseSamples {
+    /// Bytes recorded per sampled 4x4x4 cube in vectors filled by pushes.
+    pub(super) fn record_bytes() -> usize {
+        size_of::<Option<FlatCube>>() + size_of::<bool>() + 64 + 6 * size_of::<[f64; 4]>()
+    }
+
+    /// Upper bound on bytes of the step offsets and jump analysis of one sampled cube.
+    pub(super) fn analysis_bytes() -> usize {
+        // A flat cube keeps fewer than 32 offsets. The analysis splits and copies them,
+        // and vectors filled by pushes can hold twice their length.
+        let steps = 32 * size_of::<(f64, usize)>();
+        // Four per-cube lists of indices or references, and one flag.
+        let lists = 4 * size_of::<usize>();
+        steps + 4 * 32 * size_of::<f64>() + 2 * lists + 1
+    }
+
     // A gap wider than the combined within-material spreads separates two intensity bands.
     pub(super) fn edge_axes(&mut self, cube: &[f64], lo: f64, hi: f64) -> [bool; 3] {
         let mid = 0.5 * lo + 0.5 * hi;
