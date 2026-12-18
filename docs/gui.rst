@@ -62,8 +62,8 @@ restore the input file's orientation.
 Error logs and crash reports
 ----------------------------
 
-In the top bar, open **Diagnostics** and select **Save error logs and crash
-reports**. This shared setting starts off and persists across launches.
+In the top bar, open **Diagnostics** and choose **On** under **Save error
+logs and crash reports**. This shared setting starts off and persists across launches.
 If the menu says recording is off here, choose **Start in this window**.
 Reproduce the problem, then choose **Diagnostics** → **Open log folder**.
 

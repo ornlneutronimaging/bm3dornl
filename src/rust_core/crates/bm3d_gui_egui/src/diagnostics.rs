@@ -137,7 +137,7 @@ impl Diagnostics {
         // Revocation waits for active writes. A panic must never wait for a lock.
         marker.try_lock_shared()?;
         let locked = Handle::from_file(marker)?;
-        let current = self.opted_in() && locked == Handle::from_path(self.marker())?;
+        let current = self.active() && locked == Handle::from_path(self.marker())?;
         Ok(current.then_some(locked))
     }
 
@@ -262,17 +262,25 @@ impl Diagnostics {
     }
 
     fn preference_ui(&self, ui: &mut egui::Ui) {
-        let mut shared = self.opted_in();
-        if ui
-            .checkbox(&mut shared, "Save error logs and crash reports")
-            .changed()
-        {
+        let shared = self.opted_in();
+        ui.label("Save error logs and crash reports");
+        let mut choice = None;
+        // Another window can change the setting between drawing and clicking.
+        ui.horizontal(|ui| {
+            if ui.radio(!shared, "Off").clicked() {
+                choice = Some(false);
+            }
+            if ui.radio(shared, "On").clicked() {
+                choice = Some(true);
+            }
+        });
+        if let Some(enabled) = choice {
             *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            if self.set_enabled(shared).is_err() {
-                self.warn(if shared {
+            if self.set_enabled(enabled).is_err() {
+                self.warn(if enabled {
                     "Could not save the setting. Check folder permissions."
                 } else {
-                    "Off in this window only. Check folder permissions and clear the checkbox again."
+                    "Off in this window only. Check folder permissions and choose Off again."
                 });
             }
         } else if shared && !self.enabled.load(Ordering::Acquire) {
@@ -282,7 +290,7 @@ impl Diagnostics {
                 self.start_session("Diagnostics enabled in this window");
             }
         }
-        ui.small("Clear the checkbox to stop recording in all windows.");
+        ui.small("Off stops recording in all windows.");
     }
 
     fn open_folder(&'static self, folder: PathBuf) {

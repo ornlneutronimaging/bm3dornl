@@ -23,9 +23,6 @@ fn inactive_window_can_revoke_shared_recording_in_one_click() {
     let temp = tempfile::tempdir().unwrap();
     let inactive = Diagnostics::load(temp.path().to_owned());
     let other = Diagnostics::load(temp.path().to_owned());
-    other.set_enabled(true).unwrap();
-    assert!(!inactive.active());
-
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let frame = |events| {
@@ -37,13 +34,16 @@ fn inactive_window_can_revoke_shared_recording_in_one_click() {
         output.textures_delta.clear();
         output.platform_output.accesskit_update.unwrap()
     };
-    let click = |role, label| {
+    let click = |role, label, concurrent_off| {
         let tree = frame(vec![]);
         let (id, _) = tree
             .nodes
             .iter()
             .find(|(_, node)| node.role() == role && node.label() == Some(label))
             .unwrap();
+        if concurrent_off {
+            other.set_enabled(false).unwrap();
+        }
         frame(vec![Event::AccessKitActionRequest(
             accesskit::ActionRequest {
                 action: accesskit::Action::Click,
@@ -53,15 +53,37 @@ fn inactive_window_can_revoke_shared_recording_in_one_click() {
             },
         )]);
     };
-    click(Role::CheckBox, "Save error logs and crash reports");
-    assert!(!other.active());
-    assert!(!inactive.opted_in());
-    assert!(inactive.log.lock().unwrap().is_none());
+    for concurrent_off in [false, true] {
+        other.set_enabled(true).unwrap();
+        assert!(!inactive.active());
+        click(Role::RadioButton, "Off", concurrent_off);
+        assert!(!other.active());
+        assert!(!inactive.opted_in());
+        assert!(inactive.log.lock().unwrap().is_none());
+    }
 
     other.set_enabled(true).unwrap();
-    click(Role::Button, "Start in this window");
+    click(Role::Button, "Start in this window", false);
     assert!(inactive.active());
     assert!(inactive.log.lock().unwrap().is_some());
+    click(Role::RadioButton, "Off", false);
+    assert!(!inactive.active());
+    click(Role::RadioButton, "On", false);
+    assert!(inactive.active());
+}
+
+#[test]
+fn local_opt_out_blocks_a_pending_report_on_a_fresh_marker() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = Diagnostics::load(temp.path().to_owned());
+    let other = Diagnostics::load(temp.path().to_owned());
+    local.set_enabled(true).unwrap();
+    assert!(local.active());
+    local.set_enabled(false).unwrap();
+    other.set_enabled(true).unwrap();
+    let marker = File::open(local.marker()).unwrap();
+    assert!(local.lock_for_recording(marker).unwrap().is_none());
+    assert!(other.recording_permit().unwrap().is_some());
 }
 
 #[test]
