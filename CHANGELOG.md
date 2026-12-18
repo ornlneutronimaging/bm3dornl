@@ -4,6 +4,8 @@
 
 ### Added
 
+- The GUI can adjust Original and Processed contrast separately, save float TIFF slices with their original names, and orient TIFF input with `--detector`.
+
 - Windows x64 and ARM64 users can install BM3DORNL for their account without
   administrator rights, launch it from Start and remove it from Installed apps.
 - C and C++ programs can filter strided sinograms and stacks in float32 or

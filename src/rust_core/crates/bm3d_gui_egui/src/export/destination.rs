@@ -8,7 +8,7 @@ use tempfile::{Builder, NamedTempFile, TempPath};
 
 /// Request to save a volume at the selected destination.
 pub struct SaveRequest {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     replace: Option<Handle>,
     pub(super) data_type: SaveDataType,
     pub(super) format: SaveFormat,
@@ -52,6 +52,9 @@ impl SaveRequest {
         hdf5_dataset_path: String,
     ) -> Result<Self, String> {
         let replace = match path.symlink_metadata() {
+            Ok(_) if format == SaveFormat::Sequence => {
+                return Err("Choose a new folder name. TIFF sequences cannot replace existing folders or files.".into());
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(format!("Cannot inspect the export destination. {error}")),
             Ok(meta) if meta.is_symlink() => {
@@ -72,6 +75,44 @@ impl SaveRequest {
             format,
             hdf5_dataset_path,
         })
+    }
+
+    pub(super) fn protect_inputs(&self, original: &crate::data::Volume3D) -> Result<(), String> {
+        if original.source_access == crate::data::SourceAccess::NoSave {
+            return Err(crate::data::UNKNOWN_SOURCES.into());
+        }
+        original.targets.check(&self.path)?;
+        if let Some(selected) = &self.replace {
+            if original.source_access == crate::data::SourceAccess::NewOnly {
+                return Err("Cannot identify every HDF5 source. Choose a new output file.".into());
+            }
+            let id = crate::data::FileId::read(selected.as_file())
+                .map_err(|e| format!("Cannot verify destination. {e}"))?;
+            if original.input_ids.contains(&id) {
+                return Err("Cannot overwrite an input. Choose a new destination.".into());
+            }
+        }
+        for input in original.inputs.iter() {
+            if input == &self.path
+                || (original.sequence && input.parent() == Some(self.path.as_path()))
+            {
+                return Err("Choose a destination separate from the input.".into());
+            }
+            if let Some(selected) = &self.replace {
+                match file_identity(input) {
+                    Ok(current) if current == *selected => {
+                        return Err(
+                            "Cannot overwrite a current input. Choose a new destination.".into(),
+                        );
+                    }
+                    Err(e) if e.kind() != ErrorKind::NotFound => {
+                        return Err(format!("Cannot verify input {}. {e}", input.display()));
+                    }
+                    _ => (),
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn stage(&self) -> Result<Staging, String> {

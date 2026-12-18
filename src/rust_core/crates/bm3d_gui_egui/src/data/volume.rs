@@ -73,6 +73,12 @@ impl AxisMapping {
 pub struct Volume3D {
     /// Raw data stored as f32, shape is [D0, D1, D2]
     data: Arc<Storage>,
+    pub detector: super::Detector,
+    pub sequence: bool,
+    pub(crate) targets: Arc<super::hdf5_sources::TargetNames>,
+    pub(crate) source_access: super::SourceAccess,
+    pub(crate) input_ids: Arc<[super::FileId]>,
+    pub inputs: Arc<[std::path::PathBuf]>,
     pub(crate) bm4d_info: Option<serde_json::Value>,
     intensity_span: Option<f64>,
     /// Current axis mapping
@@ -90,6 +96,12 @@ impl Volume3D {
         let original_shape = [shape[0], shape[1], shape[2]];
         Self {
             data,
+            detector: super::Detector::default(),
+            sequence: false,
+            targets: Arc::default(),
+            source_access: super::SourceAccess::Known,
+            input_ids: Arc::default(),
+            inputs: Arc::default(),
             bm4d_info: None,
             intensity_span: None,
             axis_mapping: AxisMapping::default(),

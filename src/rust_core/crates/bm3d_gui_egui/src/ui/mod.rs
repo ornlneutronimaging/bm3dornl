@@ -20,4 +20,4 @@ pub use histogram::{CompareViewHistogram, SingleViewHistogram};
 pub use parameters::Bm3dParameters;
 pub use save_dialog::SaveDialog;
 pub use slice_view::SliceViewer;
-pub use window_level::WindowLevel;
+pub use window_level::Windows;

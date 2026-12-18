@@ -285,6 +285,11 @@ impl SliceViewer {
         self.current_slice
     }
 
+    #[cfg(test)]
+    pub fn has_cached_texture(&self) -> bool {
+        self.cached_slice_index.is_some()
+    }
+
     /// Refresh the slice when the displayed volume changes.
     pub fn invalidate_texture(&mut self) {
         self.cached_slice_index = None;

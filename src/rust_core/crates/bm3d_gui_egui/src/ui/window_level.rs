@@ -28,6 +28,7 @@ pub(super) fn difference_limit(diff: &Array2<f32>, percent: u8) -> f32 {
 
 /// Window/Level (contrast/brightness) controls.
 /// Controls the display range for image visualization.
+#[derive(Clone)]
 pub struct WindowLevel {
     /// Minimum display value (values below are clipped to black)
     pub min: f32,
@@ -52,7 +53,60 @@ impl Default for WindowLevel {
     }
 }
 
+#[derive(Default)]
+pub struct Windows {
+    pub original: WindowLevel,
+    pub separate: Option<WindowLevel>,
+}
+
+impl Windows {
+    pub fn edit(&mut self, processed: bool) -> &mut WindowLevel {
+        if processed && let Some(window) = &mut self.separate {
+            window
+        } else {
+            &mut self.original
+        }
+    }
+
+    pub fn pair(&self) -> [&WindowLevel; 2] {
+        [
+            &self.original,
+            self.separate.as_ref().unwrap_or(&self.original),
+        ]
+    }
+
+    pub fn limits(&self) -> [(f32, f32); 2] {
+        self.pair().map(|w| (w.min, w.max))
+    }
+
+    pub fn set_linked(&mut self, linked: bool, processed: bool) {
+        if linked {
+            if let Some(window) = self.separate.take()
+                && processed
+            {
+                self.original = window;
+            }
+        } else {
+            self.separate = Some(self.original.clone());
+        }
+    }
+}
+
 impl WindowLevel {
+    pub fn update(&mut self, volume: &crate::data::Volume3D, index: usize) {
+        if let Some(slice) = volume.get_slice(index) {
+            let (min, max) = slice
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), v| {
+                    (min.min(v), max.max(v))
+                });
+            self.set_data_range(min, max);
+        }
+    }
+
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -111,47 +165,53 @@ impl WindowLevel {
     }
 
     /// Return the selected central intensity interval, in percent.
-    pub fn show(&mut self, ui: &mut egui::Ui) -> Option<u8> {
+    pub fn show(&mut self, ui: &mut egui::Ui, name: &str) -> Option<u8> {
         let mut interval = None;
 
         ui.horizontal(|ui| {
             ui.label("Window/Level:")
                 .on_hover_text("Adjust display intensity range (contrast/brightness)");
 
-            // Min slider
-            ui.label("Min:")
+            let min_label = ui
+                .label("Min:")
                 .on_hover_text("Minimum display value. Values below this appear black");
-            let min_response = ui.add(
-                egui::DragValue::new(&mut self.min)
-                    .speed(0.01 * (self.data_max - self.data_min).abs().max(1.0))
-                    .range(self.data_min..=self.max)
-                    .max_decimals(2),
-            );
+            let min_response = ui
+                .add(
+                    egui::DragValue::new(&mut self.min)
+                        .speed(0.01 * (self.data_max - self.data_min).abs().max(1.0))
+                        .range(self.data_min.min(self.max)..=self.max)
+                        .clamp_existing_to_range(false)
+                        .max_decimals(2),
+                )
+                .labelled_by(min_label.id)
+                .accessible_name(format!("{name} window minimum"));
             if min_response.changed() {
                 self.auto_mode = false;
             }
 
             ui.separator();
 
-            // Max slider
-            ui.label("Max:")
+            let max_label = ui
+                .label("Max:")
                 .on_hover_text("Maximum display value. Values above this appear white");
-            let max_response = ui.add(
-                egui::DragValue::new(&mut self.max)
-                    .speed(0.01 * (self.data_max - self.data_min).abs().max(1.0))
-                    .range(self.min..=self.data_max)
-                    .max_decimals(2),
-            );
+            let max_response = ui
+                .add(
+                    egui::DragValue::new(&mut self.max)
+                        .speed(0.01 * (self.data_max - self.data_min).abs().max(1.0))
+                        .range(self.min..=self.data_max.max(self.min))
+                        .clamp_existing_to_range(false)
+                        .max_decimals(2),
+                )
+                .labelled_by(max_label.id)
+                .accessible_name(format!("{name} window maximum"));
             if max_response.changed() {
                 self.auto_mode = false;
             }
 
             ui.separator();
 
-            // Auto button
-            let auto_text = if self.auto_mode { "Auto ✓" } else { "Auto" };
             if ui
-                .button(auto_text)
+                .selectable_label(self.auto_mode, "Auto")
                 .on_hover_text("Reset window/level to full data range")
                 .clicked()
             {
@@ -163,24 +223,21 @@ impl WindowLevel {
             for percent in INTERVALS {
                 if ui
                     .small_button(format!("{percent}%"))
-                    .on_hover_text("Central slice or ROI interval (Original in Compare)")
+                    .on_hover_text("Central interval of the selected slice or ROI")
                     .clicked()
                 {
                     interval = Some(percent);
                 }
             }
         });
-        // Show current range info
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!(
-                    "Data range: [{:.2}, {:.2}]  |  Display: [{:.2}, {:.2}]",
-                    self.data_min, self.data_max, self.min, self.max
-                ))
-                .small()
-                .weak(),
-            );
-        });
+        ui.label(
+            egui::RichText::new(format!(
+                "Data range: [{:.2}, {:.2}]  |  Display: [{:.2}, {:.2}]",
+                self.data_min, self.data_max, self.min, self.max
+            ))
+            .small()
+            .weak(),
+        );
 
         interval
     }

@@ -40,6 +40,25 @@ The Python wheel installs a ``bm3dornl-gui`` command:
 
     bm3dornl-gui
 
+For TIFF input, a launcher can specify the detector explicitly:
+
+.. code-block:: bash
+
+    bm3dornl-gui --detector qhy scan.tif
+    bm3dornl-gui --detector qhy folder-of-slices
+
+A folder argument opens a TIFF sequence in natural filename order.
+The viewer remembers the identity of each loaded file so a rename or
+retargeted symbolic link cannot turn the original into an export target.
+
+The setting applies to every TIFF stack or sequence opened in that session.
+Names are case-insensitive. **timepix** transposes each page, **ccd** rotates
+it 180 degrees, and **qhy** rotates it 90 degrees counterclockwise before
+display and processing. Omit the option or use **as-is** to keep page order
+and orientation unchanged. A missing or unknown name exits with code 2.
+HDF5 input is unaffected. Exports, including HDF5 returns to the launcher,
+restore the input file's orientation.
+
 Features
 --------
 
@@ -56,8 +75,16 @@ Features
 - The histogram shows pixel counts by default. **Log** plots log10(1 + count).
   **Normalized** scales the tallest bar to one after any log transform.
 - Vertical lines mark the display limits. **95%**, **98%** and **99%** set
-  the window to the central interval of the slice or selected ROI. Compare
-  uses the original slice for this interval. **Auto** restores the full range.
+  the window to the central interval of the slice or selected ROI.
+  **Auto** restores the full range.
+- **Link windows** starts on for each dataset. Compare uses Original for
+  shared intervals. Uncheck it to adjust Original and Processed independently.
+  In Compare, select the image beside **Adjust**. Each image has its own
+  colorbar. Original limits use solid lines and Processed limits use dashed
+  lines when the ranges differ. Linking again keeps the selected manual
+  limits. In Compare, linked Auto follows Original on the current slice.
+  A rerun keeps the selection in Compare and shows Processed in Single.
+  Display limits never affect export.
 - The Difference panel uses symmetric limits around zero. **Difference |Δ|**
   selects the percentile of absolute differences across the whole slice.
   The default is 95% so a few extreme differences do not hide smaller ones.
@@ -77,7 +104,7 @@ Features
 
 **Export**
 
-- Export processed data to TIFF format
+- Export a TIFF stack or a TIFF sequence of individual slices
 - Export to HDF5 format
 - Batch export of full stacks
 
@@ -126,12 +153,46 @@ per voxel for output, plus 4 more if you keep a result during a retry.
 Slab buffers, overlapping planes and binned levels still need RAM.
 See :doc:`generic-volume` for a memory budget.
 
+Choose **Save** → **TIFF sequence** → **Save folder…** and enter a new
+folder name in the save dialog. Each file holds one 32-bit float plane in
+source order, regardless of the display axes. Sequence input keeps the
+original filenames, including gaps and extensions. Other inputs use
+``slice_000000.tif``, ``slice_000001.tif``, and so on, widening the numbers
+together if needed. Each BM4D result or difference slice includes the run
+settings in its TIFF image description.
+
+The folder appears only when all slices are ready. Choose a new name
+outside the input folder. The save never replaces a folder, file or
+symbolic link at that name, even one created while the slices are written.
+Some drives, such as exFAT and some network drives, cannot move a folder
+without risking replacement. There the GUI leaves the destination untouched,
+keeps every slice in the staging folder it shows, and you rename that folder.
+On Unix the kept folder stays private after you rename it, so change its
+permissions if others need to read it. On Windows it inherits the access of
+the folder that contains it.
+Cancellation or an incomplete write discards staged slices.
+If publication fails, the error shows the visible recovery folder.
+**Details** includes both the requested and recovery paths.
+On Unix the finished folder inherits normal creation permissions and group
+rules from its parent. If you are not in the group of a folder that passes
+its group to new files, the sequence save stops. Single-file saves and launcher
+returns also reject overwriting an input file. This includes renamed inputs,
+their replacements and HDF5 files supplying linked or virtual datasets.
+An HDF5 input also reserves the filenames declared by external links,
+virtual datasets and external raw storage, even if a file is missing.
+Choose a different name for the output, sequence folder and each slice.
+The check ignores case and applies in every folder, including launcher
+returns. This prevents a new file from changing what the input reads.
+If a link chain or search prefix leaves file identities uncertain, choose
+a new destination. If a nested source cannot be traced or its name is a
+pattern, saving is disabled until you open the data file directly.
+
 **Save** writes in the background and counts planes. **Difference** subtracts
 one plane at a time. Allow space in the destination folder for a full new
 float32 file plus format overhead. The original destination remains in place
 until the new file is ready. **Cancel export** or Esc stops between planes.
-Once all planes are written, saving finishes. A pending export also blocks
-closing a minimized window. Use a regular file path for **Save** and
+For single files, saving finishes once all planes are written. A pending export also blocks
+closing a minimized window. Use a regular file path for single-file exports and
 ``--called-from-app``. Both reject symbolic links before writing.
 When replacing an existing file, reopen the path to read the new data.
 An open handle still refers to the old file.
