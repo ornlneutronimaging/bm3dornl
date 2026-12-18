@@ -129,10 +129,26 @@ scale with the working range, normally the span from the 1st to the 99th
 percentile or the supplied ``signal_range``. This reduces bright or dark
 echoes in adjacent planes where a feature ends.
 
+**Strength.** If automatic BM4D smooths too much, leave Sigma on auto and
+try ``bm4d_denoise(volume, strength=0.85)``. In GUI Expert mode, check
+**Strength** and enter the same value. Use values below 1 for lighter
+smoothing and above 1 for stronger smoothing. The value must be finite
+and positive. Check the result on your volume, since residual noise
+can vary nonmonotonically.
+
+With the default detail setting, strength scales the measured noise SD
+at every frequency in both stages and at each binned level. It keeps
+the spectral shape and the automatic choice of coarse levels.
+Run information records the unscaled sigma and strength separately.
+
+Use a positive ``sigma`` when you know the SD of white noise in input units.
+This skips the binned levels and requires ``strength=1`` so the supplied
+SD is used directly.
+
 **Detail.** The default (``detail=0``) uses the full noise model. Raise
 ``detail`` if fine structures look too smooth and more grain is acceptable. At
 ``detail=1``, the filter uses a flat spectrum and omits coarse recomposition.
-It uses 90% of the estimated noise SD or, if you supply a positive
+It uses 90% of the strength-scaled noise SD or, if you supply a positive
 ``sigma``, 90% of that value. For example, with ``sigma=10`` the smoother
 filter uses 10 and the finer filter uses 9.
 

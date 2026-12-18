@@ -147,6 +147,8 @@ impl<F: Bm3dFloat> Bm4dStageParams<F> {
 pub struct Bm4dConfig<F: Bm3dFloat> {
     /// Noise standard deviation in input units. Zero selects automatic estimation.
     pub sigma: F,
+    /// Positive multiplier for estimated noise standard deviations.
+    pub strength: F,
     /// Detail from 0 (full smoothing) to 1 (plain fine-scale filtering).
     pub detail: f64,
     /// Signal range in input units, anchored at zero when supplied.
@@ -165,6 +167,7 @@ impl<F: Bm3dFloat> Default for Bm4dConfig<F> {
     fn default() -> Self {
         Self {
             sigma: F::zero(),
+            strength: F::one(),
             detail: 0.0,
             signal_range: None,
             threshold: F::from_f64_c(2.7),
@@ -244,6 +247,12 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
         self.wiener.validate()?;
         check_haar_cube(self.hard.cube_size)?;
         check_nonnegative(self.sigma, "sigma")?;
+        if !self.strength.is_finite() || self.strength <= F::zero() {
+            return Err("strength must be finite and positive".into());
+        }
+        if self.sigma > F::zero() && self.strength != F::one() {
+            return Err("strength must be 1 with a positive sigma".into());
+        }
         if self
             .signal_range
             .is_some_and(|range| !range.is_finite() || range <= F::zero())

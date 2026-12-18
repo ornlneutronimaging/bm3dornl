@@ -38,6 +38,7 @@ fn volume_v1() -> VolumeOptions {
         profile: Bm4dProfile::Normal,
         detail: 0.,
         sigma: None,
+        strength: None,
         signal_range: None,
         threshold: None,
         cube_size: None,
@@ -88,6 +89,8 @@ struct Volume {
     detail: f64,
     #[serde(with = "automatic")]
     sigma: Option<f32>,
+    #[serde(with = "automatic", skip_serializing_if = "Option::is_none")]
+    strength: Option<f32>,
     #[serde(with = "automatic")]
     signal_range: Option<f32>,
     #[serde(with = "automatic")]

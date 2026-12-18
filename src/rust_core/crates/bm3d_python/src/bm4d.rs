@@ -59,7 +59,7 @@ macro_rules! bm4d_bindings {
     ($denoise:ident, $estimate:ident, $float:ty) => {
         /// Denoise a reconstructed volume using BM4D.
         #[pyfunction]
-        #[pyo3(signature = (volume, sigma=None, profile="normal", cube_size=None, step_size=3, search_window=None, max_matches=None, threshold=None, signal_range=None, slab_depth=None, progress_callback=None, *, slab_io=None, detail=0.0, return_info=false))]
+        #[pyo3(signature = (volume, sigma=None, profile="normal", cube_size=None, step_size=3, search_window=None, max_matches=None, threshold=None, signal_range=None, slab_depth=None, progress_callback=None, *, slab_io=None, detail=0.0, strength=1.0, return_info=false))]
         fn $denoise<'py>(
             py: Python<'py>,
             volume: Bound<'py, PyAny>,
@@ -75,6 +75,7 @@ macro_rules! bm4d_bindings {
             progress_callback: Option<Py<PyAny>>,
             slab_io: Option<(Py<PyAny>, Py<PyAny>)>,
             detail: f64,
+            strength: $float,
             return_info: bool,
         ) -> PyResult<Option<Bound<'py, PyAny>>> {
             let profile = match profile {
@@ -84,7 +85,7 @@ macro_rules! bm4d_bindings {
             };
             let options = Bm4dOptions {
                 profile, detail, sigma, threshold, signal_range, slab_depth, cube_size,
-                step_size: Some(step_size), search_window, max_matches,
+                step_size: Some(step_size), search_window, max_matches, strength: Some(strength),
             };
             let (config, adaptation) = options.resolve();
             if let Some((reader, writer)) = slab_io {

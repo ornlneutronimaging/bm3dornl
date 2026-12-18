@@ -248,9 +248,10 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
         detail: if mixed { 0.0 } else { config.detail },
         ..*config
     };
-    let adapt = |cfg: &Bm4dConfig<F>| {
-        cfg.adapted_for_noise(noise.sigma_global, shape, noise.colored, adaptation)
-    };
+    let measured = noise.sigma_global;
+    noise.apply_strength(config.strength)?;
+    let adapt =
+        |cfg: &Bm4dConfig<F>| cfg.adapted_for_noise(measured, shape, noise.colored, adaptation);
     let adapted = adapt(&endpoint);
     run.primary = Some(adapted);
     let mut extra = if mixed {

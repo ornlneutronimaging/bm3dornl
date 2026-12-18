@@ -57,6 +57,22 @@ pub(super) fn show(
     }
     .resolve();
     sigma_field(ui, &mut options.sigma, base.sigma, invalid_sigma);
+    let automatic = options.sigma.unwrap_or_default() == 0.0;
+    if !automatic {
+        options.strength = None;
+    }
+    ui.add_enabled_ui(automatic, |ui| {
+        field(
+            ui,
+            "Strength",
+            "Scale the estimated noise at every frequency. Default 1.",
+            &mut options.strength,
+            base.strength,
+            f32::MIN_POSITIVE..=f32::MAX,
+            0.01,
+        );
+        ui.small("Auto sigma only. Below 1 smooths less, above 1 more.");
+    });
     field(
         ui,
         "Signal range",

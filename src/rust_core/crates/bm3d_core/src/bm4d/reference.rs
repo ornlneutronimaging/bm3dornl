@@ -151,6 +151,7 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
 
     let adapted =
         config.adapted_for_noise(noise.sigma_global, noisy.dim(), noise.colored, adaptation);
+    noise.apply_strength(config.strength)?;
     noise.set_wiener_size(noisy.dim(), adapted.wiener.cube_size, &mut read_slice)?;
     let wiener_grid = reference_grid(volume, &adapted.wiener)?;
     let total = hard_count + reference_count(&wiener_grid);

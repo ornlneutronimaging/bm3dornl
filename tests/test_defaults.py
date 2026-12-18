@@ -228,6 +228,7 @@ def test_bm4d_denoise_defaults():
         "out": None,
         "cancel": None,
         "detail": 0.0,
+        "strength": 1.0,
         "return_info": False,
     }
     for name in ("bm4d_denoise_3d", "bm4d_denoise_3d_f64"):
