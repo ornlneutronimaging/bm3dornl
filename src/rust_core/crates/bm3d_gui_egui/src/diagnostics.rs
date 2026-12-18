@@ -4,7 +4,7 @@ use std::backtrace::Backtrace;
 use std::env;
 use std::fmt::Arguments;
 use std::fs::{self, File};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::panic::{self, PanicHookInfo};
 use std::path::PathBuf;
 use std::process::Command;
@@ -17,6 +17,8 @@ mod tests;
 const MAX_BYTES: u64 = 1024 * 1024;
 const TOKEN_LEN: usize = 24;
 const TOKEN_PREFIX: &str = "on-";
+const MARKER_LEN: u64 = (TOKEN_LEN + TOKEN_PREFIX.len()) as u64;
+const INVALID_SETTING: &str = "Unrecognized diagnostics.enabled file. Recording is off. Inspect this file in the parent of the log folder before moving it aside.";
 static DIAGNOSTICS: OnceLock<Diagnostics> = OnceLock::new();
 
 struct Diagnostics {
@@ -98,8 +100,13 @@ impl Diagnostics {
             log: Mutex::default(),
             problem: Mutex::default(),
         };
-        if let Some(token) = diagnostics.shared_token() {
-            diagnostics.start_session(token, "Application started");
+        match diagnostics.read_setting() {
+            Ok(Some(token)) => diagnostics.start_session(token, "Application started"),
+            Ok(None) => {}
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => diagnostics.warn(INVALID_SETTING),
+            Err(_) => {
+                diagnostics.warn("Cannot read the diagnostics setting. Check folder permissions.")
+            }
         }
         diagnostics
     }
@@ -116,14 +123,29 @@ impl Diagnostics {
     }
 
     fn shared_token(&self) -> Option<String> {
+        self.read_setting().ok().flatten()
+    }
+
+    fn read_setting(&self) -> io::Result<Option<String>> {
         let path = self.marker();
-        let meta = path.symlink_metadata().ok()?;
-        if !meta.is_file() || meta.len() != (TOKEN_LEN + TOKEN_PREFIX.len()) as u64 {
-            return None;
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, INVALID_SETTING);
+        if !meta.is_file() || meta.len() != MARKER_LEN {
+            return Err(invalid());
         }
-        let token = fs::read_to_string(path).ok()?;
-        let id = token.strip_prefix(TOKEN_PREFIX)?;
-        (id.len() == TOKEN_LEN && id.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(token)
+        let mut token = String::new();
+        File::open(path)?
+            .take(MARKER_LEN + 1)
+            .read_to_string(&mut token)?;
+        let id = token.strip_prefix(TOKEN_PREFIX).ok_or_else(invalid)?;
+        if id.len() != TOKEN_LEN || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(invalid());
+        }
+        Ok(Some(token))
     }
 
     fn session(&self) -> Option<Arc<str>> {
@@ -156,10 +178,27 @@ impl Diagnostics {
         Ok(current.then_some(locked))
     }
 
+    fn lock_for_opt_out(&self, token: &str) -> io::Result<Handle> {
+        let path = self.marker();
+        // An exclusive NFS lock requires a writable descriptor.
+        let file = File::options().read(true).write(true).open(&path)?;
+        let marker = Handle::from_file(file)?;
+        marker.as_file().try_lock()?;
+        let mut locked_token = String::new();
+        marker
+            .as_file()
+            .take(MARKER_LEN + 1)
+            .read_to_string(&mut locked_token)?;
+        if locked_token != token || marker != Handle::from_path(path)? {
+            return Err(io::Error::other("Diagnostics setting changed"));
+        }
+        Ok(marker)
+    }
+
     fn set_enabled(&self, enabled: bool) -> io::Result<()> {
         if enabled {
             fs::create_dir_all(&self.root)?;
-            let token = if let Some(token) = self.shared_token() {
+            let token = if let Some(token) = self.read_setting()? {
                 token
             } else {
                 // A fresh opt-in must not authorize pending events from another process.
@@ -183,15 +222,8 @@ impl Diagnostics {
             if let Ok(mut log) = self.log.try_lock() {
                 *log = None;
             }
-            if self.marker().try_exists()? {
-                if self.shared_token().is_none() {
-                    return Err(io::Error::other("Unexpected diagnostics setting"));
-                }
-                let marker = Handle::from_path(self.marker())?;
-                marker.as_file().try_lock()?;
-                if marker != Handle::from_path(self.marker())? {
-                    return Err(io::Error::other("Diagnostics setting changed"));
-                }
+            if let Some(token) = self.read_setting()? {
+                let _marker = self.lock_for_opt_out(&token)?;
                 fs::remove_file(self.marker())?;
             }
         }
@@ -333,12 +365,14 @@ impl Diagnostics {
         if let Some(enabled) = choice {
             *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if let Err(error) = self.set_enabled(enabled) {
-                self.warn(if enabled {
+                self.warn(if error.kind() == io::ErrorKind::InvalidData {
+                    INVALID_SETTING
+                } else if enabled {
                     "Could not save the setting. Check folder permissions."
                 } else if error.kind() == io::ErrorKind::WouldBlock {
-                    "Off in this window only. Diagnostics are busy. Choose Off again to stop all windows."
+                    "Off here only. The saved setting is still On. Diagnostics are busy. Choose Off again to stop all copies."
                 } else {
-                    "Off in this window only. Check folder permissions and choose Off again."
+                    "Off here only. The saved setting is still On. Check file and folder permissions and choose Off again."
                 });
             }
         } else if let Some(token) = token
@@ -394,7 +428,9 @@ pub fn menu(ui: &mut egui::Ui) {
         };
         let folder = diagnostics.root.join("logs");
         diagnostics.preference_ui(ui);
-        ui.small("Files stay on this device. No input paths or file contents are recorded.");
+        ui.small(
+            "The app does not upload diagnostics. No input paths or file contents are recorded.",
+        );
         ui.add(
             egui::Label::new(folder.display().to_string())
                 .wrap()

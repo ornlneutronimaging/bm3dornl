@@ -83,11 +83,44 @@ fn inactive_window_can_revoke_shared_recording_in_one_click() {
         .unwrap();
     click(Role::RadioButton, "Off", false);
     assert!(inactive.problem().unwrap().contains("Choose Off again"));
+    assert!(
+        inactive
+            .problem()
+            .unwrap()
+            .contains("saved setting is still On")
+    );
     assert!(!inactive.active());
     drop(permit);
     click(Role::RadioButton, "Off", false);
     assert!(inactive.problem().is_none());
     assert!(!other.active());
+    fs::write(inactive.marker(), b"unknown").unwrap();
+    for choice in ["On", "Off"] {
+        click(Role::RadioButton, choice, false);
+        assert_eq!(inactive.problem(), Some(INVALID_SETTING));
+        assert_eq!(fs::read(inactive.marker()).unwrap(), b"unknown");
+    }
+}
+
+#[test]
+fn opt_out_locks_a_writable_marker_without_creating_or_truncating_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = Diagnostics::load(temp.path().to_owned());
+    assert_eq!(
+        settings.lock_for_opt_out("missing").unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert!(!settings.marker().exists());
+    settings.set_enabled(true).unwrap();
+    let token = settings.shared_token().unwrap();
+    assert!(settings.lock_for_opt_out("stale").is_err());
+    let lock = settings.lock_for_opt_out(&token).unwrap();
+    let mut file = lock.as_file();
+    assert_eq!(file.metadata().unwrap().len(), MARKER_LEN);
+    file.rewind().unwrap();
+    file.write_all(token.as_bytes()).unwrap();
+    drop(lock);
+    assert_eq!(settings.shared_token(), Some(token));
 }
 
 #[test]
@@ -257,6 +290,7 @@ fn unrelated_setting_file_cannot_enable_logging_or_be_replaced() {
     fs::write(&path, b"bad").unwrap();
     let settings = Diagnostics::load(temp.path().to_owned());
     assert!(!settings.active());
+    assert_eq!(settings.problem(), Some(INVALID_SETTING));
     assert!(settings.set_enabled(true).is_err());
     assert!(!temp.path().join("logs").exists());
     assert_eq!(fs::read(path).unwrap(), b"bad");
@@ -331,6 +365,24 @@ fn panic_process() {
     let settings = DIAGNOSTICS.get().unwrap();
     match env::var("BM3D_TEST_DIAGNOSTICS_CASE").unwrap().as_str() {
         "off" => {}
+        "off-batch" => {
+            assert!(!settings.active());
+            let args = [
+                "--batch".into(),
+                settings.root.join("missing.toml").into_os_string(),
+                "--output".into(),
+                settings.root.join("out").into_os_string(),
+                settings.root.join("input.tif").into_os_string(),
+            ];
+            assert_eq!(crate::batch::main(args.into_iter()), 1);
+            error("Batch failed.");
+            return;
+        }
+        "on" => {
+            settings.set_enabled(true).unwrap();
+            crate::ui::save_dialog::tests::sequence_permissions_notice();
+            crate::ui::save_dialog::tests::sequence_destination_notice();
+        }
         "revoked" => {
             settings.set_enabled(true).unwrap();
             assert!(run_process(&settings.root, "revoke").status.success());
@@ -343,6 +395,9 @@ fn panic_process() {
         "disable" => {
             settings.set_enabled(true).unwrap();
             settings.set_enabled(false).unwrap();
+            assert!(run_process(&settings.root, "off-batch").status.success());
+            let gui = run_process(&settings.root, "off");
+            assert!(String::from_utf8_lossy(&gui.stderr).contains("diagnostic test panic"));
         }
         _ => settings.set_enabled(true).unwrap(),
     }
@@ -414,6 +469,11 @@ fn only_opted_in_process_writes_errors_and_reports() {
             continue;
         }
         assert!(log.contains("ERROR Could not load the data."));
+        if case == "on" {
+            assert!(log.contains("ERROR Could not set TIFF sequence permissions."));
+            assert!(log.contains("ERROR Invalid export destination."));
+            assert!(!log.contains("Choose a new folder name"));
+        }
         assert!(log.contains("BM3D shape=[9, 10, 11] axis=1"), "{log}");
         assert!(log.contains("sigma_random: 0.125"));
         assert!(log.contains("BM4D shape=[9, 10, 11]"));
