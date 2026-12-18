@@ -51,6 +51,21 @@ def test_stack_default_estimates_sigma_for_each_slice():
     )
 
 
+def test_weak_stack_matches_reference_with_nonzero_restoration():
+    counts = np.random.default_rng(228).poisson(20, (2, 96, 32))
+    stack = -np.log(np.maximum(counts, 1) / 20).astype(np.float32)
+    low, high = float(stack.min()), float(stack.max())
+    for plane in (stack - low) / (high - low):
+        _, restore = bm3d_module.bm3d_rust.estimate_streak_profile_and_restore_rust(
+            plane, 3.0, 2
+        )
+        assert np.any(np.abs(restore) > 0)
+
+    expected = stack_reference(stack)
+    actual = bm3d_ring_artifact_removal(stack)
+    assert actual.tobytes() == expected.tobytes()
+
+
 def test_stack_estimates_on_the_normalized_streak_subtracted_slice():
     stack = np.stack([structured_sinogram(s) for s in range(3)])
     low, high = float(stack.min()), float(stack.max())

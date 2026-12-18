@@ -203,11 +203,14 @@ stacks in both ``"streak"`` and ``"generic"`` modes use local noise maps.
 Weak scans and column uncertainty
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-In single-scale ``mode="streak"`` (the default for 2D sinograms, 3D stacks,
-and the GUI **Streak** method, as well as the fallback when
-``multiscale=True`` selects zero pyramid scales and direct profile estimation
-via ``estimate_streak_profile``), a column median over ``N`` views carries an
-uncertainty set by the angular spread of the high-pass residual and its
+Single-scale ``mode="streak"`` is the default for 2D sinograms and 3D stacks.
+The same column uncertainty adjustment applies to the GUI **Streak** method,
+the zero-scale fallback for ``multiscale=True`` and ``estimate_streak_profile``.
+In C, ``BM3DORNL_STREAK`` enables it for ``bm3dornl_image_f32``,
+``bm3dornl_image_f64``, ``bm3dornl_stack_f32`` and ``bm3dornl_stack_f64``.
+
+A column median over ``N`` views carries an uncertainty set by the
+angular spread of the high-pass residual and its
 positive correlation across projection angles. On low-count scans that
 uncertainty can rival or exceed real detector gain offsets, and log-converted
 Poisson counts become skewed; subtracting raw column medians writes excess

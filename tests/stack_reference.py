@@ -1,4 +1,4 @@
-"""Independent single-scale stack calculation using the two low-level passes."""
+"""Single-scale stack reference sharing the Rust profile, noise and filtering helpers."""
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d

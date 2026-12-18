@@ -24,8 +24,11 @@
   zero `search_window`, nonpositive `sigma_map_smoothing` when estimating
   a noise map, or an intensity range too wide for float32. Ctrl-C is checked after every plane, even without progress reporting.
 - **Behavior change** — Single-scale `mode="streak"` (the default for 2D
-  sinograms and 3D stacks, plus the zero-scale multiscale fallback and
-  `estimate_streak_profile`) estimates each column's uncertainty from the data
+  sinograms and 3D stacks) adjusts weak column corrections. This also applies
+  to the zero-scale multiscale fallback, `estimate_streak_profile` and the C
+  image and stack functions `bm3dornl_image_f32`, `bm3dornl_image_f64`,
+  `bm3dornl_stack_f32` and `bm3dornl_stack_f64` in `BM3DORNL_STREAK` mode.
+  The filter estimates each column's uncertainty from the data
   across all angular lags with local-mean autocorrelation debiasing, a positive
   pooled noise floor, and two-view scan protection, shrinking only column
   corrections that are not clearly larger than their uncertainty and backing off
