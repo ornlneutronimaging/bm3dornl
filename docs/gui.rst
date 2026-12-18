@@ -59,6 +59,35 @@ and orientation unchanged. A missing or unknown name exits with code 2.
 HDF5 input is unaffected. Exports, including HDF5 returns to the launcher,
 restore the input file's orientation.
 
+Error logs and crash reports
+----------------------------
+
+In the top bar, open **Diagnostics** and choose **On** under **Save error
+logs and crash reports**. This shared setting starts off and persists across launches.
+If the menu says recording is off here, choose **Start in this window**.
+The same setting applies to windowless batch runs.
+Reproduce the problem, then choose **Diagnostics** → **Open log folder**.
+
+- Windows uses ``%LOCALAPPDATA%\bm3dornl\logs``.
+- macOS uses ``~/Library/Application Support/bm3dornl/logs``.
+- Linux uses ``$XDG_DATA_HOME/bm3dornl/logs`` or ``~/.local/share/bm3dornl/logs``.
+
+Each session writes a ``gui-*.log`` file (up to 1 MiB) with the version, OS,
+volume shape, processing settings and error summaries. A Rust panic also
+writes a ``crash-*.txt`` report with the source location and backtrace.
+Messages that could include private data are withheld. Native faults and
+abrupt termination may leave only the log.
+
+The files contain no input paths or file contents. The app does not upload diagnostics.
+Review the files before sharing them. Choose **Off** to stop recording
+in all copies of the GUI that share this folder. If a write is in progress,
+recording stops in this window and a warning asks you to choose **Off**
+again to stop the others. A write already underway can finish.
+
+While diagnostics are on, every launch leaves a separate log, including
+batch runs, dry runs and help requests. Files stay until you delete them.
+The size limit applies to each log, so check the folder after repeated runs.
+
 Features
 --------
 

@@ -96,7 +96,8 @@ impl SaveDialog {
                     }
                     Ok(ExportStatus::Cancelled) => SaveState::Idle,
                     Ok(ExportStatus::PermissionsNotSet { path, error }) => SaveState::Error(
-                        ErrorNotice::new(
+                        ErrorNotice::custom(
+                            "Could not set TIFF sequence permissions.",
                             format!("The slices were saved in {}.", path.display()),
                             "Its permissions could not be set, so only you can open it. Change its permissions to share it.",
                         )
@@ -149,6 +150,30 @@ impl SaveDialog {
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+
+    fn request(&mut self, path: PathBuf) -> Option<SaveRequest> {
+        match SaveRequest::new(
+            path,
+            self.data_type,
+            self.format,
+            self.hdf5_dataset_path.clone(),
+        ) {
+            Ok(request) => Some(request),
+            Err(message) => {
+                let advice = if self.format == SaveFormat::Sequence {
+                    "Existing destinations are protected."
+                } else {
+                    "Choose a regular file or a new path."
+                };
+                self.state = SaveState::Error(ErrorNotice::custom(
+                    "Invalid export destination.",
+                    message,
+                    advice,
+                ));
+                None
             }
         }
     }
@@ -290,17 +315,7 @@ impl SaveDialog {
                                     dialog.add_filter(self.format.name(), &[ext]).set_file_name(format!("{}.{ext}",if crop {"crop"}else{"volume"}))
                                 };
                                 if let Some(path) = dialog.save_file() {
-                                    match SaveRequest::new(
-                                        path,
-                                        self.data_type,
-                                        self.format,
-                                        self.hdf5_dataset_path.clone(),
-                                    ) {
-                                        Ok(request) => save_request = Some(request),
-                                        Err(message) => self.state = SaveState::Error(ErrorNotice::new(
-                                            message, if sequence {"Existing destinations are protected."} else {"Choose a regular file or a new path."},
-                                        )),
-                                    }
+                                    save_request = self.request(path);
                                 }
                             }
                         });
@@ -317,10 +332,61 @@ impl SaveDialog {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use eframe::App as _;
     use egui::{ViewportCommand, ViewportEvent, ViewportId};
+
+    pub(crate) fn sequence_permissions_notice() -> ErrorNotice {
+        let (job, tx) = ExportJob::channel(1);
+        let mut dialog = SaveDialog {
+            format: SaveFormat::Sequence,
+            state: SaveState::Saving(job),
+            ..Default::default()
+        };
+        tx.send(Ok(ExportStatus::PermissionsNotSet {
+            path: "private/slices".into(),
+            error: "private error details".into(),
+        }))
+        .unwrap();
+        dialog.poll_export(&egui::Context::default());
+        let SaveState::Error(notice) = dialog.state else {
+            panic!("Expected a permissions warning")
+        };
+        notice
+    }
+
+    #[test]
+    fn sequence_permissions_notice_keeps_the_path_and_error_on_screen() {
+        assert_eq!(sequence_permissions_notice(), ErrorNotice::new(
+            "The slices were saved in private/slices.",
+            "Its permissions could not be set, so only you can open it. Change its permissions to share it.",
+        ).with_details("private error details"));
+    }
+
+    pub(crate) fn sequence_destination_notice() -> ErrorNotice {
+        let dir = tempfile::tempdir().unwrap();
+        let mut dialog = SaveDialog {
+            format: SaveFormat::Sequence,
+            ..Default::default()
+        };
+        assert!(dialog.request(dir.path().to_owned()).is_none());
+        let SaveState::Error(notice) = dialog.state else {
+            panic!("Expected a destination warning")
+        };
+        notice
+    }
+
+    #[test]
+    fn sequence_destination_notice_explains_existing_folder_protection() {
+        assert_eq!(
+            sequence_destination_notice(),
+            ErrorNotice::new(
+                "Choose a new folder name. TIFF sequences cannot replace existing folders or files.",
+                "Existing destinations are protected.",
+            )
+        );
+    }
 
     #[test]
     fn sequence_export_vetoes_close_until_cancellation_finishes() {

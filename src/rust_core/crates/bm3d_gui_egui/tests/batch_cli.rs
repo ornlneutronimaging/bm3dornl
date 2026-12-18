@@ -1,7 +1,10 @@
 use std::process::Command;
 
-fn command() -> Command {
+fn command(dir: &std::path::Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bm3dornl-gui"));
+    cmd.env("HOME", dir)
+        .env("XDG_DATA_HOME", dir)
+        .env("LOCALAPPDATA", dir);
     cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     cmd
 }
@@ -25,7 +28,7 @@ fn redirected_streams_and_status_reach_the_caller_without_a_window() {
         "version=1\nmethod='generic'\nprocessing_axis=1\ndetector='as-is'\n",
     )
     .unwrap();
-    let mut cmd = command();
+    let mut cmd = command(dir);
     cmd.arg("--batch")
         .arg(&settings)
         .arg("--output")
@@ -37,12 +40,32 @@ fn redirected_streams_and_status_reach_the_caller_without_a_window() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("scan_processed.h5"));
     assert!(!target.exists());
     assert!(String::from_utf8_lossy(&output.stdout).contains("write access was not checked"));
+    #[cfg(target_os = "macos")]
+    let root = dir.join("Library/Application Support/bm3dornl");
+    #[cfg(not(target_os = "macos"))]
+    let root = dir.join("bm3dornl");
+    assert!(!root.exists());
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("diagnostics.enabled"),
+        "on-0123456789abcdefghijklmn",
+    )
+    .unwrap();
     std::fs::write(&settings, "version=2").unwrap();
     let output = cmd.output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("version 2"));
+    let path = std::fs::read_dir(root.join("logs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let log = std::fs::read_to_string(path).unwrap();
+    assert!(log.contains("ERROR Batch failed."));
+    assert!(!log.contains("settings.toml") && !log.contains("scan.h5"));
     assert_eq!(
-        command().arg("--batch").output().unwrap().status.code(),
+        command(dir).arg("--batch").output().unwrap().status.code(),
         Some(2)
     );
 }
@@ -59,7 +82,7 @@ fn a_closed_reader_does_not_interrupt_filtering_or_change_exit_status() {
     )
     .unwrap();
     let target = dir.join("out");
-    let mut cmd = command();
+    let mut cmd = command(dir);
     cmd.arg("--batch")
         .arg(&settings)
         .arg("--output")
@@ -87,7 +110,7 @@ fn a_closed_reader_does_not_interrupt_filtering_or_change_exit_status() {
     assert!(target.join("one_processed.tiff").exists());
     assert!(target.join("two_processed.tiff").exists());
     assert_eq!(closed(&mut cmd), Some(1));
-    assert_eq!(closed(command().arg("--batch")), Some(2));
+    assert_eq!(closed(command(dir).arg("--batch")), Some(2));
 }
 
 #[cfg(unix)]
@@ -113,7 +136,7 @@ fn dry_run_skips_the_output_write_check() {
     if tempfile::NamedTempFile::new_in(&target).is_ok() {
         return;
     }
-    let mut cmd = command();
+    let mut cmd = command(dir);
     cmd.arg("--batch")
         .arg(settings)
         .arg("--output")
