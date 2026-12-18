@@ -131,19 +131,19 @@ pub(super) fn show(
 }
 
 fn parse_sigma(text: &str) -> Option<f64> {
-    let text = text.trim().replace('−', "-");
-    let value = text.parse::<f64>().ok()?;
-    if !(0.0..=f64::from(f32::MAX)).contains(&value) {
+    let text = text.replace(char::is_whitespace, "").replace('−', "-");
+    let value = text.parse::<f32>().ok()?;
+    if !value.is_finite() || value < 0.0 {
         return None;
     }
     // Underflow must not turn a nonzero entry into automatic estimation.
-    if value <= f64::from(f32::from_bits(1)) / 2.0 {
+    if value == 0.0 {
         let mantissa = text.split(['e', 'E']).next()?;
         if mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')) {
             return None;
         }
     }
-    Some(value)
+    Some(f64::from(value))
 }
 
 fn sigma_field(ui: &mut egui::Ui, sigma: &mut Option<f32>, default: f32, invalid: &mut bool) {
@@ -163,13 +163,7 @@ fn sigma_field(ui: &mut egui::Ui, sigma: &mut Option<f32>, default: f32, invalid
                         .range(0.0..=f32::MAX)
                         .speed(0.001)
                         .update_while_editing(false)
-                        .custom_formatter(|v, _| {
-                            if v == f64::from(f32::MAX) {
-                                v.to_string()
-                            } else {
-                                format!("{:?}", v as f32)
-                            }
-                        })
+                        .custom_formatter(|v, _| format!("{:?}", v as f32))
                         .custom_parser(|text| {
                             let parsed = parse_sigma(text);
                             rejected.set(Some(parsed.is_none()));
@@ -337,6 +331,7 @@ mod tests {
         HideExpert,
         HideOnLastKey,
         SwitchMethod,
+        EnterThenClick(Role, &'static str),
     }
 
     #[test]
@@ -365,6 +360,9 @@ mod tests {
 
     #[test]
     fn typed_sigma_is_validated_before_processing() {
+        check_edit("3.4028235e38", Edit::Sigma(Some(f32::MAX)), Start::Enter);
+        check_edit("3.4028236e38", Edit::Sigma(None), Start::Enter);
+        check_edit("1 000", Edit::Sigma(Some(1000.0)), Start::Enter);
         for (text, sigma) in [
             ("0", Some(0.0)),
             ("1e-3", Some(0.001)),
@@ -383,6 +381,46 @@ mod tests {
         check_edit("0.05", Edit::Sigma(Some(0.05)), Start::HideExpert);
         check_edit("-1", Edit::Sigma(None), Start::SwitchMethod);
         check_edit("0.05", Edit::Sigma(Some(0.05)), Start::SwitchMethod);
+    }
+
+    #[test]
+    fn automatic_sigma_and_reset_clear_rejected_edits() {
+        for (role, name) in [
+            (Role::CheckBox, "Sigma"),
+            (Role::Button, "Reset BM4D defaults"),
+        ] {
+            let mut app = crate::App::default();
+            app.setup_volume(crate::Volume3D::from_input(Array3::zeros((5, 5, 5))));
+            app.bm3d_params.volumetric = true;
+            app.bm3d_params.expert = true;
+            app.bm3d_params.volume_options.sigma = Some(3.0);
+            app.bm3d_params.volume_options.detail = 0.4;
+            let mut expected = app.bm3d_params.volume_options;
+            if name == "Sigma" {
+                expected.sigma = None;
+            } else {
+                expected = Bm4dOptions::default();
+            }
+            let rejected = edit_parameter(
+                &mut app,
+                Role::CheckBox,
+                "Sigma",
+                "-1",
+                &Start::EnterThenClick(role, name),
+            );
+            assert!(
+                rejected
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("Process") && n.is_disabled())
+            );
+            assert_eq!(app.bm3d_params.volume_options, expected);
+            assert!(
+                app.bm3d_params
+                    .validation_error(app.volume.as_ref())
+                    .is_none()
+            );
+        }
     }
 
     #[test]
@@ -441,6 +479,67 @@ mod tests {
                 (Role::CheckBox, "Sigma")
             }
         };
+        edit_parameter(&mut app, role, name, text, &start);
+        if expected.sigma == Some(f32::MAX) {
+            edit_parameter(&mut app, role, name, "", &Start::Enter);
+        }
+        assert_eq!(app.bm3d_params.volume_options, expected, "{text} {start:?}");
+        let error = app.bm3d_params.validation_error(app.volume.as_ref());
+        if matches!(edit, Edit::Sigma(None)) && !matches!(start, Start::SwitchMethod) {
+            assert!(error.unwrap().contains("Sigma"));
+            assert_eq!(
+                app.processing_manager.state(),
+                &crate::ProcessingState::Idle
+            );
+            return;
+        }
+        assert!(error.is_none());
+        if matches!(start, Start::Enter) {
+            return;
+        }
+        let (config, adaptation) = expected.resolve();
+        let reference =
+            bm4d_denoise_with_adaptation(data.view(), &config, adaptation, None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.processing_manager.is_processing() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            app.poll_processing();
+        }
+        let result = app.processed_volume.unwrap();
+        assert!(
+            result.raw_data() == reference,
+            "edit {text}, start {start:?}"
+        );
+    }
+
+    impl crate::App {
+        pub(crate) fn test_region_after_sigma_edit(&mut self, text: &str) -> bool {
+            self.bm3d_params.expert = true;
+            let button = "Test region…";
+            let tree = edit_parameter(
+                self,
+                Role::CheckBox,
+                "Sigma",
+                text,
+                &Start::EnterThenClick(Role::Button, button),
+            );
+            !tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(button))
+                .unwrap()
+                .1
+                .is_disabled()
+        }
+    }
+
+    fn edit_parameter(
+        app: &mut crate::App,
+        role: Role,
+        name: &str,
+        text: &str,
+        start: &Start,
+    ) -> accesskit::TreeUpdate {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut window = eframe::Frame::_new_kittest();
@@ -513,50 +612,31 @@ mod tests {
                 );
             }
         }
-        let process = if matches!(start, Start::Shortcut | Start::Enter) {
+        let process = if matches!(
+            start,
+            Start::Shortcut | Start::Enter | Start::EnterThenClick(..)
+        ) {
             Event::Key {
                 key: egui::Key::Enter,
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: if matches!(start, Start::Enter) {
-                    egui::Modifiers::NONE
-                } else {
+                modifiers: if matches!(start, Start::Shortcut) {
                     egui::Modifiers::COMMAND
+                } else {
+                    egui::Modifiers::NONE
                 },
             }
         } else {
             click(&tree, Role::Button, "Process")
         };
         frame(vec![process]);
-        frame(vec![]);
-        assert_eq!(app.bm3d_params.volume_options, expected, "{text} {start:?}");
-        let error = app.bm3d_params.validation_error(app.volume.as_ref());
-        if matches!(edit, Edit::Sigma(None)) && !matches!(start, Start::SwitchMethod) {
-            assert!(error.unwrap().contains("Sigma"));
-            assert_eq!(
-                app.processing_manager.state(),
-                &crate::ProcessingState::Idle
-            );
-            return;
+        tree = frame(vec![]);
+        if let Start::EnterThenClick(role, name) = start {
+            frame(vec![click(&tree, *role, name)]);
+            frame(vec![]);
         }
-        assert!(error.is_none());
-        if matches!(start, Start::Enter) {
-            return;
-        }
-        let (config, adaptation) = expected.resolve();
-        let reference =
-            bm4d_denoise_with_adaptation(data.view(), &config, adaptation, None).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while app.processing_manager.is_processing() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            app.poll_processing();
-        }
-        let result = app.processed_volume.unwrap();
-        assert!(
-            result.raw_data() == reference,
-            "edit {text}, start {start:?}"
-        );
+        tree
     }
 
     #[test]
