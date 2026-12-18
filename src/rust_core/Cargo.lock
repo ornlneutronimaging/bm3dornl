@@ -501,6 +501,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bm3d_capi"
+version = "0.14.0"
+dependencies = [
+ "bm3d_core",
+ "ndarray",
+]
+
+[[package]]
 name = "bm3d_core"
 version = "0.14.0"
 dependencies = [

@@ -38,7 +38,11 @@ The docs cover installation, volume denoising, streak removal and the API.
 How to install
 --------------
 
-Use pip for published releases and [Pixi](https://prefix.dev) for a clone.
+For the standalone GUI, download an asset from
+[Releases](https://github.com/ornlneutronimaging/bm3dornl/releases).
+See the [installation guide](https://bm3dornl.readthedocs.io/en/latest/installation.html)
+for unsigned app warnings. Use pip for Python packages and
+[Pixi](https://prefix.dev) for a clone.
 
 Do not run `pip install -e .` in a clone. It is unsupported. `pixi run build`
 compiles the Rust extension and installs the package in editable mode.
@@ -53,7 +57,7 @@ Run the clone's GUI with `pixi run gui`.
 pip install bm3dornl
 
 # With GUI application
-pip install bm3dornl[gui]
+pip install "bm3dornl[gui]"
 ```
 
 **Supported Platforms**
@@ -67,14 +71,26 @@ pip install bm3dornl[gui]
 
 **Windows standalone GUI**
 
-Releases after 0.12.1 also have a portable GUI zip per architecture,
-`bm3dornl-<version>-windows-x64.zip` and `bm3dornl-<version>-windows-arm64.zip`.
-Unzip it and run `bm3dornl.exe`. No install or admin rights are needed.
+Check **Settings → System → About → System type** and download `x64` or `arm64` to match.
+Releases after 0.14.0 include `bm3dornl-<version>-windows-<arch>-setup.exe`.
+Run it to install **BM3DORNL** for your account and launch it from Start.
+Uninstall from **Settings → Apps → Installed apps**. For a portable copy, extract
+`bm3dornl-<version>-windows-<arch>.zip` and run `bm3dornl.exe`.
+Neither option requires Python or administrator rights.
 
-The Windows build is not code-signed yet, so the first launch shows "Windows
-protected your PC". Click **More info**, then **Run anyway**. Windows remembers
-the choice for that file. If Smart App Control is on, Windows may block the
-file with no Run anyway option until the build is signed.
+**macOS standalone GUI (Apple Silicon)**
+
+Open `bm3dornl-<version>-macos-arm64.dmg` and drag `bm3dornl.app` to Applications,
+or use `brew install --cask ornlneutronimaging/bm3dornl/bm3dornl`.
+The [cask](https://github.com/ornlneutronimaging/homebrew-bm3dornl/blob/main/Casks/bm3dornl.rb)
+removes quarantine attributes from the app.
+
+Both platforms ship unsigned builds. If the release shows a SHA-256 digest,
+compare it with your download and stop if they differ. Only proceed for a trusted download
+if your policy permits it. For SmartScreen, choose **More info → Run anyway**
+if offered. For an unverified Mac developer, try opening the app first,
+then use **System Settings → Privacy & Security → Open Anyway**.
+If blocked by policy or warned about malware or damage, stop and contact IT.
 
 Usage
 -----
@@ -180,7 +196,7 @@ Optimizations:
 Development
 -----------
 
-Use Pixi for every command in a clone. See [How to install](#how-to-install)
+Use Pixi 0.84 or newer in a clone. CI pins Pixi 0.86.0. See [How to install](#how-to-install)
 for the install policy. Pixi supplies Python, Maturin, HDF5, and the other
 build dependencies. It does not supply Rust: install a stable Rust toolchain
 with [rustup](https://rustup.rs) first, so that `cargo` is on your PATH.
@@ -198,7 +214,7 @@ Clone the repository, enter its directory, then run `pixi run build`,
 `pixi run test`, and `pixi run gui`, in that order.
 
 ```bash
-# Prerequisites: Pixi and a stable Rust toolchain (rustup)
+# Prerequisites: Pixi 0.84 or newer and a stable Rust toolchain (rustup)
 git clone https://github.com/ornlneutronimaging/bm3dornl.git
 cd bm3dornl
 pixi run build
@@ -211,6 +227,10 @@ first only when you want to create the environment separately.
 
 The first `pixi run gui` compiles the GUI application, which takes a few
 minutes; later runs start immediately.
+
+After a version bump, run `pixi lock`, `pixi run build` and `pixi lock --check`.
+Review the GUI pin in `pixi.lock` and the workspace versions in
+`src/rust_core/Cargo.lock`. Stage both locks with the release metadata.
 
 ### Optional: test-data submodule
 
@@ -238,10 +258,12 @@ planes and streak removal for sinograms.
 
 ### Installation
 
-Released binaries (Linux x86_64, macOS Apple Silicon, Windows x64 and ARM64):
+For the Windows installer, portable zip, macOS disk image or Homebrew cask,
+see [How to install](#how-to-install). Python users on Linux x86_64, macOS
+Apple Silicon and Windows x64 or ARM64 can install both packages together.
 
 ```bash
-pip install bm3dornl[gui]
+pip install "bm3dornl[gui]"
 ```
 
 Or install the GUI separately:
@@ -258,7 +280,7 @@ pixi run gui
 
 ### Launching
 
-The released binary installs a `bm3dornl-gui` command:
+The Python wheel installs a `bm3dornl-gui` command:
 
 ```bash
 bm3dornl-gui

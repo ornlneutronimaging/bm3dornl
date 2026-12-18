@@ -6,24 +6,26 @@ BM3DORNL includes a standalone GUI for processing tomography data.
 Installation
 ------------
 
-Install a released binary for Linux x86_64, macOS Apple Silicon, or Windows x64
-and ARM64:
+See :doc:`installation` for the Windows installer and portable zip, the
+Apple Silicon disk image and Homebrew cask, and unsigned app warnings.
+These standalone options work without Python.
+
+For Linux x86_64, macOS Apple Silicon, or Windows x64 and ARM64, you can
+also install the GUI with Python.
 
 .. code-block:: bash
 
     # Install with the main package
-    pip install bm3dornl[gui]
+    pip install "bm3dornl[gui]"
 
     # Or install separately
     pip install bm3dornl-gui
 
-On Windows, releases after 0.12.1 also have a portable zip that needs no Python.
-See :doc:`installation`.
-
 For a clone, use Pixi. Follow the README's
 `How to install <https://github.com/ornlneutronimaging/bm3dornl#how-to-install>`_
 section.
-Pixi does not run on Windows; :doc:`installation` gives the Windows build steps.
+The project's Pixi environment targets Linux and macOS.
+See :doc:`installation` for Windows build steps.
 
 .. code-block:: bash
 
@@ -32,7 +34,7 @@ Pixi does not run on Windows; :doc:`installation` gives the Windows build steps.
 Launching
 ---------
 
-The released binary installs a ``bm3dornl-gui`` command:
+The Python wheel installs a ``bm3dornl-gui`` command:
 
 .. code-block:: bash
 
@@ -139,6 +141,47 @@ BM3DORNL keeps the export separately. Open **Details** for the paths.
 On Unix, new files follow the usual creation permissions. Replacements keep
 the selected file's mode and group. If the system denies a group change,
 the original file stays in place. Choose a new name to save a separate copy.
+
+BM4D export settings
+--------------------
+
+**Processed** and **Difference** exports record the completed BM4D run.
+In HDF5, look at the scalar attributes of the dataset selected in **Save**
+(default ``/data``). In TIFF and BigTIFF, read the JSON object in the first
+page's ``ImageDescription`` tag (270). **Original** and BM3D exports omit
+these settings.
+
+* ``method`` is ``BM4D``. ``version`` identifies the software release and
+  ``precision`` is the calculation type (``float32`` in the GUI).
+* ``output`` is ``Processed`` for the denoised values or ``Difference`` for
+  the original values minus the denoised values.
+* ``profile`` selects the ``normal`` or ``modified`` stage defaults. ``detail``
+  is the slider value from 0 to 1.
+* ``sigma`` is the global noise standard deviation in ``sigma_units``
+  (``input intensity``). ``sigma_source`` is ``estimated`` or ``supplied``.
+  To repeat an estimated run, keep automatic estimation on. Entering
+  the recorded value manually selects a white noise model.
+* ``step_size`` is the spacing between reference cubes in voxels.
+  ``slab_depth`` counts planes per slab on axis 0.
+
+The following settings contain an override or ``auto`` for automatic selection.
+
+* ``signal_range`` is the intensity span used for normalization.
+* ``threshold`` is the hard-threshold multiplier.
+* ``cube_size`` and ``search_window`` are the block and search cube edge
+  lengths in voxels. ``max_matches`` limits the number of cubes per group.
+
+When filtering runs, the record also gives the full-resolution settings
+for the primary filter (the smoother filter when blending).
+
+* ``hard_cube_size`` and ``wiener_cube_size`` give the cube edge in voxels
+  for the hard-threshold and Wiener stages, respectively.
+* ``hard_max_matches`` and ``wiener_max_matches`` give the corresponding
+  group limits.
+* ``effective_threshold`` is the hard-threshold multiplier used and
+  ``effective_search_window`` is the search cube edge in voxels.
+* ``fine_wiener_cube_size`` gives the finer filter's Wiener cube edge in
+  voxels only when the run blends both filters (0 < detail < 1).
 
 Keyboard Shortcuts
 ------------------

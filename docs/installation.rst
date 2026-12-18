@@ -1,8 +1,65 @@
 Installation
 ============
 
-Requirements
-------------
+Standalone GUI
+--------------
+
+Windows and Apple Silicon Macs can run the GUI without Python. Download
+the file for your computer from the **Assets** list on the
+`BM3DORNL releases page <https://github.com/ornlneutronimaging/bm3dornl/releases>`_.
+The Windows and macOS downloads are unsigned. If the release lists a SHA-256
+digest, compare it with the output of ``Get-FileHash <filename>`` in PowerShell
+or ``shasum -a 256 <filename>`` in Terminal on macOS. Stop if they differ.
+Only continue past a warning
+if you trust the source and your organization's policy permits it.
+
+Windows
+~~~~~~~
+
+In **Settings → System → About**, check **System type**. Choose ``x64``
+for an x64-based processor (Intel or AMD) or ``arm64`` for an ARM-based
+processor. Both options below work without administrator rights.
+
+* **Installer** (releases after 0.14.0). Run
+  ``bm3dornl-<version>-windows-<arch>-setup.exe``. It installs in
+  ``%LOCALAPPDATA%\Programs\BM3DORNL`` for your account. Open **BM3DORNL**
+  from Start. To upgrade, close the app and run the newer installer.
+  To remove it, close the app and choose **Settings → Apps →
+  Installed apps → BM3DORNL → Uninstall**.
+* **Portable zip** (releases after 0.12.1). Use **Extract All** on
+  ``bm3dornl-<version>-windows-<arch>.zip``. In the destination, open the
+  inner ``bm3dornl-<version>-windows-<arch>`` folder and run
+  ``bm3dornl.exe``. To remove it, move out any files you saved in that
+  inner folder, then delete only that folder.
+
+SmartScreen may say **Windows protected your PC** for the installer or
+the app. Check the filename under **More info** before choosing **Run
+anyway**. If Smart App Control or a managed policy blocks the file and
+there is no override, leave the protection enabled and contact IT.
+
+macOS (Apple Silicon)
+~~~~~~~~~~~~~~~~~~~~~
+
+* **Disk image**. Open ``bm3dornl-<version>-macos-arm64.dmg``, drag
+  ``bm3dornl.app`` into **Applications**, eject the disk image and open the
+  app from **Applications**.
+* **Homebrew**. The project cask installs the same app. Its installation
+  script removes quarantine attributes from the app, so review the
+  `cask <https://github.com/ornlneutronimaging/homebrew-bm3dornl/blob/main/Casks/bm3dornl.rb>`_
+  before installing.
+
+  .. code-block:: bash
+
+      brew install --cask ornlneutronimaging/bm3dornl/bm3dornl
+
+If macOS cannot verify the developer, dismiss the alert and go to
+**System Settings → Privacy & Security**. Choose **Open Anyway** for
+BM3DORNL and confirm. If macOS reports damage or malware, stop and check
+the download with IT. See
+`Apple's guidance on opening apps <https://support.apple.com/en-us/102445>`_.
+
+Python requirements
+-------------------
 
 - Python 3.12 or later
 - NumPy, SciPy, scikit-image (installed automatically)
@@ -24,7 +81,7 @@ Install the library and the released GUI:
 
 .. code-block:: bash
 
-    pip install bm3dornl[gui]
+    pip install "bm3dornl[gui]"
 
 To install only the released GUI, run:
 
@@ -46,19 +103,6 @@ Supported Platforms
 +----------+-----------------------+---------+-----+
 | Windows  | ARM64                 | Yes     | Yes |
 +----------+-----------------------+---------+-----+
-
-Windows Standalone GUI
-----------------------
-
-Releases after 0.12.1 also have a portable GUI zip per architecture,
-``bm3dornl-<version>-windows-x64.zip`` and
-``bm3dornl-<version>-windows-arm64.zip``. Unzip it and run ``bm3dornl.exe``.
-No install or admin rights are needed.
-
-The Windows build is not code-signed yet, so the first launch shows "Windows
-protected your PC". Click **More info**, then **Run anyway**. Windows remembers
-the choice for that file. If Smart App Control is on, Windows may block the
-file with no Run anyway option until the build is signed.
 
 Working in a Clone
 ------------------

@@ -203,6 +203,56 @@ jobs:
           name: gui-wheel-windows-${{ matrix.arch }}
           path: src/rust_core/crates/bm3d_gui_egui/dist/*.whl
 
+  build-installers:
+    name: Package Windows ${{ matrix.arch }} installer
+    needs: build-windows
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gui-windows-${{ matrix.arch }}
+          path: portable
+      - name: Package and test installer
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem portable/*.zip
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath portable
+          Copy-Item -LiteralPath "portable/$($zip.BaseName)/bm3dornl.exe" -Destination bm3dornl-gui.exe
+          ./.github/scripts/windows-installer.ps1 -Arch ${{ matrix.arch }} -OutputName "$($zip.BaseName)-setup.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-installer-windows-${{ matrix.arch }}
+          path: "*-setup.exe"
+          if-no-files-found: error
+
+  upload-installers:
+    needs: [build-installers, upload-release-assets]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: gui-installer-windows-*
+          merge-multiple: true
+          path: installers
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
+        with:
+          files: installers/*-setup.exe
+          fail_on_unmatched_files: true
+
   publish-pypi:
     name: Publish GUI to PyPI
     needs: [build-linux, build-macos, build-windows]

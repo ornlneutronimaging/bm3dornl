@@ -2,9 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+- Windows x64 and ARM64 users can install BM3DORNL for their account without
+  administrator rights, launch it from Start and remove it from Installed apps.
+- C and C++ programs can filter strided sinograms and stacks in float32 or
+  float64 through shared or static libraries with CMake and Conan 2 support.
+
 ### Changed
 
 - BM4D runs about 8 to 9% faster with the same output (#223).
+- Single-scale stack filtering raises `ValueError` for negative `threshold`,
+  zero `search_window`, nonpositive `sigma_map_smoothing` when estimating
+  a noise map, or an intensity range too wide for float32. Ctrl-C is checked after every plane, even without progress reporting.
+
+### Fixed
+
+- `bm4d_denoise` identifies `return_info` in the error message when the value
+  is not a Python or NumPy boolean.
+- Python stack calls reject unknown modes and nonpositive `batch_size` values
+  before allocating output. The `fourier_svd` mode applies Fourier-SVD and BM3D
+  to each sinogram independently.
 
 ## 0.14.0 - 2026-12-16
 

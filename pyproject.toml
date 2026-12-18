@@ -61,11 +61,13 @@ disable = ["too-many-locals",
 ]
 
 [tool.pixi.workspace]
+requires-pixi = ">=0.84.0"
 channels = ["conda-forge"]
 platforms = ["osx-arm64", "linux-64"]
 
 [tool.pixi.pypi-dependencies]
 bm3dornl = { path = ".", editable = true }
+tqdm = "*"
 
 [tool.pixi.tasks]
 build = "maturin develop --release"

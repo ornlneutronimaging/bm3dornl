@@ -30,12 +30,13 @@ Use pip for published packages:
     pip install bm3dornl
 
     # With GUI application
-    pip install bm3dornl[gui]
+    pip install "bm3dornl[gui]"
 
 For a clone, use Pixi. Follow the README's
 `How to install <https://github.com/ornlneutronimaging/bm3dornl#how-to-install>`_
 section.
-Pixi does not run on Windows; :doc:`installation` gives the Windows build steps.
+This project's Pixi environment supports Linux x86_64 and macOS ARM64.
+See :doc:`installation` for the Windows build steps.
 
 **Supported Platforms**
 
@@ -76,6 +77,7 @@ Quick Start
    :caption: Contents:
 
    installation
+   c-api
    parameters
    gui
    generic-volume

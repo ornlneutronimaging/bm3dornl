@@ -5,7 +5,7 @@ Single source of truth: src/rust_core/Cargo.toml [workspace.package].version
 
 Usage:
     python scripts/version.py show     # Display current version
-    python scripts/version.py sync     # Sync version to all Python files
+    python scripts/version.py sync     # Sync package and citation metadata
     python scripts/version.py patch    # Bump patch: 0.6.4 -> 0.6.5
     python scripts/version.py minor    # Bump minor: 0.6.4 -> 0.7.0
     python scripts/version.py major    # Bump major: 0.6.4 -> 1.0.0
@@ -39,60 +39,34 @@ def read_version() -> str:
     return match.group(1)
 
 
-def write_cargo_version(version: str) -> None:
-    """Write version to workspace Cargo.toml."""
-    content = CARGO_WORKSPACE.read_text()
-    new_content = re.sub(
-        r'(\[workspace\.package\]\s*\n\s*version\s*=\s*)"[^"]+"',
-        f'\\1"{version}"',
-        content,
-    )
-    CARGO_WORKSPACE.write_text(new_content)
-    print(f"  Updated {CARGO_WORKSPACE.relative_to(REPO_ROOT)}")
-
-
-def sync_python_main(version: str) -> None:
-    """Sync version to main pyproject.toml (package version + optional dep)."""
-    content = PYTHON_MAIN.read_text()
-
-    # Update [project].version
-    new_content = re.sub(
-        r'^(version\s*=\s*)"[^"]+"',
-        f'\\1"{version}"',
-        content,
-        flags=re.MULTILINE,
-    )
-
-    # Update optional dependency: gui = ["bm3dornl-gui==X.Y.Z"]
-    new_content = re.sub(
-        r'(gui\s*=\s*\["bm3dornl-gui)==[^"]+("\])',
-        f"\\1=={version}\\2",
-        new_content,
-    )
-
-    PYTHON_MAIN.write_text(new_content)
-    print(f"  Updated {PYTHON_MAIN.relative_to(REPO_ROOT)}")
-
-
-def sync_python_gui(version: str) -> None:
-    """Sync version to GUI pyproject.toml."""
-    content = PYTHON_GUI.read_text()
-    new_content = re.sub(
-        r'^(version\s*=\s*)"[^"]+"',
-        f'\\1"{version}"',
-        content,
-        flags=re.MULTILINE,
-    )
-    PYTHON_GUI.write_text(new_content)
-    print(f"  Updated {PYTHON_GUI.relative_to(REPO_ROOT)}")
-
-
 def sync_all(version: str) -> None:
-    """Sync version to all Python files."""
-    print(f"Syncing version {version} to Python files...")
-    sync_python_main(version)
-    sync_python_gui(version)
-    print("Done!")
+    """Validate all release fields before writing the workspace version."""
+    project = r'^(version\s*=\s*")[^"]+(")$'
+    fields = [
+        (CARGO_WORKSPACE, r'(\[workspace\.package\]\s*\n\s*version\s*=\s*")[^"]+(")'),
+        (PYTHON_MAIN, project),
+        (PYTHON_MAIN, r'^(gui\s*=\s*\["bm3dornl-gui==)[^"]+("\])$'),
+        (PYTHON_GUI, project),
+        (REPO_ROOT / "CITATION.cff", r'^(version: ")[^"]+(")$'),
+        (
+            CARGO_WORKSPACE.parent / "crates/bm3d_core/README.md",
+            r'^(bm3d_core = ")[^"]+(")$',
+        ),
+    ]
+    updates = {}
+    for path, pattern in fields:
+        if path not in updates:
+            updates[path] = path.read_text(encoding="utf-8")
+        updates[path], count = re.subn(
+            pattern, rf"\g<1>{version}\g<2>", updates[path], flags=re.MULTILINE
+        )
+        if count != 1:
+            raise ValueError(
+                f"Expected one match for {pattern} in {path}, found {count}"
+            )
+    for path, text in updates.items():
+        path.write_text(text, encoding="utf-8")
+        print(f"  Updated {path.relative_to(REPO_ROOT)}")
 
 
 def bump_version(version: str, component: str) -> str:
@@ -120,7 +94,7 @@ def cmd_show() -> None:
 
 
 def cmd_sync() -> None:
-    """Sync version from Cargo.toml to Python files."""
+    """Sync release metadata from the workspace manifest."""
     version = read_version()
     sync_all(version)
 
@@ -133,21 +107,12 @@ def cmd_bump(component: str) -> None:
     print(f"Bumping {component} version: {old_version} -> {new_version}")
     print()
 
-    # Update Cargo.toml first
-    print("Updating Cargo workspace...")
-    write_cargo_version(new_version)
-    print()
-
-    # Sync to Python files
     sync_all(new_version)
     print()
     print(f"Version bumped to {new_version}")
     print()
-    print("Next steps:")
-    print("  1. Review changes: git diff")
-    print("  2. Stage files: git add pyproject.toml src/rust_core/Cargo.toml \\")
-    print("                       src/rust_core/crates/bm3d_gui_egui/pyproject.toml")
-    print(f'  3. Commit: git commit -m "chore: bump version to {new_version}"')
+    print("Refresh both lock files with pixi lock and pixi run build.")
+    print("Review the release metadata and both lock files with git diff.")
 
 
 def main() -> int:

@@ -171,59 +171,17 @@ def test_multiscale_threshold_default_delegates_to_multiscale_binding(monkeypatc
     assert calls["threshold"] is None
 
 
-def test_stack_single_scale_threshold_default_resolves_to_single_scale_default(
-    monkeypatch,
-):
-    calls = {}
-
-    def fake_hard_thresholding_stack(
-        input_noisy,
-        input_pilot,
-        sigma_psd,
-        sigma_map,
-        sigma_random,
-        threshold,
-        patch_size,
-        step_size,
-        search_window,
-        max_matches,
-        progress_callback=None,
-        search_step=None,
-    ):
-        calls["threshold"] = threshold
-        return input_noisy.copy()
-
-    def fake_wiener_filtering_stack(
-        input_noisy,
-        input_pilot,
-        sigma_psd,
-        sigma_map,
-        sigma_random,
-        patch_size,
-        step_size,
-        search_window,
-        max_matches,
-        progress_callback=None,
-        search_step=None,
-    ):
-        return input_noisy.copy()
-
-    monkeypatch.setattr(
-        bm3d_module.bm3d_rust,
-        "bm3d_hard_thresholding_stack",
-        fake_hard_thresholding_stack,
+def test_stack_single_scale_threshold_default_resolves_to_single_scale_default():
+    stack = np.random.default_rng(0).random((2, 16, 48), dtype=np.float32)
+    kwargs = dict(mode="generic", sigma_random=0.1)
+    default = bm3d_ring_artifact_removal(stack, **kwargs)
+    explicit = bm3d_ring_artifact_removal(
+        stack, threshold=bm3d_module.DEFAULT_SINGLE_SCALE_THRESHOLD, **kwargs
     )
-    monkeypatch.setattr(
-        bm3d_module.bm3d_rust,
-        "bm3d_wiener_filtering_stack",
-        fake_wiener_filtering_stack,
+    np.testing.assert_array_equal(default, explicit)
+    assert not np.array_equal(
+        default, bm3d_ring_artifact_removal(stack, threshold=1.5, **kwargs)
     )
-
-    stack = np.zeros((2, 8, 8), dtype=np.float32)
-    sigma_map = np.zeros_like(stack)
-    bm3d_ring_artifact_removal(stack, mode="generic", sigma_map=sigma_map)
-
-    assert calls["threshold"] == bm3d_module.DEFAULT_SINGLE_SCALE_THRESHOLD
 
 
 def test_stack_multiscale_threshold_default_delegates_to_multiscale_binding(
