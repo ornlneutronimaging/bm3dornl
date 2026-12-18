@@ -1571,3 +1571,30 @@ fn owner_unreadable_umask_still_saves_sequences() {
     assert_eq!(saved.read_dir().unwrap().count(), 3);
     open(&regular);
 }
+
+#[test]
+fn failed_move_reports_the_stage_only_while_its_name_refers_to_it() {
+    use super::sequence::hooks::{self, Hook};
+    for swapped in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slices");
+        hooks::add(&path, Hook::Occupy);
+        if swapped {
+            hooks::add(&path, Hook::SwapAfterFailure);
+        }
+        let input = Volume3D::new(Array3::zeros((2, 3, 4)));
+        let req = difference(path.clone(), SaveFormat::Sequence);
+        let result = export(req, &input, Some(&input), &Progress::default());
+        if swapped {
+            let error = result.unwrap_err();
+            assert!(error.contains("find its staging folder"), "{error}");
+            assert!(error.contains(&*path.to_string_lossy()), "{error}");
+        } else {
+            let ExportStatus::Retained { saved, .. } = result.unwrap() else {
+                panic!("Missing recovery path")
+            };
+            assert_eq!(saved.read_dir().unwrap().count(), 2);
+        }
+        assert_eq!(path.read_dir().unwrap().count(), 0);
+    }
+}

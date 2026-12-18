@@ -68,6 +68,11 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
     hooks::swap_stage(path, &saved);
     #[cfg(unix)]
     stage::same(&dir, &saved).map_err(|e| format!("{e} Nothing was published."))?;
+    // A failed move reports the stage only while its name still refers to it.
+    #[cfg(unix)]
+    let held = |saved: &Path| stage::same(&dir, saved).is_ok();
+    #[cfg(not(unix))]
+    let held = |saved: &Path| saved.symlink_metadata().is_ok_and(|meta| meta.is_dir());
     match publish(&saved, path) {
         Ok(()) => {
             #[cfg(unix)]
@@ -91,7 +96,7 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
             }
             Ok(ExportStatus::Saved(path.to_owned()))
         }
-        Err(error) if !saved.symlink_metadata().is_ok_and(|meta| meta.is_dir()) => Err(format!(
+        Err(error) if !held(&saved) => Err(format!(
             "Cannot publish the sequence or find its staging folder. {error}\nRequested path: {}\nStaging folder: {}",
             path.display(),
             saved.display()
@@ -235,7 +240,12 @@ fn publish(from: &Path, to: &Path) -> io::Result<()> {
     if hooks::apply(to) {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    rename_exclusive(from, to)
+    let result = rename_exclusive(from, to);
+    #[cfg(test)]
+    if result.is_err() {
+        hooks::swap_failed_stage(to, from);
+    }
+    result
 }
 
 /// True when the file system or kernel lacks an exclusive rename.
@@ -342,6 +352,8 @@ pub(crate) mod hooks {
         SwapStage,
         /// Restoring the published folder's permissions fails.
         ChmodFails,
+        /// Another process replaces the staging folder after a failed move.
+        SwapAfterFailure,
     }
 
     static HOOKS: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
@@ -374,6 +386,14 @@ pub(crate) mod hooks {
     /// Move the stage aside and put a different folder at its name.
     pub(super) fn swap_stage(path: &Path, stage: &Path) {
         if registered(path).contains(&Hook::SwapStage) {
+            std::fs::rename(stage, stage.with_extension("moved")).unwrap();
+            std::fs::create_dir(stage).unwrap();
+        }
+    }
+
+    /// Replace the stage after a failed move when `SwapAfterFailure` is registered.
+    pub(super) fn swap_failed_stage(path: &Path, stage: &Path) {
+        if registered(path).contains(&Hook::SwapAfterFailure) {
             std::fs::rename(stage, stage.with_extension("moved")).unwrap();
             std::fs::create_dir(stage).unwrap();
         }
