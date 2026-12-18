@@ -12,6 +12,8 @@ fn setting_defaults_off_and_survives_restarts() {
     let restored = Diagnostics::load(root.clone());
     assert!(restored.enabled.load(Ordering::Acquire));
     restored.set_enabled(false).unwrap();
+    assert!(!settings.active());
+    assert!(settings.recording_permit().unwrap().is_none());
     assert!(!Diagnostics::load(root).enabled.load(Ordering::Acquire));
 }
 
@@ -25,6 +27,29 @@ fn unrelated_setting_file_cannot_enable_logging_or_be_replaced() {
     assert!(settings.set_enabled(true).is_err());
     assert!(!temp.path().join("logs").exists());
     assert_eq!(fs::read(path).unwrap(), b"bad");
+}
+
+#[test]
+fn incomplete_header_is_replaced_on_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = Diagnostics::load(temp.path().to_owned());
+    settings.set_enabled(true).unwrap();
+    let mut guard = settings.log.lock().unwrap();
+    let file = guard.as_mut().unwrap();
+    file.set_len(8).unwrap();
+    file.seek(io::SeekFrom::End(0)).unwrap();
+    drop(guard);
+    settings.append("INFO", format_args!("retry")).unwrap();
+    let path = fs::read_dir(temp.path().join("logs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let log = fs::read_to_string(path).unwrap();
+    assert!(log.contains(env!("CARGO_PKG_VERSION")), "{log}");
+    assert!(log.contains(env::consts::OS));
+    assert!(log.ends_with("INFO retry\n"));
 }
 
 #[test]
@@ -51,6 +76,19 @@ fn full_log_restarts_with_version_and_latest_event() {
     assert!(text.ends_with("ERROR last error\n"));
 }
 
+fn run_process(root: &std::path::Path, case: &str) -> std::process::Output {
+    Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "diagnostics::tests::panic_process",
+            "--nocapture",
+        ])
+        .env("BM3D_TEST_DIAGNOSTICS_ROOT", root)
+        .env("BM3D_TEST_DIAGNOSTICS_CASE", case)
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn panic_process() {
     let Some(root) = env::var_os("BM3D_TEST_DIAGNOSTICS_ROOT") else {
@@ -60,6 +98,15 @@ fn panic_process() {
     let settings = DIAGNOSTICS.get().unwrap();
     match env::var("BM3D_TEST_DIAGNOSTICS_CASE").unwrap().as_str() {
         "off" => {}
+        "revoked" => {
+            settings.set_enabled(true).unwrap();
+            assert!(run_process(&settings.root, "revoke").status.success());
+        }
+        "revoke" => {
+            assert!(settings.active());
+            settings.set_enabled(false).unwrap();
+            return;
+        }
         "disable" => {
             settings.set_enabled(true).unwrap();
             settings.set_enabled(false).unwrap();
@@ -93,19 +140,10 @@ fn panic_process() {
 #[test]
 fn only_opted_in_process_writes_errors_and_reports() {
     let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
-    for case in ["off", "on", "disable", "private"] {
+    for case in ["off", "on", "disable", "private", "revoked"] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("app");
-        let output = Command::new(env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "diagnostics::tests::panic_process",
-                "--nocapture",
-            ])
-            .env("BM3D_TEST_DIAGNOSTICS_ROOT", &root)
-            .env("BM3D_TEST_DIAGNOSTICS_CASE", case)
-            .output()
-            .unwrap();
+        let output = run_process(&root, case);
         assert!(!output.status.success());
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
@@ -125,6 +163,15 @@ fn only_opted_in_process_writes_errors_and_reports() {
             .map(|entry| entry.unwrap().path())
             .collect::<Vec<_>>();
         files.sort();
+        if case == "revoked" {
+            assert_eq!(files.len(), 2);
+            for path in files {
+                assert_eq!(path.extension().unwrap(), "log");
+                let text = fs::read_to_string(path).unwrap();
+                assert_eq!(text.lines().count(), 2, "{text}");
+            }
+            continue;
+        }
         let log = fs::read_to_string(files.pop().unwrap()).unwrap();
         assert!(log.contains(env::consts::OS));
         assert!(!log.contains("private"));

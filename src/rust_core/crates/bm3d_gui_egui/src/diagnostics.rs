@@ -82,8 +82,7 @@ fn timestamp() -> u64 {
 
 fn header() -> String {
     format!(
-        "{} bm3dornl {} {} {}\n",
-        timestamp(),
+        "bm3dornl {} {} {}\n",
         env!("CARGO_PKG_VERSION"),
         env::consts::OS,
         env::consts::ARCH
@@ -121,6 +120,20 @@ impl Diagnostics {
             && fs::read(self.marker()).is_ok_and(|bytes| bytes == b"on\n")
     }
 
+    fn active(&self) -> bool {
+        self.enabled.load(Ordering::Acquire) && self.opted_in()
+    }
+
+    fn recording_permit(&self) -> io::Result<Option<File>> {
+        if !self.active() {
+            return Ok(None);
+        }
+        // Revocation waits for active writes. A panic must never wait for a lock.
+        let marker = File::open(self.marker())?;
+        marker.try_lock_shared()?;
+        Ok(self.opted_in().then_some(marker))
+    }
+
     fn set_enabled(&self, enabled: bool) -> io::Result<()> {
         if enabled {
             fs::create_dir_all(&self.root)?;
@@ -138,6 +151,8 @@ impl Diagnostics {
                 if !self.opted_in() {
                     return Err(io::Error::other("Unexpected diagnostics setting"));
                 }
+                let marker = File::open(self.marker())?;
+                marker.lock()?;
                 fs::remove_file(self.marker())?;
             }
         }
@@ -157,9 +172,9 @@ impl Diagnostics {
 
     fn append(&self, level: &str, message: Arguments<'_>) -> io::Result<()> {
         let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.enabled.load(Ordering::Acquire) {
+        let Some(_permit) = self.recording_permit()? else {
             return Ok(());
-        }
+        };
         if log.is_none() {
             *log = Some(self.new_file("gui", ".log")?);
         }
@@ -169,15 +184,19 @@ impl Diagnostics {
             line = format!("{} {level} [oversized message omitted]\n", timestamp());
         }
         let size = file.stream_position()?;
-        if size == 0 || size + line.len() as u64 > MAX_BYTES {
+        let header = header();
+        if size < header.len() as u64 || size + line.len() as u64 > MAX_BYTES {
             file.rewind()?;
             file.set_len(0)?;
-            file.write_all(header().as_bytes())?;
+            file.write_all(header.as_bytes())?;
         }
         file.write_all(line.as_bytes())
     }
 
     fn report(&self, info: &PanicHookInfo<'_>) -> io::Result<()> {
+        let Some(_permit) = self.recording_permit()? else {
+            return Ok(());
+        };
         let mut file = self.new_file("crash", ".txt")?;
         // Formatted panic payloads can contain paths, metadata or pixel values.
         let message = info
@@ -257,7 +276,7 @@ pub fn menu(ui: &mut egui::Ui) {
             return;
         };
         let folder = diagnostics.root.join("logs");
-        let mut enabled = diagnostics.enabled.load(Ordering::Acquire);
+        let mut enabled = diagnostics.active();
         if ui
             .checkbox(&mut enabled, "Save error logs and crash reports")
             .changed()

@@ -77,8 +77,9 @@ Messages that could include private data are withheld. Native faults and
 abrupt termination may leave only the log.
 
 The files contain no input paths or file contents. Nothing is uploaded.
-Review the files before sharing them. Turning logging off keeps existing
-files, which you can delete from the folder.
+Review the files before sharing them. Turning logging off stops recording
+in all open copies of the GUI that share this folder. Existing files stay
+in the folder until you delete them.
 
 Features
 --------
