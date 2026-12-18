@@ -140,6 +140,8 @@ def bm4d_denoise(
 
     Raises
     ------
+    TypeError
+        If return_info is not a Python or NumPy boolean.
     ValueError
         If the input, parameters or output mapping are invalid.
     concurrent.futures.CancelledError
@@ -155,6 +157,9 @@ def bm4d_denoise(
     >>> info["sigma"], info["sigma_source"]
     (0.0, 'estimated')
     """
+    if not isinstance(return_info, (bool, np.bool_)):
+        raise TypeError("return_info must be a bool")
+    return_info = bool(return_info)
     if precision == "float32":
         denoise = bm3d_rust.bm4d_denoise_3d
     elif precision == "float64":
