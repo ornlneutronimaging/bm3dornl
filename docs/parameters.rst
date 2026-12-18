@@ -265,12 +265,14 @@ four standard deviations of adjacent median differences after vertical
 binning) and exceed any excess angular scatter above twice the flanking noise
 variance. The filter keeps a multi-column BM3D correction that agrees with
 that trend within the measured noise; otherwise it estimates the missing
-level from the two flanks. Within 32 columns of a detected wall, intervals
-that fail either test—stripes weaker than the column-median noise tolerance
-or features with elevated angular variance—do not fall back to the ordinary
-BM3D estimate; they are left as the input so the wall cannot smear, and
-blend linearly back to the ordinary multiscale correction between 32 and 64
-columns. A thin layer between different levels, a stripe touching a wall and
+level from the two flanks. A coarse patch spans ``patch_size`` times two to
+the power of the number of active scales. Within half a coarse patch of a
+detected wall, intervals that fail either test—stripes weaker than the
+column-median noise tolerance or features with elevated angular variance—do
+not fall back to the ordinary BM3D estimate; they are left as the input so
+the wall cannot smear, and blend linearly back to the ordinary multiscale
+correction between half a coarse patch and a full coarse patch from the
+wall. A thin layer between different levels, a stripe touching a wall and
 a stripe cut off by the detector boundary may be indistinguishable. The
 filter leaves ambiguous transitions alone.
 
