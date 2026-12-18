@@ -6,6 +6,7 @@ import sys
 import zlib
 
 import numpy as np
+import pytest
 from scipy.ndimage import gaussian_filter1d, shift
 from skimage.transform import iradon
 
@@ -311,6 +312,40 @@ def _decode_frozen_f32(b64_text, shape):
     return raw, np.frombuffer(raw, dtype="<f4").reshape(shape)
 
 
+def _assert_off_aarch64_frozen_close(
+    actual,
+    expected_arr,
+    *,
+    pixel_atol=2.5e-6,
+    col_mean_atol=2.5e-7,
+):
+    np.testing.assert_allclose(actual, expected_arr, rtol=0.0, atol=pixel_atol)
+    diff = actual.astype(np.float64) - expected_arr.astype(np.float64)
+    col_mean_drift = float(np.max(np.abs(diff.mean(axis=-2))))
+    assert col_mean_drift <= col_mean_atol, (
+        f"column-mean drift {col_mean_drift:.3e} exceeds {col_mean_atol:.3e}"
+    )
+
+
+def _assert_matches_frozen_0140(
+    actual,
+    expected_raw,
+    expected_arr,
+    *,
+    pixel_atol=2.5e-6,
+    col_mean_atol=2.5e-7,
+):
+    if (sys.platform, platform.machine()) == ("linux", "aarch64"):
+        assert np.ascontiguousarray(actual, dtype="<f4").tobytes() == expected_raw
+        return
+    _assert_off_aarch64_frozen_close(
+        actual,
+        expected_arr,
+        pixel_atol=pixel_atol,
+        col_mean_atol=col_mean_atol,
+    )
+
+
 def test_frozen_0140_release_byte_equivalence_2d_and_3d():
     r = np.arange(16, dtype=np.float32)[:, None]
     c = np.arange(24, dtype=np.float32)[None, :]
@@ -410,25 +445,21 @@ def test_frozen_0140_release_byte_equivalence_2d_and_3d():
     assert np.any(rest_w != 0.0)
     assert abs(float(np.median(rest_w[rest_w != 0.0]))) > 0.0
 
-    # The stored 0.14.0 denoised buffers were recorded on linux-aarch64; other OS/CPU
-    # targets (for example x86-64 baseline without fused FMA vs aarch64 NEON FMA) differ
-    # by up to ~2e-6 inside block-matching distances, BM3D 3D transforms, libm expf, and
-    # SciPy's float64-to-float32 1D Gaussian slice-map blur.
-    if (sys.platform, platform.machine()) == ("linux", "aarch64"):
-        assert out_2d.astype("<f4").tobytes() == raw_2d
-        assert out_3d.astype("<f4").tobytes() == raw_3d
-        assert (
-            np.ascontiguousarray(out_w2d[:, [6, 41]], dtype="<f4").tobytes() == raw_w2d
-        )
-        assert (
-            np.ascontiguousarray(out_w3d[:, :, [6, 41]], dtype="<f4").tobytes()
-            == raw_w3d
-        )
-    else:
-        np.testing.assert_allclose(out_2d, arr_2d, rtol=0.0, atol=5e-6)
-        np.testing.assert_allclose(out_3d, arr_3d, rtol=0.0, atol=5e-6)
-        np.testing.assert_allclose(out_w2d[:, [6, 41]], arr_w2d, rtol=0.0, atol=5e-6)
-        np.testing.assert_allclose(out_w3d[:, :, [6, 41]], arr_w3d, rtol=0.0, atol=5e-6)
+    # The stored 0.14.0 denoised buffers were recorded on linux-aarch64. Measured on
+    # linux-x86_64 across all six stored buffers (1 to 8 threads), the maximum absolute
+    # pixel difference is 1.73e-6 (s2d: 1.73e-6, s3d: 1.43e-6, 0.0 on the max_matches=1
+    # buffers) and the largest column-mean drift is 1.34e-7 (s3d: 1.34e-7, s2d: 5.22e-8,
+    # 0.0 on the max_matches=1 buffers); off linux-aarch64, enforce pixel_atol=2.5e-6
+    # with a separate column-mean bound col_mean_atol=2.5e-7.
+    _assert_matches_frozen_0140(out_2d, raw_2d, arr_2d)
+    _assert_matches_frozen_0140(out_3d, raw_3d, arr_3d)
+    _assert_matches_frozen_0140(out_w2d[:, [6, 41]], raw_w2d, arr_w2d)
+    _assert_matches_frozen_0140(out_w3d[:, :, [6, 41]], raw_w3d, arr_w3d)
+
+    shifted_col = arr_2d.copy()
+    shifted_col[:, 3] += np.float32(5e-7)
+    with pytest.raises(AssertionError, match="column-mean drift"):
+        _assert_off_aarch64_frozen_close(shifted_col, arr_2d)
 
 
 def test_clear_stripes_match_unrestricted_pipeline_bit_for_bit():
@@ -721,6 +752,181 @@ _FROZEN_0140_ALLINF3D_B64 = (
 )
 
 
+def _reflect_idx(idx, n):
+    if idx < 0:
+        return min(-idx - 1, n - 1)
+    if idx >= n:
+        return max(n - 2 - (idx - n), 0)
+    return idx
+
+
+def _discrete_gaussian_kernel_1d(sigma):
+    if sigma <= 0.0:
+        return np.array([1.0], dtype=np.float64)
+    radius = int(np.ceil(4.0 * sigma))
+    x = np.arange(-radius, radius + 1, dtype=np.float64)
+    k = np.exp(-0.5 * (x / sigma) ** 2)
+    return k / np.sum(k)
+
+
+def _blur_1d_reflect(arr, sigma, axis=-1):
+    k = _discrete_gaussian_kernel_1d(sigma)
+    rad = len(k) // 2
+    if rad == 0:
+        return np.asarray(arr, dtype=np.float64).copy()
+    moved = np.moveaxis(np.asarray(arr, dtype=np.float64), axis, -1)
+    n = moved.shape[-1]
+    padded = moved[..., [_reflect_idx(i, n) for i in range(-rad, n + rad)]]
+    out = np.zeros_like(moved)
+    for j, w in enumerate(k):
+        out += w * padded[..., j : j + n]
+    return np.moveaxis(out, -1, axis)
+
+
+def _geyer_tau_1d(clipped, energy, cap_scale=0.0, b_shift=0.0, rows_fin=0):
+    rows = len(clipped)
+    if rows <= 2 or energy <= 1e-20 * rows * cap_scale * cap_scale:
+        return 1.0
+    rf = float(rows_fin if rows_fin > 0 else rows)
+    denom_scale = max(1.0 - b_shift, 0.45)
+    max_lag = rows // 2
+    tau = 1.0
+    prev_pair = np.inf
+    lag = 1
+    while lag <= max_lag:
+        rho1 = float(np.dot(clipped[:-lag], clipped[lag:])) / energy
+        if b_shift > 0.0:
+            rho1 = (rho1 + b_shift * max(0.0, 1.0 - lag / rf)) / denom_scale
+        if lag + 1 <= max_lag:
+            l2 = lag + 1
+            rho2 = float(np.dot(clipped[:-l2], clipped[l2:])) / energy
+            if b_shift > 0.0:
+                rho2 = (rho2 + b_shift * max(0.0, 1.0 - l2 / rf)) / denom_scale
+        else:
+            rho2 = 0.0
+        pair_sum = min(rho1 + rho2, prev_pair)
+        if pair_sum <= 0.0:
+            break
+        prev_pair = pair_sum
+        tau += 2.0 * pair_sum
+        lag += 2
+    return max(1.0, tau)
+
+
+def _smoothstep_scalar(val_abs, scale, z_lo, z_hi):
+    if not np.isfinite(val_abs) or not np.isfinite(scale) or scale <= 0.0:
+        return 0.0
+    snr = val_abs / scale
+    if snr <= z_lo:
+        return 0.0
+    if snr >= z_hi:
+        return 1.0
+    t = (snr - z_lo) / (z_hi - z_lo)
+    return float(t * t * (3.0 - 2.0 * t))
+
+
+def _column_n_eff_and_se_med(z_norm, sigma_smooth=3.0):
+    sino64 = np.asarray(z_norm, dtype=np.float64)
+    rows, cols = sino64.shape
+    res0 = sino64 - _blur_1d_reflect(
+        _blur_1d_reflect(sino64, 3.0, axis=1), sigma_smooth, axis=0
+    )
+    hp_sigma = max(6.0, 2.0 * float(sigma_smooth))
+    use_hp = rows >= 24
+    if use_hp:
+        k_hp = _discrete_gaussian_kernel_1d(hp_sigma)
+        h_hp = -k_hp.copy()
+        h_hp[len(h_hp) // 2] += 1.0
+        hp_autocov = np.array(
+            [float(np.dot(h_hp[: len(h_hp) - d], h_hp[d:])) for d in range(len(h_hp))],
+            dtype=np.float64,
+        )
+        f_std = float(np.sqrt(max(hp_autocov[0], 1e-12)))
+        hp = res0 - _blur_1d_reflect(res0, hp_sigma, axis=0)
+    else:
+        hp_autocov = np.array([1.0], dtype=np.float64)
+        f_std = 1.0
+        hp = res0.copy()
+
+    med_hp = np.median(hp, axis=0)
+    mad = np.median(np.abs(hp - med_hp[None, :]), axis=0)
+    sigma = 1.4826 * mad / f_std
+    zero_s = sigma <= 0.0
+    if np.any(zero_s) and rows > 1:
+        sigma[zero_s] = np.std(hp[:, zero_s], axis=0, ddof=1) / f_std
+    pos = sigma[sigma > 0.0]
+    med_sigma = float(np.median(pos)) if len(pos) > 0 else 0.0
+    sigma_floor = max(0.5 * med_sigma, 1e-5 * float(np.max(np.abs(res0))), 1e-12)
+    sigma_eff = np.maximum(sigma, sigma_floor)
+
+    if rows >= 180:
+        hw = 73
+        win = float(2 * hw + 1)
+        idx1 = [_reflect_idx(i, rows) for i in range(-hw, rows + hw)]
+        cs1 = np.vstack([np.zeros((1, cols)), np.cumsum(res0[idx1], axis=0)])
+        p1 = (cs1[2 * hw + 1 :] - cs1[: -(2 * hw + 1)]) / win
+        cs2 = np.vstack([np.zeros((1, cols)), np.cumsum(p1[idx1], axis=0)])
+        ac_res = res0 - (cs2[2 * hw + 1 :] - cs2[: -(2 * hw + 1)]) / win
+        w_tri = np.maximum(0.0, win - np.abs(np.arange(-(2 * hw), 2 * hw + 1))) / (
+            win * win
+        )
+        w_det = float(np.sum(w_tri * w_tri)) + 0.5 / rows
+    else:
+        ac_res = res0 - np.median(res0, axis=0)[None, :]
+        w_det = 0.0
+    ac_centered = ac_res - np.mean(ac_res, axis=0)[None, :]
+
+    n_eff = np.empty(cols, dtype=np.float64)
+    se_med = np.empty(cols, dtype=np.float64)
+    for c in range(cols):
+        cap_ac = 2.5 * sigma_eff[c]
+        clipped = np.clip(ac_centered[:, c], -cap_ac, cap_ac)
+        tau1 = _geyer_tau_1d(clipped, float(np.dot(clipped, clipped)), cap_ac)
+        if use_hp and tau1 > 1.0:
+            phi = np.clip((tau1 - 1.0) / (tau1 + 1.0), 0.0, 0.995)
+            d_idx = np.arange(1, len(hp_autocov), dtype=np.float64)
+            var_c = hp_autocov[0] + 2.0 * float(np.dot(hp_autocov[1:], phi**d_idx))
+            f_corr = float(np.sqrt(max(var_c, 0.04 * hp_autocov[0])))
+            sig_c = max(sigma_eff[c] * (f_std / f_corr), sigma_floor)
+        else:
+            sig_c = sigma_eff[c]
+        if tau1 > 2.0 and (not use_hp or sig_c > 1.15 * sigma_eff[c]):
+            cap_ac2 = 3.5 * sig_c
+            clipped2 = np.clip(ac_centered[:, c], -cap_ac2, cap_ac2)
+            unclip2 = float(np.mean(np.abs(ac_centered[:, c]) < cap_ac2))
+            uc_w = _smoothstep_scalar(unclip2, 1.0, 0.65, 0.85)
+            b_sh = min((tau1 - 1.0) * w_det, 0.30) * uc_w
+            e2 = float(np.dot(clipped2, clipped2))
+            tau = _geyer_tau_1d(clipped2, e2, cap_ac2, b_sh, rows)
+            if tau > 5.0 and w_det * uc_w > 0.0 and rows > 18:
+                b_sh2 = min((tau - 1.0) * (w_det * uc_w), 0.35)
+                tau = _geyer_tau_1d(clipped2, e2, cap_ac2, b_sh2, rows)
+            if use_hp:
+                phi = np.clip((tau - 1.0) / (tau + 1.0), 0.0, 0.995)
+                d_idx = np.arange(1, len(hp_autocov), dtype=np.float64)
+                var_c = hp_autocov[0] + 2.0 * float(np.dot(hp_autocov[1:], phi**d_idx))
+                f_corr = float(np.sqrt(max(var_c, 0.04 * hp_autocov[0])))
+                sig_c = max(sigma_eff[c] * (f_std / f_corr), sigma_floor)
+        else:
+            tau = tau1
+        ne = rows / tau
+        n_eff[c] = ne
+        if ne <= 2.0:
+            se_med[c] = (
+                np.inf
+                if rows >= 16
+                else np.sqrt(np.pi / (2.0 * rows)) * sig_c * np.sqrt(tau) * 3.0
+            )
+        else:
+            se_med[c] = (
+                np.sqrt(np.pi / (2.0 * rows))
+                * sig_c
+                * np.sqrt(tau)
+                * np.sqrt(ne / (ne - 2.0))
+            )
+    return n_eff, se_med
+
+
 def test_all_infinite_longer_scan_keeps_0140_bytes_2d_and_3d():
     rows, cols = 180, 32
     ra = np.arange(rows, dtype=np.uint64)[:, None]
@@ -754,6 +960,76 @@ def test_all_infinite_longer_scan_keeps_0140_bytes_2d_and_3d():
         / (np.float32(ai2d.max()) - np.float32(ai2d.min())),
         dtype=np.float32,
     )
+    z1 = np.ascontiguousarray(
+        (ai3d[1] - np.float32(ai3d[1].min()))
+        / (np.float32(ai3d[1].max()) - np.float32(ai3d[1].min())),
+        dtype=np.float32,
+    )
+    # Confirm every column in both slices genuinely reaches n_eff <= 2 (infinite se_med),
+    # rather than merely triggering scan-wide correlation back-off with finite uncertainty.
+    n_eff_0, se_med_0 = _column_n_eff_and_se_med(z0, sigma_smooth=3.0)
+    n_eff_1, se_med_1 = _column_n_eff_and_se_med(z1, sigma_smooth=3.0)
+    assert np.all(n_eff_0 <= 2.0) and np.all(np.isinf(se_med_0))
+    assert np.all(n_eff_1 <= 2.0) and np.all(np.isinf(se_med_1))
+
+    # Also verify through the compiled Rust estimator itself: inside a skewed weak scan
+    # with nonzero scan-wide dc_remove, an ordinary correlated column (finite se_prof,
+    # n_eff > 2, which also gives zero restoration on a homogeneous scan) receives
+    # nonzero dc_remove, whereas an infinite-uncertainty column receives exact +0.0f32.
+    w_cols, slot = 192, 96
+    rw = np.arange(rows, dtype=np.uint64)[:, None]
+    cw = np.arange(w_cols, dtype=np.uint64)[None, :]
+    xw = (
+        rw * np.uint64(6364136223846793005)
+        + cw * np.uint64(1442695040888963407)
+        + np.uint64(1)
+    )
+    xw = (xw ^ (xw >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    hw_int = ((xw >> np.uint64(32)) % np.uint64(8)).astype(np.int64)
+    skew_bg = np.float32(0.5) + np.where(
+        hw_int < 2,
+        np.float32(0.125),
+        np.float32(-0.015625) * ((hw_int - 2).astype(np.float32)),
+    )
+    corr0 = np.float32(0.5) + alt_sign * (np.float32(0.2) * half_step) + noise_dyadic
+    z_corr = np.ascontiguousarray(
+        (corr0 - np.float32(corr0.min()))
+        / (np.float32(corr0.max()) - np.float32(corr0.min())),
+        dtype=np.float32,
+    )
+    n_eff_corr, se_med_corr = _column_n_eff_and_se_med(z_corr, sigma_smooth=3.0)
+    assert np.all(n_eff_corr > 10.0) and np.all(np.isfinite(se_med_corr))
+    _, rest_corr_homog = bm3d_rust.estimate_streak_profile_and_restore_rust(
+        z_corr, 3.0, 2
+    )
+    assert rest_corr_homog.astype("<f4").tobytes() == b"\x00" * (4 * cols)
+
+    z_corr_centered = (
+        z_corr - np.median(z_corr, axis=0, keepdims=True) + np.float32(0.5)
+    )
+    probe_corr = skew_bg.copy()
+    probe_corr[:, slot - 12 : slot + 13] = z_corr_centered[
+        :, [_reflect_idx(d, cols) for d in range(-12, 13)]
+    ]
+    _, rest_probe_corr = bm3d_rust.estimate_streak_profile_and_restore_rust(
+        probe_corr, 3.0, 2
+    )
+    assert abs(float(rest_probe_corr[slot])) > 0.04
+
+    for z_slice in (z0, z1):
+        z_centered = (
+            z_slice - np.median(z_slice, axis=0, keepdims=True) + np.float32(0.5)
+        )
+        for col_idx in range(cols):
+            idx25 = [_reflect_idx(col_idx + d, cols) for d in range(-12, 13)]
+            probe = skew_bg.copy()
+            probe[:, slot - 12 : slot + 13] = z_centered[:, idx25]
+            _, rest_probe = bm3d_rust.estimate_streak_profile_and_restore_rust(
+                probe, 3.0, 2
+            )
+            assert abs(float(np.median(rest_probe[:40]))) > 0.04
+            assert rest_probe[slot].astype("<f4").tobytes() == b"\x00\x00\x00\x00"
+
     prof_ai, rest_ai = bm3d_rust.estimate_streak_profile_and_restore_rust(z0, 3.0, 2)
     unres_ai = bm3d_rust.estimate_streak_profile_rust(
         z0, 3.0, 2, shrink_by_significance=False
@@ -802,9 +1078,5 @@ def test_all_infinite_longer_scan_keeps_0140_bytes_2d_and_3d():
 
     raw_ai2d, arr_ai2d = _decode_frozen_f32(_FROZEN_0140_ALLINF2D_B64, ai2d.shape)
     raw_ai3d, arr_ai3d = _decode_frozen_f32(_FROZEN_0140_ALLINF3D_B64, ai3d.shape)
-    if (sys.platform, platform.machine()) == ("linux", "aarch64"):
-        assert out_2d.astype("<f4").tobytes() == raw_ai2d
-        assert out_3d.astype("<f4").tobytes() == raw_ai3d
-    else:
-        np.testing.assert_allclose(out_2d, arr_ai2d, rtol=0.0, atol=5e-6)
-        np.testing.assert_allclose(out_3d, arr_ai3d, rtol=0.0, atol=5e-6)
+    _assert_matches_frozen_0140(out_2d, raw_ai2d, arr_ai2d)
+    _assert_matches_frozen_0140(out_3d, raw_ai3d, arr_ai3d)

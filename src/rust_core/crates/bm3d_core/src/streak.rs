@@ -1938,8 +1938,8 @@ pub fn streak_profile_and_restoration<F: Bm3dFloat>(
 
     let mut diff_work = stats.raw_diff.clone();
     let med_raw_diff = median_slice(&mut diff_work);
-    // Approximate inverse high-pass skew scale (1.1592 at sigma = 6 vs first-order
-    // weakly skewed sum(h^2)/sum(h^3) = 1.1267, compensating zero-count clipping).
+    // Approximate inverse high-pass skew scale: 1.1592 at sigma = 6, versus
+    // sum(h^2)/sum(h^3) = 1.1267 for weakly skewed i.i.d. noise.
     let skew_step = if stats.use_hp {
         med_raw_diff / (0.5 * (stats.f_var + stats.f_skew))
     } else {
