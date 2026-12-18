@@ -77,6 +77,7 @@ Quick Start
    :caption: Contents:
 
    installation
+   c-api
    parameters
    gui
    generic-volume

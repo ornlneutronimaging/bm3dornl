@@ -93,3 +93,19 @@ def test_fourier_svd_wall_protection():
     wall_mean = np.mean(corrected[:, 50])
     print(f"Wall Protection: Mean {wall_mean}")
     assert wall_mean > 90.0, f"Wall attacked! Mean dropped to {wall_mean}"
+
+
+@pytest.mark.parametrize("mode", ["fourier_svd", "Fourier_SVD", "fouriersvd"])
+def test_fourier_stack_runs_each_sinogram_independently(mode):
+    from bm3dornl import bm3d_ring_artifact_removal as clean
+
+    data = np.random.default_rng(3).uniform(0.25, 0.95, (3, 21, 65)).astype(np.float32)
+    data[0] *= 0.5
+    kwargs = dict(mode=mode, sigma_random=0.015, search_step=2, threshold=2.4)
+    progress = []
+    output = clean(
+        data, batch_size=2, progress=lambda i, n: progress.append((i, n)), **kwargs
+    )
+    expected = np.stack([clean(image, **kwargs) for image in data])
+    assert output.tobytes() == expected.tobytes()
+    assert progress == [(1, 3), (2, 3), (3, 3)]

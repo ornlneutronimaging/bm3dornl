@@ -870,12 +870,12 @@ impl<F: Bm3dFloat> KernelChunkScratch<F> {
     }
 }
 
-struct KernelScratchPool<F: Bm3dFloat> {
+pub(crate) struct KernelScratchPool<F: Bm3dFloat> {
     chunks: Vec<KernelChunkScratch<F>>,
 }
 
 impl<F: Bm3dFloat> KernelScratchPool<F> {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { chunks: Vec::new() }
     }
 
@@ -2047,6 +2047,28 @@ pub fn run_bm3d_step<F: Bm3dFloat>(
     config: &Bm3dKernelConfig<F>,
     plans: &Bm3dPlans<F>,
 ) -> Result<Array2<F>, String> {
+    run_bm3d_step_with_scratch(
+        input_noisy,
+        input_pilot,
+        mode,
+        sigma_psd,
+        sigma_map,
+        config,
+        plans,
+        &mut KernelScratchPool::new(),
+    )
+}
+
+pub(crate) fn run_bm3d_step_with_scratch<F: Bm3dFloat>(
+    input_noisy: ArrayView2<F>,
+    input_pilot: ArrayView2<F>,
+    mode: Bm3dMode,
+    sigma_psd: ArrayView2<F>,
+    sigma_map: ArrayView2<F>,
+    config: &Bm3dKernelConfig<F>,
+    plans: &Bm3dPlans<F>,
+    scratch: &mut KernelScratchPool<F>,
+) -> Result<Array2<F>, String> {
     if input_pilot.dim() != input_noisy.dim() {
         return Err(format!(
             "Dimension mismatch: input_noisy has shape {:?}, but input_pilot has shape {:?}",
@@ -2069,7 +2091,7 @@ pub fn run_bm3d_step<F: Bm3dFloat>(
     let (rows, cols) = input_noisy.dim();
     check_image_size(rows, cols, config.patch_size)?;
 
-    Ok(run_bm3d_kernel(
+    Ok(run_bm3d_kernel_with_scratch(
         input_noisy,
         input_pilot,
         mode,
@@ -2077,6 +2099,7 @@ pub fn run_bm3d_step<F: Bm3dFloat>(
         sigma_map,
         config,
         plans,
+        scratch,
     ))
 }
 

@@ -17,6 +17,7 @@ pub mod multiscale;
 pub mod noise_estimation;
 pub mod orchestration;
 pub mod pipeline;
+pub mod stack;
 pub mod streak;
 pub mod transforms;
 pub mod utils;

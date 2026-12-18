@@ -87,7 +87,10 @@ Mode Selection
      - Description
    * - ``mode``
      - ``"streak"``
-     - Operation mode. Use ``"generic"`` for white noise, ``"streak"`` for ring artifacts.
+     - Use ``"generic"`` for white noise or ``"streak"`` for ring artifacts.
+       ``"fourier_svd"`` applies Fourier-SVD preprocessing and BM3D
+       independently to each sinogram, with its own intensity range.
+       An unknown stack mode raises ``ValueError``.
 
 .. note::
 
@@ -106,9 +109,9 @@ Noise Parameters
      - Description
    * - ``sigma_random``
      - ``0.0``
-     - Random-noise standard deviation in units of the data range (max - min,
-       of the whole stack for 3D input). ``0.0`` estimates it from each
-       sinogram.
+     - Random-noise standard deviation in units of the data range (max - min).
+       Generic and streak stacks use the whole stack range. Fourier-SVD uses
+       each plane's range. ``0.0`` estimates the noise from each sinogram.
 
 **The automatic estimate:**
 
@@ -148,7 +151,8 @@ Block Matching Parameters
        It must not exceed ``patch_size``; a larger value raises ``ValueError``.
    * - ``search_window``
      - ``24``
-     - Maximum search distance for finding similar patches.
+     - Maximum search distance for finding similar patches. A zero window
+       raises ``ValueError``.
    * - ``max_matches``
      - ``16``
      - Maximum number of similar patches per 3D group.
@@ -167,7 +171,8 @@ Block Matching Parameters
 Streak Mode Parameters
 ----------------------
 
-These parameters only apply when ``mode="streak"``:
+Streak estimation and the PSD model apply in ``"streak"`` mode. Single-scale
+stacks in both ``"streak"`` and ``"generic"`` modes use local noise maps.
 
 .. list-table::
    :header-rows: 1
@@ -185,7 +190,8 @@ These parameters only apply when ``mode="streak"``:
    * - ``sigma_map_smoothing``
      - ``20.0``
      - Smoothing width for the noise map. This map stores a local noise estimate
-       for each input position.
+       for each input position. When estimating the map for a single-scale
+       stack, a nonpositive or nonfinite width raises ``ValueError``.
    * - ``streak_sigma_scale``
      - ``1.1``
      - Scale factor for streak sigma estimation.
@@ -206,14 +212,15 @@ Advanced Parameters
      - Description
    * - ``threshold``
      - ``None``
-     - Hard thresholding coefficient. ``None`` uses the backend default:
+     - A negative hard threshold raises ``ValueError``. ``None`` selects
        ``2.7`` for single-scale BM3D and ``3.5`` for multi-scale BM3D.
    * - ``batch_size``
      - ``32``
      - Number of stack slices processed together. Smaller chunks use less memory.
+       A zero or negative stack batch size raises ``ValueError``.
    * - ``sigma_map``
      - ``None``
-     - Optional map of local noise estimates for three-dimensional processing.
+     - Optional map of local noise estimates for single-scale generic and streak stacks.
 
 Multiscale Mode (Experimental)
 ------------------------------

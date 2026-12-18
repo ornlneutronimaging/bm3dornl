@@ -12,6 +12,7 @@ use numpy::{PyArray1, PyArray2, PyArray3, PyReadonlyArray2, PyReadonlyArray3, To
 use pyo3::prelude::*;
 
 mod bm4d;
+mod stack;
 use bm3d_core::pipeline::check_image_size;
 use bm3d_core::{Bm3dConfig, RingRemovalMode, bm3d_ring_artifact_removal};
 use bm3d_core::{Bm3dFloat, Bm3dKernelConfig, Bm3dPlans};
@@ -1170,6 +1171,8 @@ fn bm3d_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // f32 (single precision) functions
     m.add_function(wrap_pyfunction!(bm3d_hard_thresholding, m)?)?;
     m.add_function(wrap_pyfunction!(bm3d_wiener_filtering, m)?)?;
+    m.add_function(wrap_pyfunction!(stack::filter_stack, m)?)?;
+    m.add_function(wrap_pyfunction!(stack::filter_stack_f64, m)?)?;
     m.add_function(wrap_pyfunction!(bm3d_hard_thresholding_stack, m)?)?;
     m.add_function(wrap_pyfunction!(bm3d_wiener_filtering_stack, m)?)?;
     m.add_function(wrap_pyfunction!(test_block_matching_rust, m)?)?;
