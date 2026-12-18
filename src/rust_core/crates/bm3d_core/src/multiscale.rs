@@ -38,6 +38,7 @@ const DEFAULT_MULTISCALE_FILTER_STRENGTH: f64 = 1.0;
 
 /// Default threshold for multi-scale
 const DEFAULT_MULTISCALE_THRESHOLD: f64 = 3.5;
+const PROFILE_WINDOW: usize = 201;
 
 /// Target height of the vertically binned sinogram (Mäkinen et al. 2021,
 /// Section 3.2 and Figure 5). Streaks are vertically constant, so they
@@ -1006,6 +1007,207 @@ fn multiscale_denoise_log_domain<F: Bm3dFloat>(
     Ok(output)
 }
 
+/// Locate the reach of a persistent step without assigning columns to sides.
+fn wall_weights<F: Bm3dFloat>(
+    medians: &[F],
+    scatter: &[F],
+    slopes: &[F],
+    span: usize,
+    tolerance: F,
+) -> Vec<F> {
+    // A median can displace the step by the width of a nearby stripe. Only
+    // the neighborhood, never the boundary of the object, comes from it.
+    let levels = compute_1d_median_filter(medians, span | 1);
+    let mut weight = vec![F::zero(); levels.len()];
+    for i in 1..levels.len() {
+        let jump = (levels[i] - levels[i - 1] - slopes[i - 1]).abs();
+        let noise = scatter[i.saturating_sub(5)]
+            .max(scatter[(i + 4).min(levels.len() - 1)])
+            .sqrt();
+        if jump <= tolerance.max(F::from_f64_c(2.0) * noise) {
+            continue;
+        }
+        let start = i.saturating_sub(span);
+        let end = (i + span).min(levels.len());
+        for (j, w) in weight[start..end].iter_mut().enumerate() {
+            let distance = (start + j).abs_diff(i).min((start + j).abs_diff(i - 1));
+            let taper = F::usize_as(2 * (span - distance)) / F::usize_as(span);
+            *w = w.max(taper.min(F::one()));
+        }
+    }
+    weight
+}
+
+/// A stripe has opposite jumps and rejoins the same level or local slope.
+fn returns_to_background<F: Bm3dFloat>(
+    medians: &[F],
+    slopes: &[F],
+    start: usize,
+    end: usize,
+    tolerance: F,
+) -> bool {
+    let first = medians[start] - medians[start - 1] - slopes[start - 1];
+    let last = medians[end] - medians[end - 1] - slopes[end - 1];
+    if first.is_sign_positive() == last.is_sign_positive() {
+        return false;
+    }
+    let change = medians[end] - medians[start - 1];
+    if change.abs() <= tolerance {
+        return true;
+    }
+    // Require the detrended entry and exit jumps to cancel so opposite noise
+    // perturbations inside a flat interval do not pass as a slope.
+    if (first + last).abs() > tolerance {
+        return false;
+    }
+    let slope = (slopes[start - 1] + slopes[end - 1]) * F::from_f64_c(0.5);
+    (change - F::usize_as(end - start + 1) * slope).abs() <= tolerance
+}
+
+/// Average only a level flank. On a slope the two immediate neighbors
+/// interpolate the missing interval without displacing the surrounding data.
+fn flank<F: Bm3dFloat>(mut samples: impl Iterator<Item = F>, tolerance: F) -> F {
+    let anchor = samples.next().unwrap();
+    let mut sum = anchor;
+    let mut count = 1;
+    for sample in samples.take(3) {
+        if (sample - anchor).abs() > tolerance {
+            break;
+        }
+        sum += sample;
+        count += 1;
+    }
+    sum / F::usize_as(count)
+}
+
+/// Compute wall neighborhood weights and supported local stripe replacements.
+fn wall_correction<F: Bm3dFloat>(
+    correction: &[F],
+    medians: &[F],
+    variances: &[F],
+    patch_span: usize,
+) -> Option<(Vec<F>, Vec<F>)> {
+    let gradients: Vec<F> = medians.windows(2).map(|p| p[1] - p[0]).collect();
+    let slopes = compute_1d_median_filter(&gradients, 9);
+    let deviations: Vec<F> = gradients
+        .iter()
+        .zip(&slopes)
+        .map(|(&g, &s)| (g - s).abs())
+        .collect();
+    // Six median absolute deviations are about four standard deviations
+    // for Gaussian noise. The column medians already average over angles.
+    let mut magnitudes = deviations.clone();
+    let typical = median_of(&mut magnitudes).unwrap_or(F::zero());
+    let scale = medians.iter().fold(F::zero(), |m, x| m.max(x.abs()));
+    let tolerance = F::from_f64_c(6.0) * typical.max(F::epsilon() * scale);
+    // Estimate angular scatter on each side separately. An edge moving
+    // a few columns can dominate a single window centered on the step.
+    let scatter = compute_1d_median_filter(variances, 9);
+    let weights = wall_weights(medians, &scatter, &slopes, patch_span, tolerance);
+    if weights.iter().all(|&w| w == F::zero()) {
+        return None;
+    }
+
+    let breaks: Vec<_> = deviations
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &d)| (d > tolerance).then_some(i + 1))
+        .collect();
+    let mut local = vec![F::zero(); correction.len()];
+    let mut widths = vec![usize::MAX; breaks.len()];
+    for (i, pair) in breaks.windows(2).enumerate() {
+        let (start, end) = (pair[0], pair[1]);
+        if end - start <= patch_span / 2
+            && returns_to_background(medians, &slopes, start, end, tolerance)
+        {
+            widths[i] = end - start;
+        }
+    }
+    // Odd chains sharing an outer background alternate stripes and clean gaps;
+    // any other multi-interval chain is ambiguous.
+    let mut c_start = 0;
+    while c_start < widths.len() {
+        if widths[c_start] == usize::MAX {
+            c_start += 1;
+            continue;
+        }
+        let mut c_end = c_start + 1;
+        while c_end < widths.len() && widths[c_end] < usize::MAX {
+            c_end += 1;
+        }
+        let chain_len = c_end - c_start;
+        if chain_len >= 3 {
+            let outer_unambiguous = chain_len % 2 == 1
+                && returns_to_background(
+                    medians,
+                    &slopes,
+                    breaks[c_start],
+                    breaks[c_end],
+                    tolerance,
+                );
+            if outer_unambiguous {
+                for k in (c_start + 1..c_end).step_by(2) {
+                    widths[k] = usize::MAX;
+                }
+            } else {
+                widths[c_start..c_end].fill(usize::MAX);
+            }
+        }
+        c_start = c_end;
+    }
+    for (i, pair) in breaks.windows(2).enumerate() {
+        // When a stripe matches the far side of the wall within tolerance,
+        // only the shorter interval is unambiguous; ties are left untouched.
+        let width = widths[i];
+        if width >= widths[i + 1] || (i > 0 && width >= widths[i - 1]) {
+            continue;
+        }
+        let (start, end) = (pair[0], pair[1]);
+        let mut left = medians[start - 1];
+        let mut right = medians[end];
+        if (right - left).abs() <= tolerance {
+            left = flank(medians[..start].iter().rev().copied(), tolerance);
+            right = flank(medians[end..].iter().copied(), tolerance);
+        }
+        let flank_var = scatter[start - 1].max(scatter[end]);
+        let two = F::from_f64_c(2.0);
+        // Moving edges raise angular variance above the flanking scatter floor,
+        // whereas static stripes do not.
+        let mut supported = true;
+        let mut keep_estimate = width > 1;
+        for j in start..end {
+            let target = (F::usize_as(end - j) * left + F::usize_as(j - start + 1) * right)
+                / F::usize_as(width + 1);
+            let delta = target - medians[j];
+            let excess_var = (variances[j] - two * flank_var).max(F::zero());
+            supported &= delta.abs() > tolerance && delta * delta > excess_var;
+            keep_estimate &= (correction[j] - delta).abs() <= tolerance;
+            local[j] = delta;
+        }
+        if !supported {
+            local[start..end].fill(F::zero());
+        } else if keep_estimate {
+            local[start..end].copy_from_slice(&correction[start..end]);
+        }
+    }
+    Some((weights, local))
+}
+
+/// Preserve the input near a wall except for supported departures.
+#[cfg(test)]
+fn protect_walls<F: Bm3dFloat>(
+    correction: &mut [F],
+    medians: &[F],
+    variances: &[F],
+    patch_span: usize,
+) {
+    if let Some((weights, local)) = wall_correction(correction, medians, variances, patch_span) {
+        for ((value, weight), replacement) in correction.iter_mut().zip(weights).zip(local) {
+            *value = (F::one() - weight) * *value + weight * replacement;
+        }
+    }
+}
+
 /// The horizontal multiscale pyramid, operating on data already in the domain
 /// the model assumes (log-transformed, or whatever the caller vouched for
 /// via [`MultiscaleConfig::log_domain_input`]) and already vertically binned
@@ -1030,6 +1232,7 @@ fn multiscale_denoise_pyramid<F: Bm3dFloat>(
     let noise_var_threshold = (sigma_global * sigma_global) * F::from_f64_c(2.0);
 
     // Calculate Column Variance of the Input Sinogram
+    let mut fine_col_medians = Vec::with_capacity(cols);
     let mut fine_col_vars = Vec::with_capacity(cols);
     let n_rows_f = F::from_f64_c(rows as f64);
 
@@ -1051,6 +1254,7 @@ fn multiscale_denoise_pyramid<F: Bm3dFloat>(
             sum_sq += diff * diff;
         }
         let var = sum_sq / n_rows_f;
+        fine_col_medians.push(med);
         fine_col_vars.push(var);
     }
 
@@ -1099,6 +1303,7 @@ fn multiscale_denoise_pyramid<F: Bm3dFloat>(
     // Normalization is ONLY applied immediately before/after BM3D call.
     let mut denoised: Option<Array2<F>> = None;
 
+    let mut patch_span = config.bm3d_config.patch_size;
     for scale in (0..=num_scales).rev() {
         // Get working image at this scale (in original scaled space)
         let img = pyramid_work[scale].clone();
@@ -1146,6 +1351,8 @@ fn multiscale_denoise_pyramid<F: Bm3dFloat>(
             denoised = Some(img);
             continue;
         }
+
+        patch_span = patch_span.max(config.bm3d_config.patch_size << scale);
 
         // Create per-scale BM3D config with appropriate threshold
         // Apply filter_strength multiplier for multi-scale processing
@@ -1247,7 +1454,7 @@ fn multiscale_denoise_pyramid<F: Bm3dFloat>(
 
             // 4. SIRP: Horizontal Spike Isolation (201 pixel window)
             // This kills the sinogram DC "hump".
-            let smooth_hump = compute_1d_median_filter(&v_profile, 201);
+            let smooth_hump = compute_1d_median_filter(&v_profile, PROFILE_WINDOW);
             let mut spiky_profile = Array2::<F>::zeros((res_rows, res_cols));
             for c in 0..res_cols {
                 let spike = v_profile[c] - smooth_hump[c];
@@ -1301,52 +1508,32 @@ fn multiscale_denoise_pyramid<F: Bm3dFloat>(
     }
 
     // SIRP on the final profile: kill any residual sinogram "hump"
-    let final_hump = compute_1d_median_filter(&total_profile, 201);
+    let final_hump = compute_1d_median_filter(&total_profile, PROFILE_WINDOW);
 
-    // === WIDTH-MAGNITUDE GATING (CLUSTER ANALYSIS) ===
-    // Thresholds
-    // Wall if: Width > 4px AND Peak > 8 * Sigma
-    let mag_threshold_wall = sigma_global * F::from_f64_c(8.0);
-
-    // Silence Threshold to break clusters: 0.5 Sigma to cut off the "tails" of patch smearing.
-    let silence_threshold = sigma_global * F::from_f64_c(0.5);
-
-    let mut diff_profile = Vec::with_capacity(cols);
-    for c in 0..cols {
-        diff_profile.push(total_profile[c] - final_hump[c]);
+    let mut diff_profile: Vec<F> = total_profile
+        .iter()
+        .zip(final_hump)
+        .map(|(&total, hump)| total - hump)
+        .collect();
+    // Attenuate detected wall leaks before checking for broad runs so an edge
+    // spike cannot cancel valid streak corrections in an adjacent interior.
+    let wall_terms = wall_correction(&diff_profile, &fine_col_medians, &fine_col_vars, patch_span);
+    if let Some((weights, _)) = &wall_terms {
+        for (value, &weight) in diff_profile.iter_mut().zip(weights) {
+            *value *= F::one() - weight;
+        }
     }
-
-    // 1. Identification and Gating Loop
-    let mut c = 0;
-    while c < cols {
-        if diff_profile[c].abs() > silence_threshold {
-            // Found start of a non-zero cluster
-            let start = c;
-            let mut end = c;
-            let mut peak_mag = F::zero();
-
-            while end < cols && diff_profile[end].abs() > silence_threshold {
-                let mag = diff_profile[end].abs();
-                if mag > peak_mag {
-                    peak_mag = mag;
-                }
-                end += 1;
-            }
-            // Cluster found: [start, end)
-            let width = end - start;
-
-            // Classification Logic
-            // If it is Wide (>20) AND Strong (>8s), it's a Wall -> PROTECT
-            // Structural walls produce clusters > 40px.
-            if width > 20 && peak_mag > mag_threshold_wall {
-                // It is a Wall. Zero out the correction.
-                // It is a Wall. Zero out the correction.
-                diff_profile[start..end].fill(F::zero());
-            }
-
-            c = end;
-        } else {
-            c += 1;
+    // Broad, high-amplitude runs come from residual object structure rather than streaks.
+    let quiet = sigma_global * F::from_f64_c(0.5);
+    let peak = sigma_global * F::from_f64_c(8.0);
+    for run in diff_profile.split_mut(|v| v.abs() <= quiet) {
+        if run.len() > 20 && run.iter().any(|v| v.abs() > peak) {
+            run.fill(F::zero());
+        }
+    }
+    if let Some((weights, local)) = wall_terms {
+        for ((value, weight), replacement) in diff_profile.iter_mut().zip(weights).zip(local) {
+            *value += weight * replacement;
         }
     }
 
@@ -1755,6 +1942,192 @@ mod tests {
             diff > 0.01,
             "Multiscale should produce different results than single-scale"
         );
+    }
+
+    #[test]
+    fn a_ramp_alone_does_not_suppress_broad_corrections() {
+        let medians: Vec<_> = (0..256).map(|x| 0.003 * x as f64).collect();
+        let mut correction = [0.0; 256];
+        correction[40..100].fill(-0.03);
+        let original = correction;
+        protect_walls(&mut correction, &medians, &[0.0; 256], 64);
+        assert_eq!(correction, original);
+    }
+
+    #[test]
+    fn a_noisy_gap_is_not_a_sloping_stripe() {
+        let mut medians = [0.0_f64; 64];
+        medians[..24].fill(-0.05);
+        medians[24] = -0.004;
+        medians[27] = 0.004;
+        medians[28..36].fill(-0.035);
+        assert!(!returns_to_background(&medians, &[0.0; 63], 24, 28, 0.009));
+    }
+
+    #[test]
+    fn stripe_matching_the_step_is_symmetric() {
+        let mut medians = [0.0_f64; 512];
+        medians[256..].fill(1.0);
+        medians[252] = 1.0;
+        for stripe in [252, 259] {
+            let mut correction = [0.1; 512];
+            protect_walls(&mut correction, &medians, &[0.0; 512], 64);
+            assert_eq!(correction[stripe], -1.0);
+            correction[stripe] = 0.0;
+            assert_eq!(correction[245..267], [0.0; 22]);
+            medians.reverse();
+        }
+    }
+
+    #[test]
+    fn stripe_correction_follows_the_slope_without_moving_neighbors() {
+        let mut medians: Vec<_> = (0..256)
+            .map(|x| 0.003 * x as f64 + if x >= 128 { 0.3 } else { 0.0 })
+            .collect();
+        for value in &mut medians[140..148] {
+            *value -= 0.05;
+        }
+        let mut correction = [0.1; 256];
+        protect_walls(&mut correction, &medians, &[0.0; 256], 64);
+        for (i, value) in correction.iter().enumerate().take(160).skip(96) {
+            let expected = if (140..148).contains(&i) { 0.05 } else { 0.0 };
+            assert!((value - expected).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn ambiguous_layer_and_moving_wall_are_preserved() {
+        let mut medians = [0.0_f64; 256];
+        medians[3..6].fill(-0.6);
+        medians[6..86].fill(-0.2);
+        medians[86..89].fill(-0.6);
+        let mut variances = [0.0001; 256];
+        variances[85..88].fill(0.02);
+        let mut correction = [0.1; 256];
+        protect_walls(&mut correction, &medians, &variances, 64);
+        assert_eq!(correction[..16], [0.0; 16]);
+        assert_eq!(correction[80..96], [0.0; 16]);
+    }
+
+    #[test]
+    fn stripe_cannot_pull_the_wall_into_the_background() {
+        let mut medians = [0.0_f32; 256];
+        medians[128..].fill(1.0);
+        medians[129] = 0.75;
+        let mut correction = [0.1; 256];
+        protect_walls(&mut correction, &medians, &[0.0; 256], 64);
+        assert_eq!(correction[127..131], [0.0, 0.0, 0.25, 0.0]);
+        medians[129] = 1.0;
+        medians[125] = 1.5;
+        correction.fill(0.1);
+        protect_walls(&mut correction, &medians, &[0.0; 256], 64);
+        assert_eq!(correction[125..129], [-1.5, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn wall_protection_requires_a_persistent_step() {
+        let mut flat = [0.0_f64; 256];
+        flat[110..140].fill(0.04);
+        let mut wide = [0.0; 256];
+        wide[110..140].fill(-0.04);
+        let original = wide;
+        protect_walls(&mut wide, &flat, &[0.0001; 256], 64);
+        assert_eq!(wide, original);
+
+        let mut medians = [0.0_f64; 128];
+        let mut correction = [0.1; 128];
+        medians[24..28].fill(0.5);
+        protect_walls(&mut correction, &medians, &[0.0; 128], 32);
+        assert_eq!(correction, [0.1; 128]);
+
+        medians[64..].fill(1.0);
+        medians[72..76].fill(0.8);
+        medians[66] = 1.25;
+        medians[78] = 0.5;
+        let mut variances = [0.0; 128];
+        variances[78] = 1.0;
+        protect_walls(&mut correction, &medians, &variances, 32);
+        assert_eq!(correction[63..66], [0.0; 3]);
+        assert_eq!(correction[66], -0.25);
+        assert!((correction[73] - 0.2).abs() < 1e-12);
+        assert_eq!(correction[78], 0.0);
+        assert_eq!(correction[24], 0.1);
+    }
+
+    #[test]
+    fn clean_gap_between_matching_or_unequal_stripes_is_not_filled() {
+        for second_stripe in [-0.035_f64, -0.060_f64] {
+            let mut base = [0.0_f64; 256];
+            base[..128].fill(0.2);
+            base[140..144].fill(-0.035);
+            base[146..150].fill(second_stripe);
+
+            for reverse in [false, true] {
+                let mut medians = base;
+                if reverse {
+                    medians.reverse();
+                }
+                let mut correction = [0.01_f64; 256];
+                protect_walls(&mut correction, &medians, &[0.0001; 256], 64);
+                if reverse {
+                    correction.reverse();
+                }
+                for &v in &correction[128..140] {
+                    assert_eq!(v, 0.0);
+                }
+                for &v in &correction[140..144] {
+                    assert!((v - 0.035).abs() < 1e-12, "first stripe: {v}");
+                }
+                for &v in &correction[144..146] {
+                    assert_eq!(v, 0.0, "clean gap between stripes must stay zero");
+                }
+                for &v in &correction[146..150] {
+                    assert!((v + second_stripe).abs() < 1e-12, "second stripe: {v}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_four_interval_chain_crossing_wall_is_left_alone() {
+        let mut medians = [0.0_f64; 256];
+        medians[128..132].fill(1.0);
+        medians[132..134].fill(0.0);
+        medians[134..138].fill(1.0);
+        medians[138..140].fill(0.0);
+        medians[140..].fill(1.0);
+
+        for reverse in [false, true] {
+            let mut m = medians;
+            if reverse {
+                m.reverse();
+            }
+            let mut correction = [0.1_f64; 256];
+            protect_walls(&mut correction, &m, &[0.0001; 256], 64);
+            if reverse {
+                correction.reverse();
+            }
+            assert_eq!(correction[124..144], [0.0; 20]);
+        }
+    }
+
+    #[test]
+    fn weak_static_stripe_below_binned_row_scatter_is_corrected_near_wall() {
+        let mut medians = [0.0_f64; 256];
+        medians[..128].fill(0.05);
+        medians[138..140].fill(-0.01);
+        let mut variances = [1.8e-4_f64; 256];
+        // Moving feature at 150..152 has elevated angular variance and must stay untouched.
+        medians[150..152].fill(-0.04);
+        variances[150..152].fill(0.01);
+
+        let mut correction = [0.005_f64; 256];
+        protect_walls(&mut correction, &medians, &variances, 64);
+        assert_eq!(correction[127..138], [0.0; 11]);
+        for &v in &correction[138..140] {
+            assert!((v - 0.01).abs() < 1e-12, "weak static stripe: {v}");
+        }
+        assert_eq!(correction[150..152], [0.0; 2]);
     }
 
     // ==================== Wide Streak Test ====================
