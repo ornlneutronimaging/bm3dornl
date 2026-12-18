@@ -149,24 +149,39 @@ Intermediate values combine the two results at each voxel, with weight
 The filters share a guide and stream slabs together. Running both takes
 more time and holds two sets of pilot planes in memory.
 
-**RAM and disk space.** The coarse arrays kept in RAM during streaming
-account for only part of peak memory use. In the example below, the default
-run peaked at about **121% of the input size**.
+**RAM and disk space.** Before filtering, BM4D estimates the RAM it will
+add and warns if less appears to be available. The estimate counts noise
+estimation, the binned levels, overlapping slab planes, accumulators and
+per-thread workspaces, adds 20% for freed buffers that the memory
+allocator keeps, and adds the full output when ``out`` is not given.
+
+Automatic noise estimation samples at most 65,536 cubes whatever the
+volume size. The estimate allows about 156 MiB for it, enough for sparse
+count data, so it dominates for small volumes. On a synthetic
+64 × 256 × 256 float32 volume, this step held 49.5 MiB of noisy data and
+83.1 MiB of sparse Poisson counts.
 
 For a volume of size *V* bytes at the selected precision, budget about *V*/8 each
 for the 2× binned input and its estimate. A second level adds about *V*/64
 each for its input and estimate. For a 32 GiB float32 volume this means
 8 GiB for the first pair and another 1 GiB for the second pair.
-Allow extra RAM for full-width overlapping slabs, intermediate estimates,
-per-thread workspaces and mapped pages. A small slab depth reduces only
-part of that cost. A shallow input can fit entirely inside the overlap.
+Allow extra RAM for full-width overlapping slabs, intermediate estimates
+and per-thread workspaces. A small slab depth reduces only part of that
+cost. A shallow input can fit entirely inside the overlap.
 
-**BM4D cannot yet reliably process volumes larger than RAM with the
-default settings.** On Linux with 32 worker threads, denoising a synthetic
-2048 × 256 × 256 float32 volume (512 MiB) with all defaults took 115.49 s
-including the output flush. Peak process RSS was 619.20 MiB, or **120.94%
-of the input size**, even with separate memory-mapped files and periodic
-release of mapped pages. Memory use varies with shape and thread count.
+Pages of a memory-mapped input or output count toward the resident set
+size (RSS) of the process, so peak RSS can approach the input plus output
+size. These pages belong to the file cache: Linux writes changed output
+pages back to the file and reclaims cached pages when memory runs short,
+so the estimate leaves them out.
+
+On Linux with 4 worker threads, denoising a synthetic 2048 × 256 × 256
+float32 volume (512 MiB) from a mapped file into a mapped output with all
+defaults took 166.67 s including the output flush. Peak RSS was 1248.3 MiB.
+Anonymous memory grew by 211.9 MiB, against an estimate of 241.04 MiB.
+With RAM including file cache limited to 384 MiB, the same run took
+160.71 s and wrote identical output. Memory use varies with shape,
+precision and thread count.
 
 If you know the noise standard deviation, a positive ``sigma`` in input
 units skips the noise fields, column detection and binned levels. This

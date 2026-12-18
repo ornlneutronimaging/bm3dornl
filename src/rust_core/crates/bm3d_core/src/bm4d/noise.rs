@@ -356,6 +356,60 @@ pub(super) fn compute_cube_sigmas<F: Bm3dFloat>(sigma_z: &[F], size: usize) -> V
 }
 
 impl<F: Bm3dFloat> NoiseProfile<F> {
+    /// Upper bounds on bytes held while estimating a profile and on the profile kept after.
+    ///
+    /// # Arguments
+    ///
+    /// `sizes` holds every cube edge whose spectrum the run can estimate.
+    pub(super) fn estimated_bytes(
+        (depth, rows, cols): (usize, usize, usize),
+        slab_depth: usize,
+        sizes: &[usize],
+        threads: usize,
+    ) -> (u64, u64) {
+        let shape = (depth, rows, cols);
+        let float = size_of::<F>() as u64;
+        let pixels = (rows as u64).saturating_mul(cols as u64);
+        let planes = |count: usize| pixels.saturating_mul(count as u64).saturating_mul(float);
+        let (cy, cx) = (rows / 4 / FIELD_CELL_CUBES, cols / 4 / FIELD_CELL_CUBES);
+        let field = depth >= 4 && cy >= MIN_FIELD_CELLS && cx >= MIN_FIELD_CELLS;
+        // The per-plane SDs, the 3D field on its cells and up to three per-plane SD copies.
+        let mut kept = float.saturating_mul(depth as u64).saturating_mul(3);
+        if field {
+            let bins = (depth / 4 / FIELD_BIN_SLABS).max(1) as u64;
+            kept = kept.saturating_add(bins * (cy * cx) as u64 * float);
+            // Column map: a summed-area table of f64 and a block ratio of f32 per pixel.
+            kept = kept.saturating_add(
+                ((rows as u64 + 1) * (cols as u64 + 1))
+                    .saturating_mul(8)
+                    .saturating_add(pixels.saturating_mul(4)),
+            );
+        }
+        let spectra = sizes
+            .iter()
+            .copied()
+            .chain([4])
+            .map(|size| spectrum_bytes::<F>(shape, size, 16))
+            .chain([spectrum_bytes::<F>(shape, 8, 8)])
+            .max()
+            .unwrap_or(0);
+        // Highest-band Haar samples of up to 16 plane pairs, with the pair and a converted copy.
+        let haar = (16 * (rows / 2) as u64 * (cols / 2) as u64 * 8).saturating_add(planes(4));
+        // Column counts, plane-pair differences and their exceedances, with a converted slab.
+        let field_bytes = if field {
+            pixels.saturating_mul(128).saturating_add(planes(8))
+        } else {
+            0
+        };
+        // Each plane keeps up to 4096 sampled blocks while its SD is estimated.
+        let block = (size_of::<[f64; 15]>() + 2 * size_of::<usize>() + size_of::<f64>() + 1) as u64;
+        let slab = slab_depth.min(depth);
+        let blocks = MAX_BLOCKS_PER_SLAB.min((rows / 4).saturating_mul(cols / 4)) as u64;
+        let sigmas = planes(2 * slab).saturating_add(threads.min(slab) as u64 * blocks * block);
+        let transient = spectra.max(haar).max(field_bytes).max(sigmas);
+        (transient.saturating_add(kept), kept)
+    }
+
     pub fn white(depth: usize, sigma: F, hard_size: usize, wiener_size: usize) -> Self {
         let mut autocorr = [[[F::zero(); 5]; 5]; 5];
         autocorr[0][0][0] = F::one();
@@ -672,19 +726,31 @@ fn quiet_grid_indices(dc: &[f64], active: &[bool], gh: usize, gw: usize) -> Vec<
         .collect()
 }
 
-fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
+/// Sampled slabs and in-plane block strides of one DCT spectrum estimate.
+struct SpectrumGrid {
+    z_blocks: usize,
+    samples: usize,
+    ny: usize,
+    nx: usize,
+    stride_y: usize,
+    stride_x: usize,
+    gy: usize,
+    gx: usize,
+}
+
+/// `None` where too few cubes fit or their coefficients would exceed `MAX_SPECTRUM_BYTES`.
+fn spectrum_grid(
     (depth, rows, cols): (usize, usize, usize),
     size: usize,
     max_slabs: usize,
-    read: &mut (impl FnMut(Range<usize>) -> Result<Array3<F>, String> + ?Sized),
-) -> Result<DctSpectrum, String> {
+) -> Result<Option<SpectrumGrid>, String> {
     let z_blocks = depth / size;
     let samples = z_blocks.min(max_slabs);
     let ny = rows / size;
     let nx = cols / size;
     let len = size.checked_pow(3).ok_or("cube_size is too large")?;
     if samples == 0 || ny == 0 || nx == 0 {
-        return Ok(DctSpectrum::TooFewCubes);
+        return Ok(None);
     }
 
     let total_xy = ny * nx;
@@ -692,7 +758,7 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     let max_blocks_per_slab =
         (MAX_SPECTRUM_BYTES / samples.max(1) / bytes_per_cube).min(MAX_BLOCKS_PER_SLAB);
     if max_blocks_per_slab == 0 {
-        return Ok(DctSpectrum::TooFewCubes);
+        return Ok(None);
     }
     let common_stride =
         ((total_xy as f64 / max_blocks_per_slab as f64).sqrt().ceil() as usize).max(1);
@@ -711,14 +777,73 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     let gy = ny.div_ceil(stride_y);
     let gx = nx.div_ceil(stride_x);
     let Some(sampled_cubes) = samples.checked_mul(gy).and_then(|n| n.checked_mul(gx)) else {
-        return Ok(DctSpectrum::TooFewCubes);
+        return Ok(None);
     };
     let Some(total_bytes) = sampled_cubes.checked_mul(bytes_per_cube) else {
-        return Ok(DctSpectrum::TooFewCubes);
+        return Ok(None);
     };
     if sampled_cubes < MIN_DCT_CUBES || total_bytes > MAX_SPECTRUM_BYTES {
-        return Ok(DctSpectrum::TooFewCubes);
+        return Ok(None);
     }
+    Ok(Some(SpectrumGrid {
+        z_blocks,
+        samples,
+        ny,
+        nx,
+        stride_y,
+        stride_x,
+        gy,
+        gx,
+    }))
+}
+
+/// Upper bound on bytes held by one spectrum estimate, including its read slab.
+fn spectrum_bytes<F: Bm3dFloat>(
+    shape: (usize, usize, usize),
+    size: usize,
+    max_slabs: usize,
+) -> u64 {
+    let Ok(Some(grid)) = spectrum_grid(shape, size, max_slabs) else {
+        return 0;
+    };
+    let (_, rows, cols) = shape;
+    let blocks = (grid.gy * grid.gx) as u64;
+    let cubes = grid.samples as u64 * blocks;
+    // Vectors filled by pushes grow to the next power of two.
+    let pushed = cubes.next_power_of_two().max(8);
+    // Coefficients, a selection and one band, plus three index lists filled by pushes.
+    let mut bytes = cubes * (8 * size.pow(3) as u64 + 2 * 8) + pushed * 3 * 8;
+    if size == 4 {
+        bytes += pushed * NoiseSamples::record_bytes() as u64
+            + cubes * NoiseSamples::analysis_bytes() as u64;
+    }
+    // A slab one cube deep, its converted copy, and the block grids of that slab.
+    let slab = (2 * size * size_of::<F>()) as u64 * (rows as u64).saturating_mul(cols as u64);
+    bytes.saturating_add(slab).saturating_add(blocks * 64)
+}
+
+fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
+    shape: (usize, usize, usize),
+    size: usize,
+    max_slabs: usize,
+    read: &mut (impl FnMut(Range<usize>) -> Result<Array3<F>, String> + ?Sized),
+) -> Result<DctSpectrum, String> {
+    let Some(SpectrumGrid {
+        z_blocks,
+        samples,
+        ny,
+        nx,
+        stride_y,
+        stride_x,
+        gy,
+        gx,
+    }) = spectrum_grid(shape, size, max_slabs)?
+    else {
+        return Ok(DctSpectrum::TooFewCubes);
+    };
+    let len = size.pow(3);
+    let total_xy = ny * nx;
+    let sampled_cubes = samples * gy * gx;
     let basis = dct::<f64>(size);
 
     // Store each sampled cube once in a flat buffer and select subsets by cube index.

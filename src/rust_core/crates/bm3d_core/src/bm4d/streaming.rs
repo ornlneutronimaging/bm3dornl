@@ -523,6 +523,8 @@ impl Geometry {
 
 struct RollingPilot<F> {
     voxels: Vec<F>,
+    // Reserved on first use, so a pass created early holds no planes meanwhile.
+    capacity: usize,
     rows: usize,
     cols: usize,
     start: usize,
@@ -535,7 +537,8 @@ impl<F: Bm3dFloat> RollingPilot<F> {
             .saturating_mul(2)
             .min(depth);
         Self {
-            voxels: Vec::with_capacity(planes * rows * cols),
+            voxels: Vec::new(),
+            capacity: planes * rows * cols,
             rows,
             cols,
             start: 0,
@@ -566,6 +569,9 @@ impl<F: Bm3dFloat> RollingPilot<F> {
     }
 
     fn append(&mut self, slab: &Array3<F>) {
+        if self.voxels.capacity() == 0 {
+            self.voxels.reserve_exact(self.capacity);
+        }
         self.voxels
             .extend_from_slice(slab.as_slice().expect("contiguous pilot slab"));
         self.end += slab.dim().0;

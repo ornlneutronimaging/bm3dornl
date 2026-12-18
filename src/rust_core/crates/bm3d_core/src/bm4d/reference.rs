@@ -621,6 +621,22 @@ pub(super) struct PairCorrelation<F: Bm3dFloat> {
 }
 
 impl<F: Bm3dFloat> PairCorrelation<F> {
+    /// Upper bound on bytes of a table for `params`, including its construction scratch.
+    pub fn estimated_bytes(params: &Bm4dStageParams<F>) -> u64 {
+        let n = params.cube_size as u64;
+        let extent = (n + 4).min(params.search_window as u64);
+        let modes = n.saturating_pow(3);
+        let entries = extent.saturating_pow(3).saturating_mul(modes);
+        if params.max_matches < 2 || params.search_window < 2 || entries > MAX_PAIR_ENTRIES as u64 {
+            return 0;
+        }
+        // Per-axis folds and the mode variances are f64.
+        let scratch = n * extent * 25 + n * n * extent * extent * 5 + modes;
+        entries
+            .saturating_mul(size_of::<F>() as u64)
+            .saturating_add(scratch.saturating_mul(8))
+    }
+
     /// Table for the groups of one stage in noise with autocorrelation `autocorr`.
     ///
     /// `None` for white noise, for groups of one cube and where the table would exceed

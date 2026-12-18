@@ -155,8 +155,13 @@ impl<F: Bm3dFloat> Recomposer<F> {
     /// Takes the next fine planes and returns the leading planes that can be completed.
     pub fn push(&mut self, slab: Array3<F>) -> Option<(Range<usize>, Array3<F>)> {
         let held = match self.held.take() {
-            Some(held) => concatenate(Axis(0), &[held.view(), slab.view()])
-                .expect("slabs share rows and columns"),
+            Some(held) => {
+                let joined = concatenate(Axis(0), &[held.view(), slab.view()])
+                    .expect("slabs share rows and columns");
+                // Free the slab before the corrected planes and their correction are allocated.
+                drop(slab);
+                joined
+            }
             None => slab,
         };
         let (planes, rows, cols) = held.dim();
