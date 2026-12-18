@@ -78,9 +78,10 @@ Messages that could include private data are withheld. Native faults and
 abrupt termination may leave only the log.
 
 The files contain no input paths or file contents. Nothing is uploaded.
-Review the files before sharing them. Turning logging off stops recording
-in all open copies of the GUI that share this folder. Existing files stay
-in the folder until you delete them.
+Review the files before sharing them. Choose **Off** to stop recording
+in all copies of the GUI that share this folder. If a write is in progress,
+recording stops in this window and a warning asks you to choose **Off**
+again to stop the others. Existing files stay until you delete them.
 
 Features
 --------

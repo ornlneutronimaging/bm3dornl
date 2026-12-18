@@ -70,6 +70,40 @@ fn inactive_window_can_revoke_shared_recording_in_one_click() {
     assert!(!inactive.active());
     click(Role::RadioButton, "On", false);
     assert!(inactive.active());
+    let permit = other.recording_permit().unwrap().unwrap();
+    click(Role::RadioButton, "Off", false);
+    assert!(inactive.problem().unwrap().contains("Choose Off again"));
+    assert!(!inactive.active());
+    drop(permit);
+    click(Role::RadioButton, "Off", false);
+    assert!(inactive.problem().is_none());
+    assert!(!other.active());
+}
+
+#[test]
+fn a_busy_writer_cannot_block_opt_out() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = Diagnostics::load(temp.path().to_owned());
+    local.set_enabled(true).unwrap();
+    let other = Diagnostics::load(temp.path().to_owned());
+    let permit = other.recording_permit().unwrap().unwrap();
+    let result = std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let settings = &local;
+        let worker = scope.spawn(move || tx.send(settings.set_enabled(false)).unwrap());
+        let result = rx.recv_timeout(std::time::Duration::from_secs(3));
+        drop(permit);
+        worker.join().unwrap();
+        result
+    });
+    assert_eq!(
+        result.unwrap().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(!local.active());
+    assert!(other.active());
+    local.set_enabled(false).unwrap();
+    assert!(!other.active());
 }
 
 #[test]

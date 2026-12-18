@@ -134,7 +134,7 @@ impl Diagnostics {
     }
 
     fn lock_for_recording(&self, marker: File) -> io::Result<Option<Handle>> {
-        // Revocation waits for active writes. A panic must never wait for a lock.
+        // A panic must never wait for a lock.
         marker.try_lock_shared()?;
         let locked = Handle::from_file(marker)?;
         let current = self.active() && locked == Handle::from_path(self.marker())?;
@@ -152,13 +152,15 @@ impl Diagnostics {
             self.start_session("Diagnostics enabled");
         } else {
             self.enabled.store(false, Ordering::Release);
-            *self.log.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            if let Ok(mut log) = self.log.try_lock() {
+                *log = None;
+            }
             if self.marker().try_exists()? {
                 if !self.opted_in() {
                     return Err(io::Error::other("Unexpected diagnostics setting"));
                 }
                 let marker = Handle::from_path(self.marker())?;
-                marker.as_file().lock()?;
+                marker.as_file().try_lock()?;
                 if marker != Handle::from_path(self.marker())? {
                     return Err(io::Error::other("Diagnostics setting changed"));
                 }
@@ -276,9 +278,11 @@ impl Diagnostics {
         });
         if let Some(enabled) = choice {
             *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            if self.set_enabled(enabled).is_err() {
+            if let Err(error) = self.set_enabled(enabled) {
                 self.warn(if enabled {
                     "Could not save the setting. Check folder permissions."
+                } else if error.kind() == io::ErrorKind::WouldBlock {
+                    "Off in this window only. Diagnostics are busy. Choose Off again to stop all windows."
                 } else {
                     "Off in this window only. Check folder permissions and choose Off again."
                 });
