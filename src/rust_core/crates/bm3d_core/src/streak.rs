@@ -447,15 +447,33 @@ fn discrete_detrend_autocov<F: Bm3dFloat>(kernel: &[F]) -> Vec<f64> {
     let mid = n / 2;
     let mut h: Vec<f64> = kernel.iter().map(|w| -w.to_f64().unwrap_or(0.0)).collect();
     h[mid] += 1.0;
-    (0..n)
-        .map(|d| {
-            let mut s = 0.0f64;
-            for i in 0..(n - d) {
-                s += h[i] * h[i + d];
-            }
-            s
-        })
-        .collect()
+    if n <= 512 {
+        return (0..n)
+            .map(|d| {
+                let mut s = 0.0f64;
+                for i in 0..(n - d) {
+                    s += h[i] * h[i + d];
+                }
+                s
+            })
+            .collect();
+    }
+    let n_fft = smooth_fft_len(2 * n);
+    let mut planner = FftPlanner::<f64>::new();
+    let fwd = planner.plan_fft_forward(n_fft);
+    let inv = planner.plan_fft_inverse(n_fft);
+    let mut buf = vec![Complex::new(0.0f64, 0.0f64); n_fft];
+    for (dst, &v) in buf[..n].iter_mut().zip(h.iter()) {
+        *dst = Complex::new(v, 0.0);
+    }
+    fwd.process(&mut buf);
+    for c in &mut buf {
+        let p = c.re * c.re + c.im * c.im;
+        *c = Complex::new(p, 0.0);
+    }
+    inv.process(&mut buf);
+    let scale = 1.0 / (n_fft as f64);
+    buf[..n].iter().map(|c| c.re * scale).collect()
 }
 
 /// Exact white-noise standard-deviation factor `sqrt(1 - 2*g_0 + sum(g^2))` for `I - G`.
@@ -560,39 +578,78 @@ fn triangle_smooth_1d_dense(
     }
 }
 
-/// O(rows) two-pass reflected sliding-window average (symmetric triangle filter) in `f64`.
+/// O(rows) two-pass reflected sliding-window average over observed samples in `f64`.
 fn triangle_smooth_1d(
     input: &[F64Sample],
     half_w: usize,
     prefix: &mut Vec<f64>,
-    pass1: &mut Vec<f64>,
+    prefix_cnt: &mut Vec<usize>,
+    pass1: &mut Vec<F64Sample>,
     out: &mut [f64],
 ) {
     let n = input.len();
     if n == 0 {
         return;
     }
-    let win = (2 * half_w + 1) as f64;
+    let mut obs_sum = 0.0f64;
+    let mut obs_cnt = 0usize;
+    for &opt in input {
+        if let Some(v) = opt {
+            obs_sum += v;
+            obs_cnt += 1;
+        }
+    }
+    let fallback = if obs_cnt > 0 {
+        obs_sum / (obs_cnt as f64)
+    } else {
+        0.0
+    };
+    let win = 2 * half_w + 1;
     let pad_len = n + 2 * half_w;
     prefix.resize(pad_len + 1, 0.0);
-    pass1.resize(n, 0.0);
+    prefix_cnt.resize(pad_len + 1, 0);
+    pass1.resize(n, None);
 
     prefix[0] = 0.0;
+    prefix_cnt[0] = 0;
     for i in 0..pad_len {
         let src = reflect_index((i as isize) - (half_w as isize), n);
-        prefix[i + 1] = prefix[i] + input[src].unwrap_or(0.0);
+        if let Some(v) = input[src] {
+            prefix[i + 1] = prefix[i] + v;
+            prefix_cnt[i + 1] = prefix_cnt[i] + 1;
+        } else {
+            prefix[i + 1] = prefix[i];
+            prefix_cnt[i + 1] = prefix_cnt[i];
+        }
     }
     for i in 0..n {
-        pass1[i] = (prefix[i + 2 * half_w + 1] - prefix[i]) / win;
+        let cnt = prefix_cnt[i + win] - prefix_cnt[i];
+        pass1[i] = if cnt > 0 {
+            Some((prefix[i + win] - prefix[i]) / (cnt as f64))
+        } else {
+            None
+        };
     }
 
     prefix[0] = 0.0;
+    prefix_cnt[0] = 0;
     for i in 0..pad_len {
         let src = reflect_index((i as isize) - (half_w as isize), n);
-        prefix[i + 1] = prefix[i] + pass1[src];
+        if let Some(v) = pass1[src] {
+            prefix[i + 1] = prefix[i] + v;
+            prefix_cnt[i + 1] = prefix_cnt[i] + 1;
+        } else {
+            prefix[i + 1] = prefix[i];
+            prefix_cnt[i + 1] = prefix_cnt[i];
+        }
     }
     for (i, dst) in out.iter_mut().enumerate() {
-        *dst = (prefix[i + 2 * half_w + 1] - prefix[i]) / win;
+        let cnt = prefix_cnt[i + win] - prefix_cnt[i];
+        *dst = if cnt > 0 {
+            (prefix[i + win] - prefix[i]) / (cnt as f64)
+        } else {
+            fallback
+        };
     }
 }
 
@@ -657,7 +714,9 @@ struct ColumnStatsScratch<F: Bm3dFloat> {
     ac_smooth: Vec<f64>,
     ac_centered: Vec<F64Sample>,
     prefix: Vec<f64>,
+    prefix_cnt: Vec<usize>,
     box_tmp: Vec<f64>,
+    box_opt_tmp: Vec<F64Sample>,
     clipped: Vec<f64>,
     fft_buf: Vec<Complex<f32>>,
     fft_scratch: Vec<Complex<f32>>,
@@ -675,7 +734,9 @@ impl<F: Bm3dFloat> ColumnStatsScratch<F> {
             ac_smooth: Vec::new(),
             ac_centered: Vec::new(),
             prefix: Vec::new(),
+            prefix_cnt: Vec::new(),
             box_tmp: Vec::new(),
+            box_opt_tmp: Vec::new(),
             clipped: Vec::with_capacity(rows),
             fft_buf: Vec::new(),
             fft_scratch: Vec::new(),
@@ -1090,7 +1151,8 @@ fn evaluate_column_stats<F: Bm3dFloat>(
             &scratch.ac_raw,
             ANGULAR_AUTOCORR_TRIANGLE_HALF_WIDTH,
             &mut scratch.prefix,
-            &mut scratch.box_tmp,
+            &mut scratch.prefix_cnt,
+            &mut scratch.box_opt_tmp,
             &mut scratch.ac_smooth,
         );
         for (&opt, &sm) in scratch.ac_raw.iter().zip(scratch.ac_smooth.iter()) {
@@ -1351,6 +1413,10 @@ fn geyer_autocorrelation_time(
     }
 
     if let Some(plans) = fft_plans {
+        let inv_norm = energy.sqrt().recip();
+        if !inv_norm.is_finite() || inv_norm <= 0.0 {
+            return tau.max(1.0);
+        }
         if fft_buf.len() != plans.n_fft {
             fft_buf.resize(plans.n_fft, Complex::new(0.0, 0.0));
         }
@@ -1358,7 +1424,7 @@ fn geyer_autocorrelation_time(
             fft_scratch.resize(plans.scratch_len, Complex::new(0.0, 0.0));
         }
         for (dst, &v) in fft_buf[..rows].iter_mut().zip(clipped.iter()) {
-            *dst = Complex::new(v as f32, 0.0);
+            *dst = Complex::new((v * inv_norm) as f32, 0.0);
         }
         for dst in &mut fft_buf[rows..] {
             *dst = Complex::new(0.0, 0.0);
@@ -1369,7 +1435,7 @@ fn geyer_autocorrelation_time(
             *c = Complex::new(p, 0.0);
         }
         plans.inv.process_with_scratch(fft_buf, fft_scratch);
-        let scale = 1.0 / ((plans.n_fft as f64) * energy);
+        let scale = 1.0 / (plans.n_fft as f64);
         while lag <= max_lag {
             let mut rho1 = (fft_buf[lag].re as f64) * scale;
             if b_shift > 0.0 {
@@ -1757,25 +1823,52 @@ fn propagate_se_to_profile(se_med: &[f64], se_prop: &[f64], iterations: usize) -
             radius = radius.max(i.abs_diff(mid));
         }
     }
-    let mut h_sq = Vec::with_capacity(2 * radius + 1);
-    for k in (mid - radius)..=(mid + radius) {
-        h_sq.push(h[k] * h[k]);
-    }
+    let h_taps = &h.as_slice().unwrap()[(mid - radius)..=(mid + radius)];
+    let h_sq: Vec<f64> = h_taps.iter().map(|&w| w * w).collect();
+
+    let mut w_acc = vec![0.0f64; cols];
+    let mut visited = vec![false; cols];
+    let mut touched = Vec::with_capacity(2 * radius + 1);
 
     (0..cols)
         .map(|c| {
             if !se_med[c].is_finite() {
                 return f64::INFINITY;
             }
-            let mut var = 0.0f64;
-            for (idx, &w2) in h_sq.iter().enumerate() {
+            if c >= radius && c + radius < cols {
+                let mut var = 0.0f64;
+                let base = c - radius;
+                for (idx, &w2) in h_sq.iter().enumerate() {
+                    let src = base + idx;
+                    let s = if se_med[src].is_finite() {
+                        se_med[src]
+                    } else {
+                        se_prop[src]
+                    };
+                    var += w2 * s * s;
+                }
+                return var.sqrt();
+            }
+            touched.clear();
+            for (idx, &w) in h_taps.iter().enumerate() {
                 let src = reflect_index((c as isize) + (idx as isize) - (radius as isize), cols);
+                if !visited[src] {
+                    visited[src] = true;
+                    touched.push(src);
+                }
+                w_acc[src] += w;
+            }
+            let mut var = 0.0f64;
+            for &src in &touched {
+                let w_sum = w_acc[src];
+                w_acc[src] = 0.0;
+                visited[src] = false;
                 let s = if se_med[src].is_finite() {
                     se_med[src]
                 } else {
                     se_prop[src]
                 };
-                var += w2 * s * s;
+                var += w_sum * w_sum * s * s;
             }
             var.sqrt()
         })
@@ -2064,11 +2157,11 @@ pub fn compute_streak_sigma_map<F: Bm3dFloat>(
     normalized_image: ArrayView2<F>,
     sigma_map_smoothing: F,
     streak_sigma_scale: F,
-    _shrink_by_significance: bool,
+    shrink_by_significance: bool,
 ) -> Array2<F> {
     let (_rows, cols) = normalized_image.dim();
     let rough_sigma = F::from_f64_c(SIGMA_MAP_STREAK_SIGMA);
-    let rough = streak_profile(normalized_image, rough_sigma, 1, false);
+    let rough = streak_profile(normalized_image, rough_sigma, 1, shrink_by_significance);
     let profile_smooth = gaussian_blur_1d(rough.view(), sigma_map_smoothing);
     let mut sigma_map = Array2::zeros((1, cols));
     for c in 0..cols {
@@ -2920,18 +3013,23 @@ mod tests {
 
         let mut rng = StdRng::seed_from_u64(55);
         let dist = Normal::new(0.5f64, 0.05).unwrap();
-        let mut img64 = Array2::<f64>::from_shape_fn((64, 64), |_| dist.sample(&mut rng));
-        img64.column_mut(25).mapv_inplace(|v| v + 0.25);
+        let mut img64 = Array2::<f64>::from_shape_fn((128, 64), |_| dist.sample(&mut rng));
+        img64.column_mut(25).mapv_inplace(|v| v + 0.40);
         let img32 = img64.mapv(|v| v as f32);
 
         let raw64 = compute_streak_sigma_map(img64.view(), 20.0, 1.1, false);
+        let raw32 = compute_streak_sigma_map(img32.view(), 20.0f32, 1.1f32, false);
         let shr64 = compute_streak_sigma_map(img64.view(), 20.0, 1.1, true);
         let shr32 = compute_streak_sigma_map(img32.view(), 20.0f32, 1.1f32, true);
 
         assert_eq!(shr64.dim(), (1, 64));
-        assert_eq!(shr64, raw64);
+        assert_ne!(shr64, raw64);
+        assert!(shr64[[0, 25]] > 0.10);
+        assert!((shr64[[0, 25]] - raw64[[0, 25]]).abs() < 1e-2);
         for c in 0..64 {
+            assert!(raw64[[0, c]] >= 0.0);
             assert!(shr64[[0, c]] >= 0.0);
+            assert!((f64::from(raw32[[0, c]]) - raw64[[0, c]]).abs() < 1e-5);
             assert!((f64::from(shr32[[0, c]]) - shr64[[0, c]]).abs() < 1e-5);
         }
     }
@@ -3107,5 +3205,113 @@ mod tests {
         let g2 = streak_profile(two_view.view(), 3.0, 2, true);
         assert_eq!(p2, r2);
         assert!(g2.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn test_wide_kernel_autocov_matches_direct_and_handles_large_sigma() {
+        let k_med = gaussian_kernel_1d(80.0f64);
+        assert!(k_med.len() > 512);
+        let ac_fft = discrete_detrend_autocov(&k_med);
+        let n = k_med.len();
+        let mid = n / 2;
+        let mut h: Vec<f64> = k_med.iter().map(|&w| -w).collect();
+        h[mid] += 1.0;
+        for &d in &[0usize, 1, 2, 17, 128, n / 2, n - 1] {
+            let direct: f64 = (0..(n - d)).map(|i| h[i] * h[i + d]).sum();
+            assert!((ac_fft[d] - direct).abs() < 1e-11);
+        }
+
+        let k_wide = gaussian_kernel_1d(10_000.0f64);
+        assert_eq!(k_wide.len(), 80_001);
+        let ac_wide = discrete_detrend_autocov(&k_wide);
+        assert_eq!(ac_wide.len(), 80_001);
+        assert!(ac_wide[0] > 0.99 && ac_wide[0] <= 1.0);
+    }
+
+    #[test]
+    fn test_missing_views_do_not_inflate_flat_column_tau_or_se() {
+        use rand::prelude::*;
+        use rand_distr::{Distribution, Normal};
+
+        let mut rng = StdRng::seed_from_u64(7171);
+        let noise = Normal::new(0.0f64, 0.015).unwrap();
+        let (rows, cols) = (240usize, 16usize);
+        let mut dense = Array2::<f64>::zeros((rows, cols));
+        for r in 0..rows {
+            for c in 0..cols {
+                let offset = if c == 4 { 0.35 } else { 0.0 };
+                dense[[r, c]] = offset + noise.sample(&mut rng);
+            }
+        }
+        let mut gapped = dense.clone();
+        for r in 95..110 {
+            gapped[[r, 4]] = f64::NAN;
+        }
+        let (_, se_dense) = column_median_and_uncertainty(dense.view());
+        let (_, se_gapped) = column_median_and_uncertainty(gapped.view());
+        let ratio = se_gapped[4] / se_dense[4];
+        assert!(
+            (0.85..=1.25).contains(&ratio),
+            "Missing-view gap must not inflate flat-column SE: dense={}, gapped={}, ratio={}",
+            se_dense[4],
+            se_gapped[4],
+            ratio
+        );
+    }
+
+    #[test]
+    fn test_geyer_fft_autocorrelation_is_scale_invariant_across_extreme_magnitudes() {
+        use rand::prelude::*;
+        use rand_distr::{Distribution, Normal};
+
+        let mut rng = StdRng::seed_from_u64(8282);
+        let eps = Normal::new(0.0f64, 1.0).unwrap();
+        let (rows, cols) = (256usize, 8usize);
+        let mut base = Array2::<f64>::zeros((rows, cols));
+        for c in 0..cols {
+            let mut state = 0.0f64;
+            for r in 0..rows {
+                state = 0.85 * state + (1.0 - 0.85f64 * 0.85).sqrt() * eps.sample(&mut rng);
+                base[[r, c]] = state;
+            }
+        }
+        let (_, se_unit) = column_median_and_uncertainty(base.view());
+        for &scale in &[1e-6f64, 1e20f64, 1e30f64] {
+            let scaled = base.mapv(|v| v * scale);
+            let (_, se_scaled) = column_median_and_uncertainty(scaled.view());
+            for c in 0..cols {
+                let rel = ((se_scaled[c] / scale) - se_unit[c]).abs() / se_unit[c];
+                assert!(
+                    rel < 1e-5,
+                    "Scale {} changed normalized SE on col {}: unit={}, scaled/scale={}",
+                    scale,
+                    c,
+                    se_unit[c],
+                    se_scaled[c] / scale
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_propagate_se_combines_reflected_boundary_taps() {
+        let se_med = vec![1.0f64; 9];
+        let se_prop = vec![1.0f64; 9];
+        let se1 = propagate_se_to_profile(&se_med, &se_prop, 1);
+        assert!(
+            (se1[0] - 0.70837).abs() < 1e-3,
+            "Left boundary column 0 must combine reflected taps (~0.7084), got {}",
+            se1[0]
+        );
+        assert!(
+            (se1[8] - 0.63646).abs() < 1e-3,
+            "Right boundary column 8 must combine reflected taps (~0.6365), got {}",
+            se1[8]
+        );
+        assert!(
+            (se1[4] - 0.53113).abs() < 1e-3,
+            "Interior column 4 must keep unreflected norm (~0.5311), got {}",
+            se1[4]
+        );
     }
 }

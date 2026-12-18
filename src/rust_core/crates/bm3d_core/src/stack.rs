@@ -123,7 +123,7 @@ impl<'a, F: Bm3dFloat> StackFilter<'a, F> {
             }
         };
         let streak = mode == RingRemovalMode::Streak;
-        let restoration = if streak {
+        let restoration = if streak && image.nrows() > 2 {
             let (profile, restore) = streak_profile_and_restoration(
                 image.view(),
                 F::from_f64_c(base.streak_sigma_smooth),

@@ -251,12 +251,17 @@ def estimate_streak_profile_python(sinogram, sigma_smooth=3.0, iterations=3):
     spike[32] = 1.0
     h = _propagate_1d_python(spike, iterations)
     rad = int(np.max(np.abs(np.flatnonzero(np.abs(h) > 1e-7) - 32)))
-    h_sq = h[32 - rad : 32 + rad + 1] ** 2
+    h_taps = h[32 - rad : 32 + rad + 1]
     se_base = np.where(np.isfinite(se_med), se_med, se_prop)
-    se_idx = [_reflect_idx(i, cols) for i in range(-rad, cols + rad)]
-    se_pad = (se_base**2)[se_idx]
-    se_prof = np.sqrt(sum(w2 * se_pad[j : j + cols] for j, w2 in enumerate(h_sq)))
-    se_prof = np.where(np.isfinite(se_med), se_prof, np.inf)
+    se_prof = np.empty(cols, dtype=np.float64)
+    for c in range(cols):
+        if not np.isfinite(se_med[c]):
+            se_prof[c] = np.inf
+            continue
+        w_col = np.zeros(cols, dtype=np.float64)
+        for j, w in enumerate(h_taps):
+            w_col[_reflect_idx(c + j - rad, cols)] += w
+        se_prof[c] = float(np.sqrt(np.dot(w_col * w_col, se_base * se_base)))
 
     p_med = float(np.median(prof0))
     weights = np.array(
@@ -536,8 +541,8 @@ def test_clear_stripes_match_unrestricted_bit_for_bit():
 
 def test_compute_streak_sigma_map_precision_parity():
     rng = np.random.default_rng(19)
-    img64 = rng.uniform(0.2, 0.8, size=(48, 64))
-    img64[:, 20] += 0.2
+    img64 = rng.exponential(scale=0.12, size=(128, 64))
+    img64[:, 20] += 0.40
     img32 = img64.astype(np.float32)
 
     smap32 = bm3d_rust.compute_streak_sigma_map_rust(img32, 20.0, 1.1)
@@ -545,8 +550,17 @@ def test_compute_streak_sigma_map_precision_parity():
     raw64 = bm3d_rust.compute_streak_sigma_map_rust_f64(
         img64, 20.0, 1.1, shrink_by_significance=False
     )
+    shr32 = bm3d_rust.compute_streak_sigma_map_rust(
+        img32, 20.0, 1.1, shrink_by_significance=True
+    )
+    shr64 = bm3d_rust.compute_streak_sigma_map_rust_f64(
+        img64, 20.0, 1.1, shrink_by_significance=True
+    )
 
     assert smap32.shape == (1, 64)
     assert smap64.shape == (1, 64)
     np.testing.assert_allclose(smap32, smap64, atol=1e-5)
+    np.testing.assert_allclose(shr32, shr64, atol=1e-5)
     assert np.array_equal(smap64, raw64)
+    assert not np.array_equal(shr64, raw64)
+    assert float(shr64[0, 20]) > 0.08

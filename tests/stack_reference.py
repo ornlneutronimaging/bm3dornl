@@ -28,7 +28,9 @@ def stack_reference(
     dtype = stack.dtype
     suffix = "_f64" if dtype == np.float64 else ""
     profile = getattr(bm3d_rust, "estimate_streak_profile_rust" + suffix)
-    profile_pair = getattr(bm3d_rust, "estimate_streak_profile_and_restore_rust" + suffix)
+    profile_pair = getattr(
+        bm3d_rust, "estimate_streak_profile_and_restore_rust" + suffix
+    )
     estimate = getattr(bm3d_rust, "estimate_noise_sigma_rust" + suffix)
     hard = getattr(bm3d_rust, "bm3d_hard_thresholding_stack" + suffix)
     wiener = getattr(bm3d_rust, "bm3d_wiener_filtering_stack" + suffix)
@@ -60,8 +62,10 @@ def stack_reference(
         else:
             local_map = sigma_map[i : i + 1]
         restore = None
-        if mode == "streak":
-            unrestricted, restore = profile_pair(plane, streak_sigma_smooth, streak_iterations)
+        if mode == "streak" and plane.shape[0] > 2:
+            unrestricted, restore = profile_pair(
+                plane, streak_sigma_smooth, streak_iterations
+            )
             plane -= unrestricted
         sigma = dtype.type(sigma_random)
         if sigma <= dtype.type(1e-6):

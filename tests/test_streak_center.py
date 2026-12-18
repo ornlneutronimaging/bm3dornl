@@ -1080,3 +1080,69 @@ def test_all_infinite_longer_scan_keeps_0140_bytes_2d_and_3d():
     raw_ai3d, arr_ai3d = _decode_frozen_f32(_FROZEN_0140_ALLINF3D_B64, ai3d.shape)
     _assert_matches_frozen_0140(out_2d, raw_ai2d, arr_ai2d)
     _assert_matches_frozen_0140(out_3d, raw_ai3d, arr_ai3d)
+
+
+def test_one_and_two_view_scans_skip_presubtraction_2d_and_3d():
+    rng = np.random.default_rng(314)
+    for rows in (1, 2):
+        s0 = (0.3 + 0.08 * rng.standard_normal((rows, 24))).astype(np.float32)
+        s1 = (0.4 + 0.08 * rng.standard_normal((rows, 24))).astype(np.float32)
+        s0[:, 9] += np.float32(0.55)
+        s1[:, 14] -= np.float32(0.50)
+        s2d = np.ascontiguousarray(s0, dtype=np.float32)
+        s3d = np.ascontiguousarray(np.stack([s0, s1], axis=0), dtype=np.float32)
+
+        out2d = bm3d_ring_artifact_removal(
+            s2d, mode="streak", patch_size=rows, step_size=1
+        )
+        out3d = bm3d_ring_artifact_removal(
+            s3d, mode="streak", patch_size=rows, step_size=1
+        )
+
+        # Verify 2D matches running BM3D directly on z_norm without column pre-subtraction
+        d_min2 = np.float32(s2d.min())
+        rng2 = np.float32(s2d.max()) - d_min2
+        z2 = np.ascontiguousarray((s2d - d_min2) / rng2, dtype=np.float32)
+        smap2 = bm3d_rust.compute_streak_sigma_map_rust(z2, 20.0, 1.1)
+        sig2 = float(bm3d_rust.estimate_noise_sigma_rust(z2))
+        freq = np.minimum(np.arange(rows), rows - np.arange(rows))
+        psd = np.tile(
+            np.exp(-0.5 * (freq / 0.6) ** 2)[:, None].astype(np.float32),
+            (1, rows),
+        )
+        ht2 = bm3d_rust.bm3d_hard_thresholding(
+            z2, z2, psd, smap2, sig2, 2.7, rows, 1, 24, 16, search_step=1
+        )
+        wn2 = bm3d_rust.bm3d_wiener_filtering(
+            z2, ht2, psd, smap2, sig2, rows, 1, 24, 16, search_step=1
+        )
+        ref2d_no_sub = wn2 * rng2 + d_min2
+        assert np.array_equal(out2d, ref2d_no_sub)
+
+        # Verify 3D stack also skips pre-subtraction on every slice
+        d_min3 = float(s3d.min())
+        rng3 = float(s3d.max()) - d_min3
+        z3 = ((s3d - d_min3) / rng3).astype(np.float32)
+        smaps3 = []
+        for k in range(2):
+            rough = bm3d_rust.estimate_streak_profile_rust(
+                np.ascontiguousarray(z3[k]), 5.0, 1, shrink_by_significance=False
+            )
+            sm = gaussian_filter1d(rough, 20.0)
+            smaps3.append(
+                np.tile((np.abs(rough - sm).astype(np.float32)) * 1.1, (rows, 1))
+            )
+        smap3 = np.ascontiguousarray(np.stack(smaps3, axis=0), dtype=np.float32)
+        ref3d_no_sub = np.empty_like(s3d)
+        for k in range(2):
+            zk = np.ascontiguousarray(z3[k : k + 1])
+            sigk = float(bm3d_rust.estimate_noise_sigma_rust(zk[0]))
+            mk = np.ascontiguousarray(smap3[k : k + 1])
+            htk = bm3d_rust.bm3d_hard_thresholding_stack(
+                zk, zk, psd, mk, sigk, 2.7, rows, 1, 24, 16, search_step=1
+            )
+            wnk = bm3d_rust.bm3d_wiener_filtering_stack(
+                zk, htk, psd, mk, sigk, rows, 1, 24, 16, search_step=1
+            )
+            ref3d_no_sub[k] = wnk[0] * rng3 + d_min3
+        assert np.array_equal(out3d, ref3d_no_sub)

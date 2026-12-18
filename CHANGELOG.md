@@ -29,7 +29,8 @@
   across all angular lags with local-mean autocorrelation debiasing, a positive
   pooled noise floor, and two-view scan protection, shrinking only column
   corrections that are not clearly larger than their uncertainty and backing off
-  automatically on correlated views or short-angle scans (#103). Clear columns
+  automatically by view count (full weight at 90 views, zero at 50 or fewer) and
+  estimated inter-view correlation (#103). Clear columns
   and few-effective-view columns in longer scans keep the unrestricted
   output bit for bit, while weak low-photon scans no longer gain extra column
   error or central rings after ramp back projection.

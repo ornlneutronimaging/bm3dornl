@@ -396,10 +396,14 @@ pub fn estimate_streak_profile_and_restore_py<'py>(
 }
 
 /// Compute the `(1, W)` spatially adaptive streak noise map from a `[0, 1]`-normalized sinogram.
+///
+/// Defaults to `shrink_by_significance=False` so callers obtain the unrestricted rough-profile
+/// noise map used by the built-in BM3D streak pipeline; pass `True` to apply significance
+/// shrinking to the rough profile.
 #[pyfunction]
 #[pyo3(
     name = "compute_streak_sigma_map_rust",
-    signature = (normalized_image, sigma_map_smoothing, streak_sigma_scale, *, shrink_by_significance=true)
+    signature = (normalized_image, sigma_map_smoothing, streak_sigma_scale, *, shrink_by_significance=false)
 )]
 pub fn compute_streak_sigma_map_py<'py>(
     py: Python<'py>,
@@ -662,10 +666,13 @@ pub fn estimate_streak_profile_and_restore_py_f64<'py>(
 }
 
 /// Compute the `(1, W)` spatially adaptive streak noise map (f64 precision).
+///
+/// Defaults to `shrink_by_significance=False` to match the built-in BM3D streak pipeline;
+/// pass `True` to apply significance shrinking to the rough profile.
 #[pyfunction]
 #[pyo3(
     name = "compute_streak_sigma_map_rust_f64",
-    signature = (normalized_image, sigma_map_smoothing, streak_sigma_scale, *, shrink_by_significance=true)
+    signature = (normalized_image, sigma_map_smoothing, streak_sigma_scale, *, shrink_by_significance=false)
 )]
 pub fn compute_streak_sigma_map_py_f64<'py>(
     py: Python<'py>,

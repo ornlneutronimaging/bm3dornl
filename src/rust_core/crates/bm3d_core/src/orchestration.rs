@@ -242,7 +242,7 @@ fn compute_sigma_map<F: Bm3dFloat>(
         normalized_image,
         sigma_map_smoothing,
         streak_sigma_scale,
-        true,
+        false,
     )
 }
 
@@ -463,26 +463,29 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
     timed!(profile_timing, prefilter_ns, {
         if mode == RingRemovalMode::Streak || mode == RingRemovalMode::MultiscaleStreak {
             if shrink_streak {
-                let (unres_prof, restore) = streak_profile_and_restoration(
-                    z_norm.view(),
-                    config.streak_sigma_smooth,
-                    config.streak_iterations,
-                );
-                if let (Some(z_sl), Some(p_sl)) = (z_norm.as_slice_mut(), unres_prof.as_slice()) {
-                    for row_sl in z_sl.chunks_exact_mut(cols) {
-                        for (val, &p) in row_sl.iter_mut().zip(p_sl.iter()) {
-                            *val -= p;
+                if rows > 2 {
+                    let (unres_prof, restore) = streak_profile_and_restoration(
+                        z_norm.view(),
+                        config.streak_sigma_smooth,
+                        config.streak_iterations,
+                    );
+                    if let (Some(z_sl), Some(p_sl)) = (z_norm.as_slice_mut(), unres_prof.as_slice())
+                    {
+                        for row_sl in z_sl.chunks_exact_mut(cols) {
+                            for (val, &p) in row_sl.iter_mut().zip(p_sl.iter()) {
+                                *val -= p;
+                            }
+                        }
+                    } else {
+                        for r in 0..rows {
+                            let mut row = z_norm.row_mut(r);
+                            for (c, val) in row.iter_mut().enumerate() {
+                                *val -= unres_prof[c];
+                            }
                         }
                     }
-                } else {
-                    for r in 0..rows {
-                        let mut row = z_norm.row_mut(r);
-                        for (c, val) in row.iter_mut().enumerate() {
-                            *val -= unres_prof[c];
-                        }
-                    }
+                    streak_restoration = Some(restore);
                 }
-                streak_restoration = Some(restore);
             } else {
                 subtract_streak_profile(
                     &mut z_norm,
@@ -1343,5 +1346,79 @@ mod tests {
              sigma):\n{}",
             lines.join("\n")
         );
+    }
+
+    #[test]
+    fn test_one_and_two_view_scans_skip_streak_presubtraction() {
+        for rows in [1usize, 2usize] {
+            let cols = 16usize;
+            let mut sino = Array2::<f64>::zeros((rows, cols));
+            for r in 0..rows {
+                for c in 0..cols {
+                    let base = 0.25 + 0.05 * ((c % 4) as f64) + 0.02 * (r as f64);
+                    let bright = if c == 7 { 0.60 } else { 0.0 };
+                    sino[[r, c]] = base + bright;
+                }
+            }
+            let cfg = Bm3dConfig::<f64> {
+                patch_size: rows,
+                step_size: 1,
+                search_window: 8,
+                max_matches: 4,
+                ..Bm3dConfig::default()
+            };
+            let out = bm3d_ring_artifact_removal(sino.view(), RingRemovalMode::Streak, &cfg)
+                .expect("1- and 2-view scans with matching patch_size should succeed");
+
+            let d_min = sino.iter().copied().fold(f64::INFINITY, f64::min);
+            let d_max = sino.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let range = d_max - d_min;
+            let z_norm = sino.mapv(|x| (x - d_min) / range);
+            let sigma_map = compute_streak_sigma_map(
+                z_norm.view(),
+                cfg.sigma_map_smoothing,
+                cfg.streak_sigma_scale,
+                false,
+            );
+            let sigma_psd = construct_psd(cfg.patch_size, cfg.psd_width, None);
+            let sigma_random = estimate_noise_sigma(z_norm.view());
+            let plans = crate::pipeline::Bm3dPlans::new(cfg.patch_size, cfg.max_matches);
+            let hard_cfg = Bm3dKernelConfig {
+                sigma_random,
+                threshold: cfg.threshold,
+                patch_size: cfg.patch_size,
+                step_size: cfg.step_size,
+                search_window: cfg.search_window,
+                max_matches: cfg.max_matches,
+                search_step: cfg.resolved_search_step(RingRemovalMode::Streak),
+                use_hadamard_fast_path: cfg.use_hadamard_fast_path,
+            };
+            let yhat_ht = run_bm3d_step(
+                z_norm.view(),
+                z_norm.view(),
+                Bm3dMode::HardThreshold,
+                sigma_psd.view(),
+                sigma_map.view(),
+                &hard_cfg,
+                &plans,
+            )
+            .unwrap();
+            let wiener_cfg = Bm3dKernelConfig {
+                threshold: 0.0,
+                ..hard_cfg
+            };
+            let yhat_final = run_bm3d_step(
+                z_norm.view(),
+                yhat_ht.view(),
+                Bm3dMode::Wiener,
+                sigma_psd.view(),
+                sigma_map.view(),
+                &wiener_cfg,
+                &plans,
+            )
+            .unwrap();
+            let expected_no_sub = yhat_final.mapv(|x| x * range + d_min);
+            assert_eq!(out, expected_no_sub);
+        }
     }
 }

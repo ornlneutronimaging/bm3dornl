@@ -227,8 +227,10 @@ profile, and restoration is added only after Wiener filtering on columns whose
 smoothed offset is below ``2.4`` propagated standard errors. Columns at or
 above ``2.4`` standard errors receive zero restoration and match the
 unrestricted output bit for bit, even in mixed scans where surrounding weak
-columns are adjusted; scans where every column is clear, short-angle scans, and
-strongly correlated views are untouched as a whole. No extra setting is
+columns are adjusted; restoration also scales down by view count (reaching full
+weight at ``90`` views and zero at ``50`` or fewer) and by estimated inter-view
+correlation, leaving clear scans, few-view scans, and strongly correlated views
+untouched as a whole. No extra setting is
 required; ``mode="generic"``, ``mode="fourier_svd"``, and active multiscale
 pyramid levels (one or more coarse scales) are unchanged.
 
