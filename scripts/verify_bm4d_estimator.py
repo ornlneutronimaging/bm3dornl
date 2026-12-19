@@ -112,9 +112,11 @@ def materials():
         for sd in (0.0, 0.2, 0.35):
             print(blur, sd, flush=True)
             noisy = np.rint(clean + rng.normal(0, sd, clean.shape))
-            check(
-                clean, noisy, {0.0: (0.0, 0.2), 0.2: (0.08, 0.4), 0.35: (0.25, 1.6)}[sd]
-            )
+            limit = {0.0: (0.0, 0.2), 0.2: (0.08, 0.4), 0.35: (0.25, 1.6)}[sd]
+            if sd == 0.0 and blur >= 1.5:
+                # Rounding a broad transition adds noise of SD up to 1/sqrt(12).
+                limit = (0.0, 0.4)
+            check(clean, noisy, limit)
     for clean in (255 * phantom(), phantom((96, 128, 128), levels)):
         noisy = np.rint(clean + rng.normal(0, 0.2, clean.shape)).clip(0, 255)
         check(clean, noisy, (0.08, 0.4))
