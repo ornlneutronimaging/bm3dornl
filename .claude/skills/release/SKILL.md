@@ -75,10 +75,11 @@ checks on the exact release SHA. Record the full results for
 `scripts/verify_bm4d_columns.py`. Compare against approved baselines collected
 on the same machine. When the release contains an approved change to filter
 output, the identity hashes differ from the previous release by design.
-Collect the identity baseline from the merge commit of that change on the
-same machine. Record which hashes differ from the previous release and
-confirm that no other hash moved. The short determinism and smooth-signal
-checks cover only a subset.
+On the same machine, build and install the extension from the merge commit
+of that change, confirm that the imported extension comes from that build,
+then collect the identity baseline. Record which hashes differ from the
+previous release and confirm that no other hash moved. The short
+determinism and smooth-signal checks cover only a subset.
 Confirm that ORNL's Anaqua approval through DOE covers public distribution
 on every target channel. Stop for missing evidence or authorization.
 
