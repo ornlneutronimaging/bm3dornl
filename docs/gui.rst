@@ -343,9 +343,10 @@ On Unix the kept folder stays private after you rename it, so change its
 permissions if others need to read it. On Windows it inherits the access of
 the folder that contains it.
 Cancellation or an incomplete write discards staged slices.
-If publication fails, the error identifies the folder holding the slices or
-says it cannot be located. **Details** includes the requested and staging
-paths.
+If the move to the requested name fails, the error identifies the folder
+holding the slices or says it cannot be located, and **Details** includes the
+requested and staging paths. On Unix, if the staging folder is replaced before
+the move, the save stops and reports that nothing was published.
 On Unix the finished folder inherits normal creation permissions and group
 rules from its parent. If you are not in the group of a folder that passes
 its group to new files, the sequence save stops. Single-file saves and launcher
