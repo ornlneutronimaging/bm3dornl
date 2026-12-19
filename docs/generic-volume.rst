@@ -132,10 +132,9 @@ echoes in adjacent planes where a feature ends.
 
 **Strength.** To adjust smoothing, leave Sigma on auto and try
 ``bm4d_denoise(volume, strength=0.85)``. In GUI Expert mode, check
-**Strength** and enter the same value. Use values below 1 for lighter
-smoothing and above 1 for stronger smoothing. The value must be finite
-and positive. Check the result on your volume, since residual noise
-can vary nonmonotonically.
+**Strength** and enter the same value. Strength must be finite and
+positive. The default remains 1. Lower values usually smooth less.
+Check the result above 1, since increasing strength can leave more noise.
 
 With the default detail setting, strength scales the measured noise SD
 at every frequency in both stages and at each binned level. It keeps
@@ -145,11 +144,16 @@ and Wiener cube size. Column correction uses the strength-scaled SD,
 so reducing strength can switch it off. Run information records sigma
 before strength or detail scaling and lists strength separately.
 
-At similar noise levels in uniform regions, small pores can look less
-distinct with reduced strength than with a supplied white-noise sigma.
-For fine pores, try ``bm4d_denoise(volume, detail=1, strength=0.95)``
-and compare the same features and a uniform region with the original.
-The best setting depends on the volume.
+The pore study used 64-plane slabs from two objects, an iron nail and
+a concrete sample. These slabs were too shallow to exercise column
+correction. At similar noise levels in uniform regions, small pores
+looked less distinct with reduced strength at default detail than with
+a supplied white-noise sigma. The study does not establish a general
+setting for pore recovery.
+
+With ``detail=1``, you can try ``strength=0.95`` alongside the default
+``strength=1``. Compare the same pores and a uniform region in both
+results with the original volume.
 
 Use a positive ``sigma`` when you know the SD of white noise in input units.
 This skips the binned levels and requires ``strength=1``. Detail can

@@ -71,7 +71,7 @@ pub(super) fn show(
             f32::MIN_POSITIVE..=f32::MAX,
             0.01,
         );
-        ui.small("Auto sigma only. Below 1 smooths less, above 1 more.");
+        ui.small("Auto sigma only. Lower values usually smooth less. Check the result above 1.");
     });
     field(
         ui,

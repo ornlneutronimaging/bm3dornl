@@ -124,8 +124,8 @@ def bm4d_denoise(
         output by detail squared. They need more time and slab memory.
     strength : float
         Finite positive multiplier for estimated noise SD at every frequency
-        and scale. Use values below 1 for lighter smoothing. A positive
-        sigma requires strength=1.
+        and scale. Lower values usually smooth less. Above 1, increasing
+        strength can leave more noise. A positive sigma requires strength=1.
     return_info : bool
         Include settings and global noise SD before strength or detail scaling.
         Metadata records the working precision and the effective values
