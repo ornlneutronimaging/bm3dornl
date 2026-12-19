@@ -49,6 +49,7 @@ pub fn bm4d_metadata<F: Bm3dFloat>(options: Bm4dOptions<F>, run: Bm4dRun<F>) -> 
         "precision": if size_of::<F>() == 4 { "float32" } else { "float64" },
         "profile": match options.profile { Bm4dProfile::Normal => "normal", Bm4dProfile::Modified => "modified" },
         "detail": options.detail,
+        "strength": config.strength.to_f64(),
         "sigma": run.sigma,
         "sigma_source": if config.sigma == F::zero() { "estimated" } else { "supplied" },
         "sigma_units": "input intensity",

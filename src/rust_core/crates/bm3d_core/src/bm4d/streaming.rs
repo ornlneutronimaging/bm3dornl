@@ -96,7 +96,7 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
 
 /// Full-resolution noise and settings for a completed BM4D run.
 pub struct Bm4dRun<F: Bm3dFloat> {
-    /// Global noise standard deviation in input intensity units.
+    /// Global noise SD in input units before strength or detail scaling.
     pub sigma: f64,
     /// Primary stage settings, absent when the input passed through unchanged.
     pub primary: Option<Bm4dConfig<F>>,
@@ -248,9 +248,10 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
         detail: if mixed { 0.0 } else { config.detail },
         ..*config
     };
-    let adapt = |cfg: &Bm4dConfig<F>| {
-        cfg.adapted_for_noise(noise.sigma_global, shape, noise.colored, adaptation)
-    };
+    let measured = noise.sigma_global;
+    noise.apply_strength(config.strength)?;
+    let adapt =
+        |cfg: &Bm4dConfig<F>| cfg.adapted_for_noise(measured, shape, noise.colored, adaptation);
     let adapted = adapt(&endpoint);
     run.primary = Some(adapted);
     let mut extra = if mixed {

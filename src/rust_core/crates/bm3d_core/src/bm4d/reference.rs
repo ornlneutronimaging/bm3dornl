@@ -151,6 +151,7 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
 
     let adapted =
         config.adapted_for_noise(noise.sigma_global, noisy.dim(), noise.colored, adaptation);
+    noise.apply_strength(config.strength)?;
     noise.set_wiener_size(noisy.dim(), adapted.wiener.cube_size, &mut read_slice)?;
     let wiener_grid = reference_grid(volume, &adapted.wiener)?;
     let total = hard_count + reference_count(&wiener_grid);
@@ -2018,6 +2019,53 @@ mod tests {
         let profile = estimate_profile(&volume);
         assert!(profile.colored);
         assert_eq!(profile.autocorr[0][0][1], 0.0);
+    }
+
+    #[test]
+    fn strength_scales_the_binned_estimate() {
+        use crate::bm4d::bm4d_denoise_with_adaptation as filter;
+
+        let mut rng = StdRng::seed_from_u64(233);
+        let volume = Array3::from_shape_simple_fn((32, 128, 128), || {
+            let sample: f64 = StandardNormal.sample(&mut rng);
+            0.5 + 0.1 * sample
+        });
+        let mut config = lean_config();
+        config.signal_range = Some(1.0);
+        config.strength = 0.7;
+        for stage in [&mut config.hard, &mut config.wiener] {
+            stage.search_window = 1;
+            stage.max_matches = 1;
+        }
+        let single = Bm4dAdaptation::default();
+        let binned = Bm4dAdaptation {
+            binned_levels: 1,
+            ..single
+        };
+        assert_eq!(config.binned_levels(binned, [32, 128, 128]), 1);
+        let fine = filter(volume.view(), &config, single, None).unwrap();
+        let half = bin2(volume.view());
+        let combine = |strength| {
+            let guide = Bm4dConfig { strength, ..config };
+            let coarse = filter(half.view(), &guide, single, None).unwrap();
+            let residual = coarse - bin2(fine.view());
+            &fine + upsample2(residual.view(), 0..32, 128, 128)
+        };
+        let expected = combine(config.strength);
+        let unscaled = combine(1.0);
+        let actual = filter(volume.view(), &config, binned, None).unwrap();
+        assert!(
+            expected
+                .iter()
+                .zip(&unscaled)
+                .any(|(a, b)| (a - b).abs() > 1e-5)
+        );
+        assert!(
+            actual
+                .iter()
+                .zip(&expected)
+                .all(|(a, b)| (a - b).abs() < 1e-10)
+        );
     }
 
     #[test]

@@ -24,6 +24,7 @@ fn every_control_round_trips_without_view_state_or_paths() {
         profile: Bm4dProfile::Modified,
         detail: 0.42,
         sigma: Some(1.57),
+        strength: Some(1.0),
         signal_range: Some(255.),
         threshold: Some(1.9),
         cube_size: Some(4),
@@ -71,6 +72,14 @@ fn every_control_round_trips_without_view_state_or_paths() {
 }
 
 #[test]
+fn strength_round_trips_with_automatic_sigma() {
+    let settings = Settings::parse(&format!("{BASE}[bm4d]\nstrength = 0.7")).unwrap();
+    let restored = Settings::parse(&settings.encode().unwrap()).unwrap();
+    assert_eq!(restored.bm4d.strength, Some(0.7));
+    assert_eq!(restored.bm4d.sigma, None);
+}
+
+#[test]
 fn rejects_unknown_missing_out_of_range_and_inactive_fields() {
     for (text, field) in [
         (
@@ -88,6 +97,10 @@ fn rejects_unknown_missing_out_of_range_and_inactive_fields() {
         (format!("{BASE}[bm4d]\nslab_depth = 0"), "slab_depth"),
         (format!("{BASE}[bm4d]\nsearch_window = 8"), "search_window"),
         (format!("{BASE}[bm4d]\nsigma = nan"), "sigma"),
+        (
+            format!("{BASE}[bm4d]\nsigma = 2\nstrength = 0.7"),
+            "strength",
+        ),
         (format!("{BASE}[plane]\nnotch_width = inf"), "notch_width"),
         (
             format!("{BASE}[region]\nstart=[0,1,2]\nend=[1,1,8]"),

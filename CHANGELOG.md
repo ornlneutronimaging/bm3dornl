@@ -4,6 +4,8 @@
 
 ### Added
 
+- Adjust BM4D smoothing with `strength` in Python or **Strength** in GUI
+  Expert mode while keeping automatic noise estimation. The default is 1.
 - Save and load versioned TOML settings in the GUI or run the same filters over many inputs with `--batch`, `--dry-run` and optional `--use-region`.
 - **Test region** lets you choose a box on three mean projections, compare a filtered preview and save the crop with its input coordinates.
 - The GUI can adjust Original and Processed contrast separately, save float TIFF slices with their original names, and orient TIFF input with `--detector`.

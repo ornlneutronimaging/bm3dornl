@@ -5,6 +5,20 @@ use crate::bm4d::Bm4dConfig;
 const DETAIL_SIGMA: f64 = 0.90;
 
 impl<F: Bm3dFloat> NoiseProfile<F> {
+    // Both root spectra are relative to the group SD. Scale the absolute SDs only.
+    pub(in crate::bm4d) fn apply_strength(&mut self, strength: F) -> Result<(), String> {
+        if strength != F::one() {
+            for sd in std::iter::once(&mut self.sigma_global).chain(&mut self.sigma_z) {
+                let scaled = *sd * strength;
+                if !scaled.is_finite() || (*sd > F::zero() && scaled == F::zero()) {
+                    return Err("strength puts noise SD outside the working precision".into());
+                }
+                *sd = scaled;
+            }
+        }
+        Ok(())
+    }
+
     // Flatten the spectrum and field while keeping relative plane and column noise.
     pub(in crate::bm4d) fn fine_profile(&self, config: &Bm4dConfig<F>) -> Self {
         let scale = F::from_f64_c(DETAIL_SIGMA);
@@ -25,6 +39,21 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strength_scales_each_stage_once() {
+        let mut noise = NoiseProfile::white(2, 1.0_f64, 4, 5);
+        noise.sigma_z = vec![0.5, 1.5];
+        noise.colored = true;
+        noise.psd_hard[1] = 2.;
+        noise.psd_wiener[1] = 3.;
+        noise.apply_strength(0.5).unwrap();
+        assert!(noise.colored);
+        assert_eq!(noise.sigma_global, 0.5);
+        assert_eq!(noise.sigma_z, [0.25, 0.75]);
+        assert_eq!(noise.sigma_z[0] * noise.psd(false)[1], 0.5);
+        assert_eq!(noise.sigma_z[1] * noise.psd(true)[1], 2.25);
+    }
 
     #[test]
     fn detail_preserves_relative_plane_sd_and_flattens_color() {

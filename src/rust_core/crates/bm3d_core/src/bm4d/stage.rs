@@ -427,14 +427,17 @@ mod tests {
             stage.search_window = 5;
             stage.max_matches = 4;
         }
-        let expected = bm4d_denoise_reference(volume.view(), &config, None).unwrap();
-        let actual = bm4d_denoise(volume.view(), &config, None).unwrap();
-        assert!(
-            expected
-                .iter()
-                .zip(&actual)
-                .all(|(a, b)| (a - b).abs() < 1e-10)
-        );
+        for strength in [1.0, 0.7, 1.2] {
+            config.strength = strength;
+            let expected = bm4d_denoise_reference(volume.view(), &config, None).unwrap();
+            let actual = bm4d_denoise(volume.view(), &config, None).unwrap();
+            assert!(
+                expected
+                    .iter()
+                    .zip(&actual)
+                    .all(|(a, b)| (a - b).abs() < 1e-10)
+            );
+        }
     }
 
     #[test]

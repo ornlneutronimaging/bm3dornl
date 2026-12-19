@@ -51,6 +51,7 @@ def bm4d_denoise(
     out=None,
     cancel=None,
     detail=0.0,
+    strength=1.0,
     return_info=False,
 ):
     """Denoise a 3D volume by matching and filtering cubes with CPU BM4D.
@@ -76,13 +77,13 @@ def bm4d_denoise(
         sigma in input units to bypass estimation.
     profile : {"normal", "modified"}
         Selects the stage defaults from Table I of Maggioni et al. (2013).
-        For estimated correlated noise ≥ 0.08 of the working span,
+        For strength-scaled correlated noise SD ≥ 0.08 of the working span,
         the normal profile can soften weak detail near noisy columns
         along axis 0.
     cube_size : int or None
         Power-of-two edge for both stages. None selects 4 and 5 for modified,
         or 4 and 4 for normal. Normal raises the second edge to 5 for
-        correlated noise with SD ≥ 0.14 of the working span in the
+        correlated noise with unscaled SD ≥ 0.14 of the working span in the
         smoother filter.
     step_size : int
         Reference cube spacing, from 1 through the smallest stage cube size.
@@ -91,11 +92,12 @@ def bm4d_denoise(
         where the 2x binned volume is filtered first.
     max_matches : int or None
         Positive group cap. None selects 16 and 32 for normal, raising the
-        first cap to 32 at normalized sigma ≥ 0.08. Modified uses 32 twice.
+        first cap to 32 at normalized sigma ≥ 0.08 before strength scaling.
+        Modified uses 32 twice.
     threshold : float or None
         Nonnegative hard-threshold multiplier. None uses the profile default
-        (2.7 for normal, rising to 2.8 when sigma over the working intensity
-        span reaches 0.08; 2.8 for modified).
+        (2.7 for normal, rising to 2.8 when unscaled sigma reaches 0.08
+        of the working span, and 2.8 for modified).
     signal_range : float or None
         Positive zero-anchored span (one validation scan). None uses percentiles
         1–99 (up to four float32 or eight float64 scans), falling back to
@@ -120,10 +122,14 @@ def bm4d_denoise(
         From 0 (default smoothing) to 1 (more fine detail and more grain).
         Intermediate settings run both filters and weight the finer
         output by detail squared. They need more time and slab memory.
+    strength : float
+        Finite positive multiplier for estimated noise SD at every frequency
+        and scale. Lower values usually smooth less. Above 1, increasing
+        strength can leave more noise. A positive sigma requires strength=1.
     return_info : bool
-        Include the settings and global noise SD used for this run.
+        Include settings and global noise SD before strength or detail scaling.
         Metadata records the working precision and the effective values
-        of supplied sigma, threshold and signal_range after rounding
+        of supplied sigma, strength, threshold and signal_range after rounding
         to that precision.
 
     Returns
@@ -131,7 +137,7 @@ def bm4d_denoise(
     numpy.ndarray or tuple of (numpy.ndarray, dict)
         Denoised volume with the input shape and selected floating dtype.
         Returns out itself when supplied. With return_info=True, returns
-        (volume, info) with settings, version, method, sigma in input units
+        (volume, info) with settings, version, method, unscaled sigma in input units
         and sigma_source (estimated or supplied).
 
         Adaptive options use "auto" alongside effective full-resolution
@@ -176,6 +182,19 @@ def bm4d_denoise(
         or not 0 <= detail <= 1
     ):
         raise ValueError("detail must be a real number between 0 and 1")
+    if isinstance(strength, np.ndarray) and strength.ndim == 0:
+        strength = strength[()]
+    if (
+        isinstance(strength, (bool, np.timedelta64))
+        or not isinstance(strength, (Real, Decimal))
+        or (isinstance(strength, Decimal) and not strength.is_finite())
+        or not 0 < strength <= np.finfo(precision).max.item()
+    ):
+        raise ValueError(
+            "strength must be finite and positive in the selected precision"
+        )
+    if sigma is not None and sigma > 0 and strength != 1:
+        raise ValueError("strength must be 1 with a positive sigma")
     if cancel is not None and not callable(cancel):
         raise ValueError("cancel must be a callable or None")
     if not (progress is True or progress is False or callable(progress)):
@@ -305,6 +324,7 @@ def bm4d_denoise(
             slab_io=(read_slab, write_slab),
             return_info=return_info,
             detail=detail,
+            strength=strength,
             **geometry,
         )
         return (out, json.loads(info)) if return_info else out

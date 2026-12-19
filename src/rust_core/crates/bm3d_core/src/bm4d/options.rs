@@ -14,6 +14,8 @@ pub struct Bm4dOptions<F: Bm3dFloat> {
     pub profile: Bm4dProfile,
     pub detail: f64,
     pub sigma: Option<F>,
+    /// Multiplier for estimated noise SD, default 1.
+    pub strength: Option<F>,
     pub signal_range: Option<F>,
     pub threshold: Option<F>,
     pub cube_size: Option<usize>,
@@ -335,6 +337,7 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
         adaptation.narrow_search &= self.search_window.is_none();
         config.detail = self.detail;
         config.sigma = self.sigma.unwrap_or(config.sigma);
+        config.strength = self.strength.unwrap_or(config.strength);
         config.threshold = self.threshold.unwrap_or(config.threshold);
         config.signal_range = self.signal_range;
         config.slab_depth = self.slab_depth.unwrap_or(config.slab_depth);
@@ -352,6 +355,26 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
 mod tests {
     use super::super::Bm4dStageParams;
     use super::*;
+
+    #[test]
+    fn strength_requires_a_positive_finite_multiplier_and_automatic_sigma() {
+        let mut opts = Bm4dOptions::<f32>::default();
+        assert_eq!(opts.resolve().0.strength, 1.);
+        for strength in [0., -1., f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            opts.strength = Some(strength);
+            assert!(opts.resolve().0.validate().is_err());
+        }
+        opts.strength = Some(0.7);
+        let (config, policy) = opts.resolve();
+        config.validate().unwrap();
+        assert!(super::super::reference::multiscale_applies(
+            &config,
+            policy,
+            (64, 256, 256)
+        ));
+        opts.sigma = Some(0.3);
+        assert!(opts.resolve().0.validate().is_err());
+    }
 
     #[test]
     fn peak_counts_the_larger_of_hard_and_wiener_caches() {

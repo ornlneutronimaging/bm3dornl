@@ -105,9 +105,10 @@ To bypass estimation, supply a positive ``sigma`` in the input's intensity
 units.
 
 With estimated sigma, the normal profile can smooth weak detail in
-low-contrast regions near noisy columns. For correlated noise with SD
-at least 8% of the working span, averaging can extend into neighboring
-cells where block means also vary unusually strongly between planes.
+low-contrast regions near noisy columns. When the strength-scaled SD
+of correlated noise reaches 8% of the working span, averaging can extend
+into neighboring cells where block means also vary unusually strongly
+between planes.
 If fewer than half of the cells in a 7 × 7 neighborhood show this
 excess, the filter smooths along axis 0 over six planes on either side.
 The axial step preserves the mean at each pixel but can slightly overshoot
@@ -129,10 +130,39 @@ scale with the working range, normally the span from the 1st to the 99th
 percentile or the supplied ``signal_range``. This reduces bright or dark
 echoes in adjacent planes where a feature ends.
 
+**Strength.** To adjust smoothing, leave Sigma on auto and try
+``bm4d_denoise(volume, strength=0.85)``. In GUI Expert mode, check
+**Strength** and enter the same value. Strength must be finite and
+positive. The default remains 1. Lower values usually smooth less.
+Check the result above 1, since increasing strength can leave more noise.
+
+With the default detail setting, strength scales the measured noise SD
+at every frequency in both stages and at each binned level. It keeps
+the spectral shape and the automatic choice of coarse levels.
+The unscaled estimate selects the group limit, hard threshold multiplier
+and Wiener cube size. Column correction uses the strength-scaled SD,
+so reducing strength can switch it off. Run information records sigma
+before strength or detail scaling and lists strength separately.
+
+The pore study used 64-plane slabs from two objects, an iron nail and
+a concrete sample. These slabs were too shallow to exercise column
+correction. At similar noise levels in uniform regions, small pores
+looked less distinct with reduced strength at default detail than with
+a supplied white-noise sigma. The study does not establish a general
+setting for pore recovery.
+
+With ``detail=1``, you can try ``strength=0.95`` alongside the default
+``strength=1``. Compare the same pores and a uniform region in both
+results with the original volume.
+
+Use a positive ``sigma`` when you know the SD of white noise in input units.
+This skips the binned levels and requires ``strength=1``. Detail can
+still scale the supplied SD.
+
 **Detail.** The default (``detail=0``) uses the full noise model. Raise
 ``detail`` if fine structures look too smooth and more grain is acceptable. At
 ``detail=1``, the filter uses a flat spectrum and omits coarse recomposition.
-It uses 90% of the estimated noise SD or, if you supply a positive
+It uses 90% of the strength-scaled noise SD or, if you supply a positive
 ``sigma``, 90% of that value. For example, with ``sigma=10`` the smoother
 filter uses 10 and the finer filter uses 9.
 
