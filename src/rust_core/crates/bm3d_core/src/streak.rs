@@ -26,8 +26,8 @@ const STREAK_UPDATE_SIGMA: f64 = 1.0;
 /// projection noise when estimating per-column noise scale and skew.
 const ANGULAR_NOISE_HP_MIN_SIGMA: f64 = 6.0;
 
-/// Half-width of the two-pass box (triangle) filter matching `sigma ≈ 60` views (`sqrt(w*(w+1)/3)`),
-/// removing revolution-scale object curvature before long-lag angular autocorrelation.
+/// Box half-width w in views, giving a two-pass SD of `sqrt(2*w*(w+1)/3)` ≈ 60, which removes
+/// revolution-scale object curvature before long-lag angular autocorrelation.
 const ANGULAR_AUTOCORR_TRIANGLE_HALF_WIDTH: usize = 73;
 
 /// Lower and upper signal-to-uncertainty cutoffs for the C1 cubic gate;
@@ -1753,9 +1753,9 @@ fn analyze_residual_columns<F: Bm3dFloat>(
 
 /// Per-column median and its standard error across views, in the input residual's units.
 ///
-/// Accounts for full-lag positive angular correlation via Geyer's (1992) initial monotone
-/// positive sequence, enforces a strictly positive pooled noise-scale floor, and yields
-/// `+infinity` standard error when `rows <= 2` or effective view count `n_eff <= 2`.
+/// Uses Geyer's (1992) initial monotone positive sequence up to lag `rows / 2` and a pooled noise
+/// floor. Empty inputs return zeros. Columns with at most two finite views have infinite standard
+/// error, as do columns with at most two effective views in scans of at least 16 views.
 pub fn column_median_and_uncertainty<F: Bm3dFloat>(
     residual: ArrayView2<F>,
 ) -> (Array1<F>, Array1<F>) {
@@ -2968,7 +2968,7 @@ mod tests {
         );
         assert!(
             se_corr92[0] > 1.35 * se_corr70[0],
-            "Long-range correlation (phi=0.92, correlation length > 12 lags) must exceed short-lag SE: {} vs {}",
+            "Expected SE at phi=0.92 to exceed 1.35 times SE at phi=0.70, got {} vs {}",
             se_corr92[0],
             se_corr70[0]
         );
@@ -3053,8 +3053,7 @@ mod tests {
         }
         sino_nan.column_mut(22).mapv_inplace(|v| v + 0.30);
         sino_nan.column_mut(28).mapv_inplace(|v| v - 0.25);
-        // Evaluate column stats directly to confirm column 20 has infinite SE while
-        // propagation SE stays finite, and test profile restoration on finite-imputed views.
+        // Column 20 has infinite standard error while its striped neighbors stay finite.
         let (_, se_nan) = column_median_and_uncertainty(sino_nan.view());
         assert!(se_nan[20].is_infinite());
         assert!(se_nan[22].is_finite() && se_nan[28].is_finite());

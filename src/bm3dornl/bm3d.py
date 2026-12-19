@@ -102,7 +102,8 @@ def bm3d_ring_artifact_removal(
     max_matches : int, optional
         Maximum similar patches in each group. Default: 16.
     batch_size : int, optional
-        Positive number of stack slices processed together. Default: 32.
+        Positive chunk size for single-scale generic and streak stacks.
+        Other stack modes process one slice at a time. The default is 32.
     threshold : float | None, optional
         Nonnegative hard-threshold coefficient. ``None`` uses 2.7 for single-scale BM3D.
         It uses 3.5 for multiscale BM3D.
@@ -111,18 +112,18 @@ def bm3d_ring_artifact_removal(
     streak_iterations : int, optional
         Streak-estimation iterations. Default: 2.
     sigma_map_smoothing : float, optional
-        Smoothing width for the local noise map. A single-scale stack
-        without an explicit map requires a finite positive width. Default: 20.0.
+        Smoothing width for the local noise map. A single-scale generic or
+        streak stack without an explicit map requires a finite positive width.
+        Default: 20.0.
     streak_sigma_scale : float, optional
         Multiplier for the streak noise estimate. Default: 1.1.
     psd_width : float, optional
         Gaussian width for the power spectral density (PSD) model. PSD
         describes noise power across frequencies. Default: 0.6.
     sigma_map : np.ndarray | None, optional
-        Map of local streak-noise estimates for single-scale stack
-        processing, of shape ``(N, H, W)`` or ``(N, 1, W)``. Shape
-        ``(1, 1, 1)`` turns the local map off for every slice. Multiscale
-        and Fourier-SVD ignore it. Default: ``None``, computed from each slice.
+        Single-scale streak map of shape ``(N, H, W)`` or ``(N, 1, W)``.
+        ``(1, 1, 1)`` disables it. Generic stacks validate shape. Multiscale
+        and Fourier-SVD ignore it. ``None`` estimates the map per slice.
     multiscale : bool, optional
         Enable multiscale processing for wide streaks. Default: ``False``.
     num_scales : int | None, optional

@@ -30,9 +30,10 @@ pixi run version-show
 ## Update metadata and validate
 
 Run `pixi run version-minor` or `pixi run version-patch`. The Rust workspace
-version applies to all four crates (`bm3d_core`, `bm3d_io`, `bm3d_python` and
-`bm3d_gui_egui`). Check both Python project versions, the exact GUI extra pin,
-the software citation and the core README dependency example.
+version applies to all five crates (`bm3d_core`, `bm3d_io`, `bm3d_python`,
+`bm3d_gui_egui` and `bm3d_capi`). Check both Python project versions, the
+exact GUI extra pin, the software citation and the core README dependency
+example.
 
 Roll `## Unreleased` into `## X.Y.Z - YYYY-MM-DD` in the changelog. Describe
 user-visible changes and flag any changes to defaults. Refresh both locks.
@@ -47,7 +48,7 @@ pixi run --locked test
 git diff --text -- pixi.lock src/rust_core/Cargo.lock
 ```
 
-Confirm that `pixi.lock` records `bm3dornl-gui==X.Y.Z` and that all four
+Confirm that `pixi.lock` records `bm3dornl-gui==X.Y.Z` and that all five
 workspace entries in `Cargo.lock` have version X.Y.Z. Investigate unrelated
 dependency changes. Stop on any failed check.
 

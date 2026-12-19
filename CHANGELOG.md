@@ -26,8 +26,8 @@
   estimation, plus 20% for freed buffers the allocator keeps, instead of
   121% of the volume. Memory-mapped input and output pages no longer count
   toward it.
-- Single-scale stack filtering raises `ValueError` for negative `threshold`,
-  zero `search_window`, nonpositive `sigma_map_smoothing` when estimating
+- Single-scale generic and streak stacks raise `ValueError` for negative
+  `threshold`, zero `search_window`, nonpositive `sigma_map_smoothing` when estimating
   a noise map, or an intensity range too wide for float32. Ctrl-C is checked after every plane, even without progress reporting.
 - **Behavior change** — Single-scale `mode="streak"` (the default for 2D
   sinograms and 3D stacks) adjusts weak column corrections. This also applies
@@ -35,21 +35,27 @@
   image and stack functions `bm3dornl_image_f32`, `bm3dornl_image_f64`,
   `bm3dornl_stack_f32` and `bm3dornl_stack_f64` in `BM3DORNL_STREAK` mode.
   The filter estimates each column's uncertainty from the data
-  across all angular lags with local-mean autocorrelation debiasing, a positive
-  pooled noise floor, and two-view scan protection, shrinking only column
+  using positive autocorrelation pairs up to half the view count, with
+  local-mean debiasing when applicable, a positive pooled noise floor, and
+  two-view scan protection, shrinking only column
   corrections that are not clearly larger than their uncertainty and backing off
   automatically by view count (full weight at 90 views, zero at 50 or fewer) and
   estimated inter-view correlation (#103). Clear columns
   and few-effective-view columns in longer scans keep the unrestricted
-  output bit for bit, while weak low-photon scans no longer gain extra column
-  error or central rings after ramp back projection.
+  output bit for bit. In weak low-photon scans with more than 50 views,
+  the adjustment can reduce column error and central rings after ramp back
+  projection.
 
 ### Fixed
 
-- Finished TIFF and HDF5 exports survive publication failures. The viewer shows the recovery path, including for launcher returns.
+- The viewer reports where it kept a completed TIFF or HDF5 export after
+  publication failed, including for launcher returns. If it cannot locate a
+  sequence folder, it reports that separately.
 
-- The BM4D editor keeps the last valid Sigma and blocks both Process and
-  Test region until you correct an invalid entry or select automatic estimation.
+- The BM4D editor keeps the last valid Sigma and blocks Process, Test region
+  and Save settings after an invalid entry. Returning to the field, resetting,
+  switching methods, loading valid settings or selecting automatic estimation
+  clears the warning.
 - `bm4d_denoise` identifies `return_info` in the error message when the value
   is not a Python or NumPy boolean.
 - Python stack calls reject unknown modes and nonpositive `batch_size` values

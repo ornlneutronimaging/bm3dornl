@@ -34,7 +34,8 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
         .prefix("bm3dornl-")
         .tempdir_in(parent)
         .map_err(|e| format!("Cannot create the sequence folder. {e}"))?;
-    // Every later step acts on this handle and checks that names still refer to it.
+    // Slices are created through this handle. Later path operations check that the name still
+    // refers to it.
     #[cfg(unix)]
     let (dir, mode) = stage::open(staging.path())
         .map_err(|e| format!("Cannot prepare the sequence folder. {e}"))?;
@@ -75,7 +76,8 @@ pub(super) fn save(path: &Path, original: &Volume3D, planes: &Planes<'_>) -> Out
     hooks::swap_stage(path, &saved);
     #[cfg(unix)]
     stage::same(&dir, &saved).map_err(|e| format!("{e} Nothing was published."))?;
-    // A failed move reports the stage only while its name still refers to it.
+    // After a failed move, report retained slices only if the directory exists and, on Unix,
+    // its identity matches.
     #[cfg(unix)]
     let held = |saved: &Path| stage::same(&dir, saved).is_ok();
     #[cfg(not(unix))]

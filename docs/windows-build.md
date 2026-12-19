@@ -163,7 +163,8 @@ Both jobs verify the SHA-256 of NSIS 3.13 before installing it. Packaging
 uses the executable from the portable zip. The PR check uses a native Windows
 executable as a fixture. Both run silent install, upgrade and removal checks,
 including locked files, unrelated user data and a redirected shortcut.
-Installer jobs run independently of wheel, zip and Homebrew publication.
+Installer upload waits for the GUI release assets on GitHub. Installer
+failures do not block those assets, PyPI or Homebrew.
 
 ## Code signing and SmartScreen
 

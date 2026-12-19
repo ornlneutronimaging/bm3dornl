@@ -51,7 +51,8 @@ A folder argument opens a TIFF sequence in natural filename order.
 The viewer remembers the identity of each loaded file so a rename or
 retargeted symbolic link cannot turn the original into an export target.
 
-The setting applies to every TIFF stack or sequence opened in that session.
+The setting applies to subsequent TIFF stacks and sequences until you load
+settings with a different detector.
 Names are case-insensitive. **timepix** transposes each page, **ccd** rotates
 it 180 degrees, and **qhy** rotates it 90 degrees counterclockwise before
 display and processing. Omit the option or use **as-is** to keep page order
@@ -229,8 +230,9 @@ whole file, including inactive methods, before changing any controls.
 A rejected field leaves the current settings and results intact. Display
 options, filenames and dataset paths stay out of the file. A completed
 result keeps the settings used to produce it. Settings saves also protect
-the open volume's input files. Choose a new TOML filename if the reader
-cannot identify all HDF5 sources.
+the open volume's input files. If replacement is blocked, choose a new TOML
+filename. Some unresolved HDF5 sources prevent all settings saves while the
+volume is open.
 New settings files inherit the usual folder permissions for a new file.
 On Unix, replacing a file keeps its mode and group. If the selected
 destination changes during saving, the error gives the recovery path.
@@ -238,8 +240,8 @@ destination changes during saving, the error gives the recovery path.
 Load settings before opening a TIFF if you want to change its detector
 orientation. You can load settings with a volume open when the orientation
 matches. HDF5 always uses stored axes. The last test box is saved if one
-exists. Loading settings before opening data carries that box into the
-first matching volume. Opening another dataset clears the box.
+exists. Loading settings before opening data carries the box into the first
+volume only if it fits. Otherwise the box is cleared.
 
 A minimal version 1 file uses fixed defaults for omitted parameters::
 
@@ -265,7 +267,9 @@ Use ``generic``, ``streak``, ``multiscale-streak``, ``fourier-svd`` or
   ``cube_size``, ``step_size``, ``search_window``, ``max_matches``
   and ``slab_depth``. Version 1 selects the normal profile, detail 0
   and automatic overrides by default. Saved overrides use ``"auto"``
-  to retain profile adaptation or a number to pin the value.
+  to retain profile adaptation or a number to pin the value. The optional
+  ``strength`` multiplier defaults to 1 and is omitted when unset. A positive
+  ``sigma`` requires strength 1.
 * An optional ``[region]`` with ``start`` and ``end`` arrays in D0, D1, D2
   order, zero-based with an exclusive end.
 
@@ -286,7 +290,8 @@ a sequence named ``scan`` produces a ``scan_processed`` folder and
 ``scan.h5`` produces ``scan_processed.h5`` with dataset ``/data``.
 Use a separate output directory. Existing outputs and duplicate names
 are rejected. The default processes the full input, even with a saved
-box. Add ``--use-region`` to filter and save only that box.
+box. Add ``--use-region`` to save only the filtered box. Filtering uses the
+same surrounding data as **Test region**.
 
 Preflight reads one volume at a time and checks shapes and destinations.
 It rejects unresolved HDF5 sources, including missing virtual sources,
@@ -338,8 +343,9 @@ On Unix the kept folder stays private after you rename it, so change its
 permissions if others need to read it. On Windows it inherits the access of
 the folder that contains it.
 Cancellation or an incomplete write discards staged slices.
-If publication fails, the error shows the visible recovery folder.
-**Details** includes both the requested and recovery paths.
+If publication fails, the error identifies the folder holding the slices or
+says it cannot be located. **Details** includes the requested and staging
+paths.
 On Unix the finished folder inherits normal creation permissions and group
 rules from its parent. If you are not in the group of a folder that passes
 its group to new files, the sequence save stops. Single-file saves and launcher
@@ -378,19 +384,23 @@ BM4D export settings
 **Processed** and **Difference** exports record the completed BM4D run.
 In HDF5, look at the scalar attributes of the dataset selected in **Save**
 (default ``/data``). In TIFF and BigTIFF, read the JSON object in the first
-page's ``ImageDescription`` tag (270). **Original** and BM3D exports omit
-these settings.
+page's ``ImageDescription`` tag (270). Full-volume **Original** exports and
+BM3D exports omit BM4D settings. Region crops, including **Original**, carry
+the run and region fields described in *Test a region*.
 
 * ``method`` is ``BM4D``. ``version`` identifies the software release and
   ``precision`` is the calculation type (``float32`` in the GUI).
-* ``output`` is ``Processed`` for the denoised values or ``Difference`` for
-  the original values minus the denoised values.
+* ``output`` is ``Processed``, ``Difference`` or, for a region crop, ``Original``.
 * ``profile`` selects the ``normal`` or ``modified`` stage defaults. ``detail``
   is the slider value from 0 to 1.
 * ``sigma`` is the global noise standard deviation in ``sigma_units``
   (``input intensity``). ``sigma_source`` is ``estimated`` or ``supplied``.
-  To repeat an estimated run, keep automatic estimation on. Entering
-  the recorded value manually selects a white noise model.
+  Entering the recorded value manually selects a white noise model.
+  The recorded ``sigma`` precedes strength and detail scaling. To repeat an
+  estimated run, keep automatic estimation on and reuse the recorded
+  ``strength``.
+* ``strength`` multiplies the estimated noise standard deviation and defaults
+  to 1.
 * ``step_size`` is the spacing between reference cubes in voxels.
   ``slab_depth`` counts planes per slab on axis 0.
 

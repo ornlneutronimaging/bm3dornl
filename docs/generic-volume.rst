@@ -185,11 +185,11 @@ estimation, the binned levels, overlapping slab planes, accumulators and
 per-thread workspaces, adds 20% for freed buffers that the memory
 allocator keeps, and adds the full output when ``out`` is not given.
 
-Automatic noise estimation samples at most 65,536 cubes whatever the
-volume size. The estimate allows about 156 MiB for it, enough for sparse
-count data, so it dominates for small volumes. On a synthetic
-64 × 256 × 256 float32 volume, this step held 49.5 MiB of noisy data and
-83.1 MiB of sparse Poisson counts.
+Each DCT spectrum estimate samples at most 65,536 cubes. The RAM estimate
+depends on volume shape, precision, slab depth and worker count.
+
+On a synthetic 64 × 256 × 256 float32 volume, this step held 49.5 MiB of
+noisy data and 83.1 MiB of sparse Poisson counts.
 
 For a volume of size *V* bytes at the selected precision, budget about *V*/8 each
 for the 2× binned input and its estimate. A second level adds about *V*/64

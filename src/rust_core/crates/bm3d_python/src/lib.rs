@@ -700,9 +700,9 @@ pub fn compute_streak_sigma_map_py_f64<'py>(
 /// This function performs the complete BM3D denoising pipeline:
 /// 1. Normalizes input to [0, 1] range
 /// 2. Computes spatially adaptive sigma map
-/// 3. (Streak mode) Subtracts estimated streak profile
+/// 3. In streak modes, subtracts the unrestricted streak profile when there are more than two views
 /// 4. Runs two-pass BM3D: Hard Threshold → Wiener
-/// 5. Denormalizes output to original range
+/// 5. Adds any weak-column restoration, then denormalizes the output
 ///
 /// Parameters
 /// ----------

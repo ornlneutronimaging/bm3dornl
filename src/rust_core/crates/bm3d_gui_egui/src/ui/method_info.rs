@@ -110,7 +110,8 @@ const STREAK_INFO: MethodInfo = MethodInfo {
         "Anisotropic PSD: model the remaining streak noise as correlated along the vertical \
          axis, so the transform-domain shrinkage targets streak energy rather than image \
          structure.",
-        "Run the two BM3D passes (hard threshold + Wiener) with this PSD, then denormalize.",
+        "Run hard thresholding and Wiener filtering with this PSD, restore weak column \
+         corrections where needed, then denormalize.",
     ],
     use_when: "The default choice for narrow to medium ring artifacts in sinograms.",
     sources: &[
