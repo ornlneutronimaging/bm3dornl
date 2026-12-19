@@ -77,13 +77,13 @@ def bm4d_denoise(
         sigma in input units to bypass estimation.
     profile : {"normal", "modified"}
         Selects the stage defaults from Table I of Maggioni et al. (2013).
-        For estimated correlated noise ≥ 0.08 of the working span,
+        For strength-scaled correlated noise SD ≥ 0.08 of the working span,
         the normal profile can soften weak detail near noisy columns
         along axis 0.
     cube_size : int or None
         Power-of-two edge for both stages. None selects 4 and 5 for modified,
         or 4 and 4 for normal. Normal raises the second edge to 5 for
-        correlated noise with SD ≥ 0.14 of the working span in the
+        correlated noise with unscaled SD ≥ 0.14 of the working span in the
         smoother filter.
     step_size : int
         Reference cube spacing, from 1 through the smallest stage cube size.
@@ -92,11 +92,12 @@ def bm4d_denoise(
         where the 2x binned volume is filtered first.
     max_matches : int or None
         Positive group cap. None selects 16 and 32 for normal, raising the
-        first cap to 32 at normalized sigma ≥ 0.08. Modified uses 32 twice.
+        first cap to 32 at normalized sigma ≥ 0.08 before strength scaling.
+        Modified uses 32 twice.
     threshold : float or None
         Nonnegative hard-threshold multiplier. None uses the profile default
-        (2.7 for normal, rising to 2.8 when sigma over the working intensity
-        span reaches 0.08; 2.8 for modified).
+        (2.7 for normal, rising to 2.8 when unscaled sigma reaches 0.08
+        of the working span, and 2.8 for modified).
     signal_range : float or None
         Positive zero-anchored span (one validation scan). None uses percentiles
         1–99 (up to four float32 or eight float64 scans), falling back to
@@ -126,7 +127,7 @@ def bm4d_denoise(
         and scale. Use values below 1 for lighter smoothing. A positive
         sigma requires strength=1.
     return_info : bool
-        Include the settings and global noise SD used for this run.
+        Include settings and global noise SD before strength or detail scaling.
         Metadata records the working precision and the effective values
         of supplied sigma, strength, threshold and signal_range after rounding
         to that precision.

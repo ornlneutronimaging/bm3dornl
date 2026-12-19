@@ -2022,6 +2022,53 @@ mod tests {
     }
 
     #[test]
+    fn strength_scales_the_binned_estimate() {
+        use crate::bm4d::bm4d_denoise_with_adaptation as filter;
+
+        let mut rng = StdRng::seed_from_u64(233);
+        let volume = Array3::from_shape_simple_fn((32, 128, 128), || {
+            let sample: f64 = StandardNormal.sample(&mut rng);
+            0.5 + 0.1 * sample
+        });
+        let mut config = lean_config();
+        config.signal_range = Some(1.0);
+        config.strength = 0.7;
+        for stage in [&mut config.hard, &mut config.wiener] {
+            stage.search_window = 1;
+            stage.max_matches = 1;
+        }
+        let single = Bm4dAdaptation::default();
+        let binned = Bm4dAdaptation {
+            binned_levels: 1,
+            ..single
+        };
+        assert_eq!(config.binned_levels(binned, [32, 128, 128]), 1);
+        let fine = filter(volume.view(), &config, single, None).unwrap();
+        let half = bin2(volume.view());
+        let combine = |strength| {
+            let guide = Bm4dConfig { strength, ..config };
+            let coarse = filter(half.view(), &guide, single, None).unwrap();
+            let residual = coarse - bin2(fine.view());
+            &fine + upsample2(residual.view(), 0..32, 128, 128)
+        };
+        let expected = combine(config.strength);
+        let unscaled = combine(1.0);
+        let actual = filter(volume.view(), &config, binned, None).unwrap();
+        assert!(
+            expected
+                .iter()
+                .zip(&unscaled)
+                .any(|(a, b)| (a - b).abs() > 1e-5)
+        );
+        assert!(
+            actual
+                .iter()
+                .zip(&expected)
+                .all(|(a, b)| (a - b).abs() < 1e-10)
+        );
+    }
+
+    #[test]
     fn fast_path_matches_the_oracle_with_a_coarse_level() {
         let mut volume = center_amplified(32, 128, 0.30, false);
         volume

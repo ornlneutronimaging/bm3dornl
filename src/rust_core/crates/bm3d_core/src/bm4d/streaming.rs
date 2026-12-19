@@ -96,7 +96,7 @@ pub fn bm4d_denoise_streaming_with_adaptation<F: Bm3dFloat>(
 
 /// Full-resolution noise and settings for a completed BM4D run.
 pub struct Bm4dRun<F: Bm3dFloat> {
-    /// Global noise standard deviation in input intensity units.
+    /// Global noise SD in input units before strength or detail scaling.
     pub sigma: f64,
     /// Primary stage settings, absent when the input passed through unchanged.
     pub primary: Option<Bm4dConfig<F>>,
