@@ -74,7 +74,15 @@ Before **any** tag, including a candidate, require passing release-time
 checks on the exact release SHA. Record the full results for
 `scripts/verify_bm4d_suite.py`, `scripts/verify_bm4d_estimator.py` and
 `scripts/verify_bm4d_columns.py`. Compare against approved baselines collected
-on the same machine. The short determinism and smooth-signal checks cover only a subset.
+on the same machine. The identity and estimator checks hash the installed
+extension, so build and install the commit under test first and confirm that
+the imported extension comes from that build. When the release contains an
+approved change to filter output, the identity hashes differ from the previous
+release by design. Collect the identity baseline from a build of the merge
+commit of that change, then install the release SHA again before checking it
+against that baseline. Record which hashes differ from the previous release
+and confirm that no other hash moved. The short determinism and smooth-signal
+checks cover only a subset.
 Confirm that ORNL's Anaqua approval through DOE covers public distribution
 on every target channel. Stop for missing evidence or authorization.
 
