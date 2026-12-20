@@ -451,7 +451,7 @@ fn load_tiff_stack_with_progress(
 /// Load a sequence of TIFF files from a folder as a 3D volume.
 /// Files are sorted using natural sort order (img_1, img_2, img_10).
 /// Only .tif and .tiff files are included; other files are silently ignored.
-/// Shape will be [num_files, height, width].
+/// Shape is [num_files, height, width] after detector orientation.
 fn load_tiff_sequence(
     folder: &Path,
     done: &AtomicUsize,

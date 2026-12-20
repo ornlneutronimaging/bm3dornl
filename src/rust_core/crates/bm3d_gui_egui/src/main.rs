@@ -46,10 +46,10 @@ USAGE:
   bm3dornl-gui --batch settings.toml --output DIR [--dataset PATH] [--use-region] [--dry-run] INPUT...
 
 ARGS:
-  FILE  Volume to open on startup: an HDF5 file (.h5/.hdf5/.nxs) or a
-        multi-page TIFF stack (.tif/.tiff). An HDF5 file containing exactly
-        one 3D dataset is loaded directly (with a progress bar); otherwise
-        the dataset browser opens.
+  FILE  Volume to open on startup: an HDF5 file (.h5/.hdf5/.nxs), a
+        multi-page TIFF stack (.tif/.tiff) or a TIFF sequence folder.
+        An HDF5 file containing exactly one 3D dataset is loaded directly
+        (with a progress bar); otherwise the dataset browser opens.
 
 OPTIONS:
   -d, --dataset <PATH>       HDF5 dataset to load from FILE (e.g.
@@ -64,7 +64,7 @@ OPTIONS:
   --batch <FILE>             Run without a window using TOML settings
   --output <DIR>             Write new processed files here
   --dry-run                  Check inputs and list outputs without filtering
-  --use-region               Process only the saved test box
+  --use-region               Save only the filtered test box
   -h, --help                 Show this help
 ";
 
@@ -356,9 +356,9 @@ impl App {
         self.loading = Some(LoadingJob::start_tiff_sequence(folder, self.detector));
     }
 
-    /// Open the file passed on the command line: TIFF stacks load directly;
-    /// an HDF5 file loads the requested dataset — or its only 3D dataset —
-    /// directly, and falls back to the dataset browser otherwise.
+    /// Open a startup TIFF stack, TIFF sequence folder or HDF5 file.
+    ///
+    /// HDF5 opens the requested or sole 3D dataset directly. Otherwise the dataset browser opens.
     fn open_startup_file(&mut self, path: PathBuf, dataset: Option<String>) {
         if path.is_dir() {
             self.load_tiff_sequence(path);

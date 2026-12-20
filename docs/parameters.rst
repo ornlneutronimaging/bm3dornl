@@ -35,6 +35,10 @@ Check low-contrast structures for excessive smoothing.
        column detection. The finer filter uses 90% of this value.
        Below 88 planes on axis 0, even automatic estimates omit column
        detection. BM4D still runs.
+   * - ``strength``
+     - 1.0
+     - Finite positive multiplier for automatically estimated noise SD.
+       A positive ``sigma`` requires ``strength=1``.
    * - ``signal_range``
      - ``None``
      - Use percentiles 1 and 99, with full-range fallback. An explicit
@@ -171,8 +175,8 @@ Block Matching Parameters
 Streak Mode Parameters
 ----------------------
 
-Streak estimation and the PSD model apply in ``"streak"`` mode. Single-scale
-stacks in both ``"streak"`` and ``"generic"`` modes use local noise maps.
+Streak estimation and the PSD model apply in ``"streak"`` mode. Both
+single-scale stack modes prepare a noise map. Only streak filtering applies it.
 
 .. list-table::
    :header-rows: 1
@@ -189,9 +193,9 @@ stacks in both ``"streak"`` and ``"generic"`` modes use local noise maps.
      - Number of iterations for robust streak estimation.
    * - ``sigma_map_smoothing``
      - ``20.0``
-     - Smoothing width for the noise map. This map stores a local noise estimate
-       for each input position. When estimating the map for a single-scale
-       stack, a nonpositive or nonfinite width raises ``ValueError``.
+     - Smoothing width for the noise map. The estimated map stores one value
+       per detector column. When estimating it for single-scale generic or
+       streak stacks, a nonpositive or nonfinite width raises ``ValueError``.
    * - ``streak_sigma_scale``
      - ``1.1``
      - Scale factor for streak sigma estimation.
@@ -218,8 +222,9 @@ median variance and skew into constant column offsets, which ramp-filtered back
 projection concentrates into rings and spots near the rotation axis.
 
 Each slice estimates every column's standard error from the data itself, using
-debiased positive angular autocorrelation across all view lags, a strictly
-positive pooled noise floor across columns, an approximate high-pass skew
+positive autocorrelation pairs up to half the view count, with local-mean
+debiasing when applicable, a strictly positive pooled noise floor across
+columns, an approximate high-pass skew
 correction on weak scans, and finite-sample degrees-of-freedom guards: scans
 with two or fewer actual views skip column subtraction, whereas in longer scans
 any column with two or fewer effective views (whether isolated or across every
@@ -227,15 +232,16 @@ column in the slice) keeps its unrestricted subtraction, and isolated columns
 propagate a finite noise-scale proxy so adjacent detector stripes are still
 removed. Collaborative filtering runs after subtracting the full unrestricted
 profile, and restoration is added only after Wiener filtering on columns whose
-smoothed offset is below ``2.4`` propagated standard errors. Columns at or
+absolute deviation from the median smoothed offset is below ``2.4`` propagated
+standard errors. Columns at or
 above ``2.4`` standard errors receive zero restoration and match the
 unrestricted output bit for bit, even in mixed scans where surrounding weak
 columns are adjusted; restoration also scales down by view count (reaching full
 weight at ``90`` views and zero at ``50`` or fewer) and by estimated inter-view
-correlation, leaving clear scans, few-view scans, and strongly correlated views
-untouched as a whole. No extra setting is
-required; ``mode="generic"``, ``mode="fourier_svd"``, and active multiscale
-pyramid levels (one or more coarse scales) are unchanged.
+correlation. A zero restoration weight leaves the unrestricted correction in
+place for scans with more than two views. BM3D still runs. This adjustment
+needs no extra setting and does not apply to generic mode, Fourier-SVD or
+active pyramid levels.
 
 Advanced Parameters
 -------------------
@@ -253,11 +259,13 @@ Advanced Parameters
        ``2.7`` for single-scale BM3D and ``3.5`` for multi-scale BM3D.
    * - ``batch_size``
      - ``32``
-     - Number of stack slices processed together. Smaller chunks use less memory.
+     - Number of slices per chunk for single-scale generic and streak stacks.
+       Fourier-SVD and multiscale process one slice at a time.
        A zero or negative stack batch size raises ``ValueError``.
    * - ``sigma_map``
      - ``None``
-     - Optional map of local noise estimates for single-scale generic and streak stacks.
+     - Optional local noise map for single-scale streak stacks. Generic
+       stacks check its shape but use scalar noise.
 
 Multiscale Mode (Experimental)
 ------------------------------
