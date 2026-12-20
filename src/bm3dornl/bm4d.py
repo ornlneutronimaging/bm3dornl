@@ -144,6 +144,9 @@ def bm4d_denoise(
         settings when filtering runs. To repeat an estimated run, leave
         sigma unset. Supplying the recorded SD selects white noise.
 
+        The recorded sigma is the level of the filter's noise profile.
+        ``bm3d_rust.estimate_noise_sigma_3d_rust`` can return another value.
+
     Raises
     ------
     TypeError

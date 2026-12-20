@@ -341,6 +341,23 @@ def test_bm4d_preserves_psnr(precision, fixture):
 
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_estimate_reports_rounding_on_blurred_integer_plateaus(precision):
+    from scipy.ndimage import binary_dilation, gaussian_filter
+
+    radius = np.linalg.norm(np.indices((48, 48, 48)) - 23.5, axis=0)
+    clean = gaussian_filter(np.where(radius < 16, 200.0, 10.0), 1.75)
+    rounded = np.rint(clean)
+    # Unit-step rounding on each voxel off the two plateaus and on its face neighbors.
+    shell = binary_dilation(~np.isin(rounded, (10, 200)))
+    expected = np.sqrt(shell.mean() / 12)
+    assert expected == pytest.approx((rounded - clean).std(), rel=0.1)
+    volume = rounded.astype(precision)
+    assert _estimate(volume) == pytest.approx(expected, rel=1e-6)
+    _, info = bm4d_denoise(volume, precision=precision, return_info=True)
+    assert info["sigma"] != pytest.approx(expected, rel=0.1)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
 @pytest.mark.parametrize(
     "period, direction, correlated",
     [

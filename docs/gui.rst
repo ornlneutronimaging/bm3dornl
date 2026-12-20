@@ -400,6 +400,8 @@ the run and region fields described in *Test a region*.
   The recorded ``sigma`` precedes strength and detail scaling. To repeat an
   estimated run, keep automatic estimation on and reuse the recorded
   ``strength``.
+  The standalone estimate in the Rust and Python APIs can differ from the
+  recorded ``sigma``.
 * ``strength`` multiplies the estimated noise standard deviation and defaults
   to 1.
 * ``step_size`` is the spacing between reference cubes in voxels.

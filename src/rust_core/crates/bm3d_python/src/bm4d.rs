@@ -145,6 +145,9 @@ macro_rules! bm4d_bindings {
         /// Compact clusters of about five or more voxels at an existing intensity can
         /// look like real inclusions. A zero estimate leaves them unfiltered. Supply
         /// a positive sigma in input units when denoising such volumes.
+        ///
+        /// Integer volumes with plateaus joined by smooth boundaries can return the
+        /// SD of rounding on those boundaries. The sigma a filtering run reports can differ.
         #[pyfunction]
         fn $estimate(py: Python<'_>, volume: PyReadonlyArray3<'_, $float>) -> $float {
             let volume = volume.as_array().to_owned();
