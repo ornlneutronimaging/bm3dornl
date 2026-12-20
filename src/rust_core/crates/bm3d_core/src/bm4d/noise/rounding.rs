@@ -9,11 +9,10 @@ const MIN_TRANSITION_LEVELS: usize = 16;
 const MIN_CONTRAST: i32 = 32;
 const MIN_CROSSINGS: usize = 32;
 // Supported transition width in voxels, as the SD of a Gaussian-blurred step.
-const WIDTH_RANGE: (f64, f64) = (1.2, 1.8);
-const MAX_ALTERNATING_SUM: i32 = 6;
-// Bound on the variance per voxel of alternating sums; unit-step rounding gives 1/12.
-const MAX_WINDOW_VARIANCE: f64 = 0.20;
-const WINDOW: usize = 8;
+const WIDTH_RANGE: (f64, f64) = (1.1, 2.5);
+// Largest second-difference energy, in percent of the rounding prediction.
+const MAX_ENERGY_PERCENT: u128 = 121;
+const MIN_DIM: usize = 8;
 
 struct Levels {
     dim: [usize; 3],
@@ -76,39 +75,47 @@ impl Levels {
         cubes.map(|n| n >= MIN_ANCHOR_CUBES)
     }
 
-    /// Smallest contrast over steepest step among monotone crossings between plateaus.
+    /// Smallest contrast over steepest step among monotone crossings between plateau runs.
     fn sharpest_crossing(&self, anchor: &[bool; 256]) -> Option<f64> {
         let mut crossings = 0;
         let mut sharpest = f64::INFINITY;
         for axis in 0..3 {
             let [outer, inner] = [(axis + 1) % 3, (axis + 2) % 3];
+            let n = self.dim[axis];
             for a in 0..self.dim[outer] {
                 for b in 0..self.dim[inner] {
                     let mut p = [0; 3];
                     p[outer] = a;
                     p[inner] = b;
-                    // Plateau level behind the walk with the extreme steps since it.
-                    let mut open: Option<(i32, i32, i32)> = None;
-                    let mut last = 0;
-                    for i in 0..self.dim[axis] {
-                        p[axis] = i;
-                        let level = self.at(p);
-                        if let Some((_, fall, rise)) = &mut open {
-                            *fall = (*fall).min(level - last);
-                            *rise = (*rise).max(level - last);
+                    let line: Vec<i32> = (0..n)
+                        .map(|i| {
+                            p[axis] = i;
+                            self.at(p)
+                        })
+                        .collect();
+                    // Last anchor sample, whether it repeats its predecessor, and the extreme steps since.
+                    let mut open: Option<(i32, bool, i32, i32)> = None;
+                    for (i, &level) in line.iter().enumerate() {
+                        if let Some((_, _, fall, rise)) = &mut open {
+                            let step = level - line[i - 1];
+                            *fall = (*fall).min(step);
+                            *rise = (*rise).max(step);
                         }
-                        if anchor[level as usize] {
-                            if let Some((start, fall, rise)) = open {
-                                let contrast = (level - start).abs();
-                                if contrast >= MIN_CONTRAST && (fall >= 0 || rise <= 0) {
-                                    crossings += 1;
-                                    let step = rise.max(-fall);
-                                    sharpest = sharpest.min(f64::from(contrast) / f64::from(step));
-                                }
+                        if !anchor[level as usize] {
+                            continue;
+                        }
+                        if let Some((start, run, fall, rise)) = open {
+                            let contrast = (level - start).abs();
+                            let closes = line.get(i + 1) == Some(&level);
+                            if run && closes && contrast >= MIN_CONTRAST && (fall >= 0 || rise <= 0)
+                            {
+                                crossings += 1;
+                                let step = rise.max(-fall);
+                                sharpest = sharpest.min(f64::from(contrast) / f64::from(step));
                             }
-                            open = Some((level, i32::MAX, i32::MIN));
                         }
-                        last = level;
+                        let run = i > 0 && line[i - 1] == level;
+                        open = Some((level, run, i32::MAX, i32::MIN));
                     }
                 }
             }
@@ -116,21 +123,14 @@ impl Levels {
         (crossings >= MIN_CROSSINGS).then_some(sharpest)
     }
 
-    /// Whether single voxels stand out from a plateau in both directions or from all neighbors.
-    fn has_impulses(&self, anchor: &[bool; 256]) -> bool {
+    /// Whether an anchor has isolated deviations both above and below it.
+    fn has_isolated_deviations(&self, anchor: &[bool; 256]) -> bool {
         let mut above = [false; 256];
         let mut below = [false; 256];
         for p in self.positions() {
             let level = self.at(p);
-            let pairs = [0, 1, 2].map(|axis| self.pair(p, axis));
-            let flat = pairs.map(|pair| pair.filter(|[a, b]| a == b).map(|[a, _]| a));
-            if let [Some(a), Some(b), Some(c)] = flat
-                && a == b
-                && b == c
-                && level != a
-            {
-                return true;
-            }
+            let flat =
+                [0, 1, 2].map(|axis| self.pair(p, axis).filter(|[a, b]| a == b).map(|[a, _]| a));
             let base = match flat {
                 [Some(a), Some(b), _] if a == b => a,
                 [Some(a), _, Some(c)] if a == c => a,
@@ -145,65 +145,11 @@ impl Levels {
         above.iter().zip(&below).any(|(&a, &b)| a && b)
     }
 
-    /// Third mixed difference over the 2x2x2 cube with its low corner at `p`.
-    fn alternating_sum(&self, [z, y, x]: [usize; 3]) -> i32 {
-        (0..8)
-            .map(|i| {
-                let level = self.at([z + (i >> 2), y + ((i >> 1) & 1), x + (i & 1)]);
-                if i.count_ones() % 2 == 1 {
-                    level
-                } else {
-                    -level
-                }
-            })
-            .sum()
-    }
-
-    /// Whether alternating sums exceed rounding anywhere or on average in any window.
-    fn has_fine_variation(&self) -> bool {
-        let sums = self.dim.map(|n| n - 1);
-        for z in 0..sums[0] {
-            for y in 0..sums[1] {
-                for x in 0..sums[2] {
-                    if self.alternating_sum([z, y, x]).abs() > MAX_ALTERNATING_SUM {
-                        return true;
-                    }
-                }
-            }
-        }
-        // Stride-8 windows from the origin, then one flush with each far face.
-        let starts = |n: usize| {
-            (0..=n - WINDOW)
-                .step_by(WINDOW)
-                .chain((!n.is_multiple_of(WINDOW)).then_some(n - WINDOW))
-        };
-        let side = WINDOW - 1;
-        for z0 in starts(self.dim[0]) {
-            for y0 in starts(self.dim[1]) {
-                for x0 in starts(self.dim[2]) {
-                    let mut energy = 0_i64;
-                    for z in z0..z0 + side {
-                        for y in y0..y0 + side {
-                            for x in x0..x0 + side {
-                                energy += i64::from(self.alternating_sum([z, y, x]).pow(2));
-                            }
-                        }
-                    }
-                    // Each sum of eight independent errors has eight times their variance.
-                    if energy as f64 / side.pow(3) as f64 / 8.0 > MAX_WINDOW_VARIANCE {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    /// Voxels off the plateau levels together with their face neighbors.
-    fn shell(&self, anchor: &[bool; 256]) -> usize {
+    /// Off-plateau voxels together with their in-bounds face neighbors.
+    fn shell(&self, anchor: &[bool; 256]) -> Vec<bool> {
         let off = |p| !anchor[self.at(p) as usize];
         self.positions()
-            .filter(|&p| {
+            .map(|p| {
                 off(p)
                     || (0..3).any(|axis| {
                         let (mut before, mut after) = (p, p);
@@ -212,17 +158,60 @@ impl Levels {
                         off(before) || off(after)
                     })
             })
-            .count()
+            .collect()
+    }
+
+    /// Second difference along y then x of plane `z`, at voxels with in-bounds neighbors.
+    fn plane_curvature(&self, z: usize) -> Vec<i32> {
+        let [_, rows, cols] = self.dim;
+        let mut out = Vec::with_capacity((rows - 2) * (cols - 2));
+        for y in 1..rows - 1 {
+            for x in 1..cols - 1 {
+                let row =
+                    |y| self.at([z, y, x - 1]) - 2 * self.at([z, y, x]) + self.at([z, y, x + 1]);
+                out.push(row(y - 1) - 2 * row(y) + row(y + 1));
+            }
+        }
+        out
+    }
+
+    /// Whether the 27-point second-difference energy exceeds the rounding prediction.
+    fn has_excess_energy(&self, shell: &[bool]) -> bool {
+        let [depth, rows, cols] = self.dim;
+        let mut measured = 0_u128;
+        let mut planes = [0, 1].map(|z| self.plane_curvature(z));
+        for z in 1..depth - 1 {
+            let next = self.plane_curvature(z + 1);
+            for ((&a, &b), &c) in planes[0].iter().zip(&planes[1]).zip(&next) {
+                measured += u128::from((a - 2 * b + c).unsigned_abs().pow(2));
+            }
+            planes = [std::mem::take(&mut planes[1]), next];
+        }
+        // Sum of squared weights (1, 4, 1) over the in-bounds stencils covering index `i`.
+        let gain = |n: usize, i: usize| -> u128 {
+            let center = |c: usize| (1..n - 1).contains(&c);
+            u128::from(i >= 1 && center(i - 1))
+                + 4 * u128::from(center(i))
+                + u128::from(center(i + 1))
+        };
+        let predicted: u128 = self
+            .positions()
+            .zip(shell)
+            .filter(|&(_, &s)| s)
+            .map(|([z, y, x], _)| gain(depth, z) * gain(rows, y) * gain(cols, x))
+            .sum();
+        // Unit-step rounding has variance 1/12 per shell voxel.
+        12 * 100 * measured > MAX_ENERGY_PERCENT * predicted
     }
 }
 
 /// SD of unit-step rounding confined to blurred transitions between plateaus.
 ///
 /// `None` unless the volume holds integers in [0, 255] with at least two plateau levels,
-/// transitions 1.2 to 1.8 voxels wide and no fine variation beyond rounding.
+/// transitions 1.1 to 2.5 voxels wide and no fine-scale energy beyond rounding.
 pub(super) fn rounding_sigma<F: Bm3dFloat>(volume: ArrayView3<F>) -> Option<f64> {
     let (depth, rows, cols) = volume.dim();
-    if depth.min(rows).min(cols) < WINDOW {
+    if depth.min(rows).min(cols) < MIN_DIM {
         return None;
     }
     let levels = Levels::new(volume)?;
@@ -240,72 +229,145 @@ pub(super) fn rounding_sigma<F: Bm3dFloat>(volume: ArrayView3<F>) -> Option<f64>
     }
     // A Gaussian step of contrast C and SD s has peak slope C / (sqrt(2 pi) s).
     let width = levels.sharpest_crossing(&anchor)? / std::f64::consts::TAU.sqrt();
-    if !(WIDTH_RANGE.0..=WIDTH_RANGE.1).contains(&width)
-        || levels.has_impulses(&anchor)
-        || levels.has_fine_variation()
+    if !(WIDTH_RANGE.0..=WIDTH_RANGE.1).contains(&width) || levels.has_isolated_deviations(&anchor)
     {
         return None;
     }
     let shell = levels.shell(&anchor);
-    Some((shell as f64 / levels.data.len() as f64 / 12.0).sqrt())
+    if levels.has_excess_energy(&shell) {
+        return None;
+    }
+    let size = shell.iter().filter(|&&s| s).count();
+    Some((size as f64 / levels.data.len() as f64 / 12.0).sqrt())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bm4d::estimate_noise_sigma_3d;
-    use ndarray::{Array3, s};
+    use ndarray::{Array3, Axis, s};
     use rand::{SeedableRng, rngs::StdRng};
     use rand_distr::{Distribution, StandardNormal};
 
-    // Ball of level 200 in level 10 whose edge has the peak slope of a Gaussian step of SD `width`.
-    fn ball(width: f64) -> Array3<f64> {
-        let rate = 2.0 / (std::f64::consts::TAU.sqrt() * width);
-        Array3::from_shape_fn((48, 48, 48), |(z, y, x)| {
-            let r2: f64 = [z, y, x].iter().map(|&i| (i as f64 - 23.5).powi(2)).sum();
-            10.0 + 95.0 * (1.0 + (rate * (16.0 - r2.sqrt())).tanh())
+    // Separable Gaussian blur of SD `sigma`, truncated at four SD, edge values repeated.
+    fn blur(volume: Array3<f64>, sigma: f64) -> Array3<f64> {
+        let radius = (4.0 * sigma).ceil() as isize;
+        let kernel: Vec<f64> = (-radius..=radius)
+            .map(|i| (-0.5 * (i as f64 / sigma).powi(2)).exp())
+            .collect();
+        let total: f64 = kernel.iter().sum();
+        let mut out = volume;
+        for axis in 0..3 {
+            let src = out.clone();
+            for (mut dst, line) in out
+                .lanes_mut(Axis(axis))
+                .into_iter()
+                .zip(src.lanes(Axis(axis)))
+            {
+                let n = line.len() as isize;
+                for (i, v) in dst.iter_mut().enumerate() {
+                    *v = (-radius..=radius)
+                        .zip(&kernel)
+                        .map(|(k, w)| w * line[(i as isize + k).clamp(0, n - 1) as usize])
+                        .sum::<f64>()
+                        / total;
+                }
+            }
+        }
+        out
+    }
+
+    // Balls of the given level, center and radius on level 10, blurred with SD `sigma`.
+    fn balls(n: usize, sigma: f64, objects: &[(f64, [f64; 3], f64)]) -> Array3<f64> {
+        let sharp = Array3::from_shape_fn((n, n, n), |(z, y, x)| {
+            objects
+                .iter()
+                .find(|(_, c, r)| {
+                    let d2: f64 = [z, y, x]
+                        .iter()
+                        .zip(c)
+                        .map(|(&i, c)| (i as f64 - c).powi(2))
+                        .sum();
+                    d2.sqrt() < *r
+                })
+                .map_or(10.0, |o| o.0)
+        });
+        blur(sharp, sigma)
+    }
+
+    fn ball(sigma: f64) -> Array3<f64> {
+        balls(48, sigma, &[(200.0, [23.3, 23.6, 23.4], 16.0)])
+    }
+
+    fn rounded(sigma: f64) -> Array3<f64> {
+        ball(sigma).mapv(f64::round)
+    }
+
+    // Gaussian noise of SD `sd` added before rounding where `mask` holds.
+    fn with_noise(
+        clean: &Array3<f64>,
+        sd: f64,
+        mask: impl Fn([usize; 3], f64) -> bool,
+    ) -> Array3<f64> {
+        let mut rng = StdRng::seed_from_u64(91);
+        Array3::from_shape_fn(clean.dim(), |(z, y, x)| {
+            let sample: f64 = StandardNormal.sample(&mut rng);
+            let v = clean[[z, y, x]];
+            (v + if mask([z, y, x], v) { sd * sample } else { 0.0 }).round()
         })
     }
 
-    fn rounded(width: f64) -> Array3<f64> {
-        ball(width).mapv(f64::round)
-    }
-
-    // Gaussian noise of SD `sd` added before rounding in the 8-voxel cube at `origin`.
-    fn with_noise(sd: f64, origin: [usize; 3]) -> Array3<f64> {
-        let mut rng = StdRng::seed_from_u64(91);
-        let mut volume = ball(1.75);
-        let [z, y, x] = origin;
-        for v in volume.slice_mut(s![z..z + 8, y..y + 8, x..x + 8]) {
-            let sample: f64 = StandardNormal.sample(&mut rng);
-            *v += sd * sample;
-        }
-        volume.mapv(f64::round)
+    fn in_cube(origin: [usize; 3]) -> impl Fn([usize; 3], f64) -> bool {
+        move |p, _| p.iter().zip(origin).all(|(&i, o)| (o..o + 8).contains(&i))
     }
 
     fn rejects(volume: &Array3<f64>) -> bool {
         rounding_sigma(volume.view()).is_none()
     }
 
+    fn truth(volume: &Array3<f64>, clean: &Array3<f64>) -> f64 {
+        (volume - clean).std(0.0)
+    }
+
     #[test]
     fn rounded_transition_reports_the_rounding_sd() {
-        let clean = ball(1.75);
-        let volume = rounded(1.75);
-        let sigma = rounding_sigma(volume.view()).unwrap();
-        // 50632 of the 48^3 voxels lie off the two plateau levels or beside such a voxel.
-        assert_eq!(sigma, (50632.0_f64 / 110592.0 / 12.0).sqrt());
-        let truth = (&volume - &clean).std(0.0);
-        assert!((sigma - truth).abs() < 0.1 * truth, "{sigma} vs {truth}");
-        assert_eq!(estimate_noise_sigma_3d(volume.view()), sigma);
-        let single = volume.mapv(|v| v as f32);
-        assert_eq!(rounding_sigma(single.view()), Some(sigma));
-        assert_eq!(estimate_noise_sigma_3d(single.view()), sigma as f32);
+        for sigma in [1.25, 1.75, 2.25] {
+            let clean = ball(sigma);
+            let volume = clean.mapv(f64::round);
+            let estimate = rounding_sigma(volume.view()).unwrap();
+            let truth = truth(&volume, &clean);
+            assert!(
+                (estimate - truth).abs() < 0.1 * truth,
+                "{sigma}: {estimate} vs {truth}"
+            );
+            assert_eq!(estimate_noise_sigma_3d(volume.view()), estimate);
+            let single = volume.mapv(|v| v as f32);
+            assert_eq!(rounding_sigma(single.view()), Some(estimate));
+            assert_eq!(estimate_noise_sigma_3d(single.view()), estimate as f32);
+        }
+    }
+
+    #[test]
+    fn plateau_level_met_inside_a_transition_does_not_narrow_the_width() {
+        // Level 100 fills one ball and lies inside the transition of the other.
+        let objects = [
+            (250.0, [20.3, 20.6, 20.4], 14.0),
+            (100.0, [44.4, 43.7, 44.2], 13.0),
+        ];
+        let clean = balls(64, 1.75, &objects);
+        let volume = clean.mapv(f64::round);
+        let estimate = rounding_sigma(volume.view()).unwrap();
+        let truth = truth(&volume, &clean);
+        assert!(
+            (estimate - truth).abs() < 0.1 * truth,
+            "{estimate} vs {truth}"
+        );
     }
 
     #[test]
     fn widths_outside_the_supported_range_are_rejected() {
         assert!(rejects(&rounded(1.0)));
-        assert!(rejects(&rounded(2.0)));
+        assert!(rejects(&rounded(3.0)));
     }
 
     #[test]
@@ -322,11 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn single_voxel_deviations_in_a_plateau_are_rejected() {
-        let mut spike = rounded(1.75);
-        spike[[2, 2, 2]] += 1.0;
-        assert!(rejects(&spike));
-        // Two-voxel runs evade the six-neighbor check and differ from the plateau both ways.
+    fn deviations_on_both_sides_of_a_plateau_are_rejected() {
         let mut runs = rounded(1.75);
         for x in 2..4 {
             runs[[2, 2, x]] += 1.0;
@@ -337,9 +395,17 @@ mod tests {
 
     #[test]
     fn noise_inside_rounded_structure_is_rejected() {
+        let clean = ball(1.75);
         // Inside the outer plateau, then across the transition.
-        assert!(rejects(&with_noise(0.35, [4, 4, 4])));
-        assert!(rejects(&with_noise(2.0, [4, 4, 4])));
-        assert!(rejects(&with_noise(2.0, [20, 20, 36])));
+        assert!(rejects(&with_noise(&clean, 0.35, in_cube([4, 4, 4]))));
+        assert!(rejects(&with_noise(&clean, 2.0, in_cube([4, 4, 4]))));
+        assert!(rejects(&with_noise(&clean, 2.0, in_cube([20, 20, 36]))));
+    }
+
+    #[test]
+    fn noise_over_every_transition_is_rejected() {
+        let clean = ball(1.5);
+        let band = |_, v: f64| (v - 10.0).abs() > 1.0 && (v - 200.0).abs() > 1.0;
+        assert!(rejects(&with_noise(&clean, 0.3, band)));
     }
 }

@@ -101,9 +101,9 @@ can also go undetected.
 The standalone estimate, ``estimate_noise_sigma_3d`` in Rust and
 ``bm3d_rust.estimate_noise_sigma_3d_rust`` in Python, can differ from the
 sigma that run information records. For an integer volume from 0 to 255
-with plateaus joined by smooth boundaries 1.2 to 1.8 voxels wide and no
-other fine variation, it returns the SD of rounding on those boundaries
-over all voxels. Filtering keeps its own noise profile.
+with plateaus joined by smooth boundaries 1.1 to 2.5 voxels wide and no
+fine-scale energy beyond rounding, it returns the SD of rounding on those
+boundaries over all voxels. Filtering keeps its own noise profile.
 `docs/rounding-contract.md <https://github.com/ornlneutronimaging/bm3dornl/blob/next/docs/rounding-contract.md>`_
 lists the conditions. Volumes outside them keep the ordinary estimate.
 
