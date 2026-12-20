@@ -12,7 +12,35 @@ const MIN_CROSSINGS: usize = 32;
 const WIDTH_RANGE: (f64, f64) = (1.1, 2.5);
 // Largest second-difference energy, in percent of the rounding prediction.
 const MAX_ENERGY_PERCENT: u128 = 121;
-const MIN_DIM: usize = 8;
+// Fewest independent rounding errors keeping two standard errors of the SD within 10%.
+const MIN_PHASES: u128 = 80;
+// Order of the difference across plane sums.
+const AXIS_ORDER: usize = 16;
+const MIN_DIM: usize = AXIS_ORDER + 1;
+// Allowed white single-axis variance, in percent of the rounding variance.
+const AXIS_TOLERANCE_PERCENT: u128 = 21;
+const STEP_PHASES: usize = 64;
+// 8-point Gauss-Legendre nodes and weights on [-1, 1].
+const GAUSS_NODES: [f64; 8] = [
+    -0.9602898564975362,
+    -0.7966664774136267,
+    -0.525532409916329,
+    -0.1834346424956498,
+    0.1834346424956498,
+    0.525532409916329,
+    0.7966664774136267,
+    0.9602898564975362,
+];
+const GAUSS_WEIGHTS: [f64; 8] = [
+    0.10122853629037637,
+    0.22238103445337418,
+    0.31370664587788744,
+    0.36268378337836205,
+    0.36268378337836205,
+    0.31370664587788744,
+    0.22238103445337418,
+    0.10122853629037637,
+];
 
 struct Levels {
     dim: [usize; 3],
@@ -203,12 +231,124 @@ impl Levels {
         // Unit-step rounding has variance 1/12 per shell voxel.
         12 * 100 * measured > MAX_ENERGY_PERCENT * predicted
     }
+
+    /// Level with the sorted face-neighbor levels, repeating the voxel past the volume edge.
+    fn signature(&self, p: [usize; 3]) -> u64 {
+        let mut around = [0_i32; 6];
+        for axis in 0..3 {
+            let (mut before, mut after) = (p, p);
+            before[axis] = p[axis].saturating_sub(1);
+            after[axis] = (p[axis] + 1).min(self.dim[axis] - 1);
+            around[2 * axis] = self.at(before);
+            around[2 * axis + 1] = self.at(after);
+        }
+        around.sort_unstable();
+        around
+            .iter()
+            .fold(self.at(p) as u64, |code, &v| code << 8 | v as u64)
+    }
+
+    /// Whether the shell holds at least `MIN_PHASES` independent rounding errors.
+    fn has_diverse_phases(&self, shell: &[bool]) -> bool {
+        let mut signatures: Vec<u64> = self
+            .positions()
+            .zip(shell)
+            .filter(|&(_, &s)| s)
+            .map(|(p, _)| self.signature(p))
+            .collect();
+        signatures.sort_unstable();
+        let (mut total, mut squares) = (0_u128, 0_u128);
+        for run in signatures.chunk_by(|a, b| a == b) {
+            let n = run.len() as u128;
+            total += n;
+            squares += n * n;
+        }
+        // Effective count (sum n)^2 / sum n^2 over voxels sharing a signature.
+        total * total >= MIN_PHASES * squares
+    }
+
+    /// Whether plane sums along an axis vary beyond blurred structure and rounding.
+    fn has_axis_variation(&self, shell: &[bool], width: f64) -> bool {
+        let leak = step_leak(width);
+        let mut binomial = [1_i64; AXIS_ORDER + 1];
+        for m in 1..=AXIS_ORDER {
+            binomial[m] = binomial[m - 1] * (AXIS_ORDER - m + 1) as i64 / m as i64;
+        }
+        for axis in 0..3 {
+            let n = self.dim[axis];
+            let mut sums = vec![0_i64; n];
+            let mut counts = vec![0_u128; n];
+            for (p, &s) in self.positions().zip(shell) {
+                sums[p[axis]] += i64::from(self.at(p));
+                counts[p[axis]] += u128::from(s);
+            }
+            let mut energy = 0_i128;
+            for j in 0..n - AXIS_ORDER {
+                let d: i64 = (0..=AXIS_ORDER)
+                    .map(|m| if m % 2 == 0 { 1 } else { -1 } * binomial[m] * sums[j + m])
+                    .sum();
+                energy += i128::from(d).pow(2);
+            }
+            let variation: i128 = sums
+                .windows(2)
+                .map(|w| i128::from((w[1] - w[0]).abs()))
+                .sum();
+            let (mut noise, mut tolerance) = (0_u128, 0_u128);
+            for (i, &count) in counts.iter().enumerate() {
+                // Squared weights of the differences covering plane `i`.
+                let gain: u128 = (0..=AXIS_ORDER)
+                    .filter(|&m| i >= m && i - m + AXIS_ORDER < n)
+                    .map(|m| (binomial[m] as u128).pow(2))
+                    .sum();
+                noise += gain * count;
+                tolerance += gain * count * count;
+            }
+            let measured = 1200.0 * energy as f64;
+            let allowed = 1200.0 * ((variation * variation) as f64 * leak)
+                + (100 * noise + AXIS_TOLERANCE_PERCENT * tolerance) as f64;
+            if measured > allowed {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Largest energy of the `AXIS_ORDER`-th difference of a sampled unit Gaussian step of SD `sigma`.
+fn step_leak(sigma: f64) -> f64 {
+    let reach = (8.0 * sigma).ceil() as i64 + AXIS_ORDER as i64;
+    let mut largest = 0.0_f64;
+    for phase in 0..STEP_PHASES {
+        let shift = phase as f64 / STEP_PHASES as f64;
+        // Gaussian mass in each voxel, so differences start from the step's first difference.
+        let mut d: Vec<f64> = (-reach..reach)
+            .map(|i| {
+                let start = i as f64 - shift;
+                let mut total = 0.0;
+                for (&t, &w) in GAUSS_NODES.iter().zip(&GAUSS_WEIGHTS) {
+                    let u = (start + 0.5 + 0.5 * t) / sigma;
+                    total += w * (-0.5 * u * u).exp();
+                }
+                total * 0.5 / (sigma * std::f64::consts::TAU.sqrt())
+            })
+            .collect();
+        for _ in 1..AXIS_ORDER {
+            d = d.windows(2).map(|w| w[1] - w[0]).collect();
+        }
+        let mut energy = 0.0;
+        for v in &d {
+            energy += v * v;
+        }
+        largest = largest.max(energy);
+    }
+    largest
 }
 
 /// SD of unit-step rounding confined to blurred transitions between plateaus.
 ///
 /// `None` unless the volume holds integers in [0, 255] with at least two plateau levels,
-/// transitions 1.1 to 2.5 voxels wide and no fine-scale energy beyond rounding.
+/// transitions 1.1 to 2.5 voxels wide, diverse rounding phases and no fine-scale or
+/// single-axis variation beyond rounding.
 pub(super) fn rounding_sigma<F: Bm3dFloat>(volume: ArrayView3<F>) -> Option<f64> {
     let (depth, rows, cols) = volume.dim();
     if depth.min(rows).min(cols) < MIN_DIM {
@@ -234,7 +374,10 @@ pub(super) fn rounding_sigma<F: Bm3dFloat>(volume: ArrayView3<F>) -> Option<f64>
         return None;
     }
     let shell = levels.shell(&anchor);
-    if levels.has_excess_energy(&shell) {
+    if levels.has_excess_energy(&shell)
+        || !levels.has_diverse_phases(&shell)
+        || levels.has_axis_variation(&shell, width)
+    {
         return None;
     }
     let size = shell.iter().filter(|&&s| s).count();
@@ -400,6 +543,52 @@ mod tests {
         assert!(rejects(&with_noise(&clean, 0.35, in_cube([4, 4, 4]))));
         assert!(rejects(&with_noise(&clean, 2.0, in_cube([4, 4, 4]))));
         assert!(rejects(&with_noise(&clean, 2.0, in_cube([20, 20, 36]))));
+    }
+
+    // Levels set by the x index alone, blurred with SD `sigma` and rounded.
+    fn planar(n: usize, sigma: f64, level: impl Fn(usize) -> f64) -> Array3<f64> {
+        blur(
+            Array3::from_shape_fn((n, n, n), |(_, _, x)| level(x)),
+            sigma,
+        )
+        .mapv(f64::round)
+    }
+
+    #[test]
+    fn axis_aligned_planar_faces_are_rejected() {
+        let volume = planar(96, 1.5, |x| match x {
+            0..32 => 10.0,
+            32..64 => 100.0,
+            _ => 250.0,
+        });
+        assert!(rejects(&volume));
+        let phases = |volume: &Array3<f64>| {
+            let levels = Levels::new(volume.view()).unwrap();
+            levels.has_diverse_phases(&levels.shell(&levels.anchors()))
+        };
+        assert!(!phases(&volume));
+        assert!(phases(&rounded(1.5)));
+    }
+
+    #[test]
+    fn stripes_along_one_axis_are_rejected() {
+        let mut step = planar(64, 2.4, |x| if x < 32 { 10.0 } else { 250.0 });
+        for ((_, _, x), v) in step.indexed_iter_mut() {
+            if x < 16 {
+                *v += if x % 2 == 0 { -5.0 } else { 5.0 };
+            }
+        }
+        assert!(rejects(&step));
+        let clean = ball(1.5);
+        for amplitude in [0.1, 0.2, 0.3, 0.5, 5.0] {
+            for axis in 0..3 {
+                let striped = Array3::from_shape_fn(clean.dim(), |(z, y, x)| {
+                    let sign = if [z, y, x][axis] % 2 == 0 { -1.0 } else { 1.0 };
+                    (clean[[z, y, x]] + sign * amplitude).round()
+                });
+                assert!(rejects(&striped), "amplitude {amplitude} along axis {axis}");
+            }
+        }
     }
 
     #[test]

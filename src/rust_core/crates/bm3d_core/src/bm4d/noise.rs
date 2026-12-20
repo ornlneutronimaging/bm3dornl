@@ -662,8 +662,9 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
 /// a positive sigma in input units when denoising such volumes.
 ///
 /// Integer volumes in [0, 255] with plateaus joined by smooth transitions 1.1 to
-/// 2.5 voxels wide and no fine-scale energy beyond rounding return the SD of
-/// rounding on those transitions over all voxels.
+/// 2.5 voxels wide, varied rounding phases and no fine-scale or single-axis
+/// variation beyond rounding return the SD of rounding on those transitions
+/// over all voxels.
 ///
 /// Filtering measures its own noise profile. The sigma a run reports can differ
 /// from this estimate.

@@ -51,10 +51,12 @@
 - `estimate_noise_sigma_3d` and `bm3d_rust.estimate_noise_sigma_3d_rust`
   return the rounding SD for integer volumes from 0 to 255 that meet the
   conditions in `docs/rounding-contract.md`: plateaus joined by smooth
-  boundaries 1.1 to 2.5 voxels wide, with no fine-scale energy beyond
-  rounding. A 64³ test phantom with a true SD of 0.179 reads 0.180 instead
-  of 0.371. At 256³ its true SD of 0.090 reads 0.091 instead of 0.494. Other
-  volumes keep their estimate. BM4D output and the sigma in run information
+  boundaries 1.1 to 2.5 voxels wide, with varied rounding phases and no
+  fine-scale or single-axis variation beyond rounding. Flat axis-aligned
+  boundaries and stripes keep the ordinary estimate. A 64³ test phantom
+  with a true SD of 0.179 reads 0.180 instead of 0.371. At 256³ its true
+  SD of 0.090 reads 0.091 instead of 0.494. Other volumes keep their
+  estimate. BM4D output and the sigma in run information
   are unchanged, so the standalone estimate can differ from them.
 
 - The viewer reports where it kept a completed TIFF or HDF5 export after
