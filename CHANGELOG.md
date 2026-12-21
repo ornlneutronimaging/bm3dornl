@@ -4,6 +4,9 @@
 
 ### Added
 
+- Turn on **Diagnostics** in the GUI to save local error logs and Rust
+  panic reports for GUI and batch runs. The app never uploads these files.
+  The Windows BM4D crash (#230) is not confirmed fixed.
 - Adjust BM4D smoothing with `strength` in Python or **Strength** in GUI
   Expert mode while keeping automatic noise estimation. The default is 1.
 - Save and load versioned TOML settings in the GUI or run the same filters over many inputs with `--batch`, `--dry-run` and optional `--use-region`.
