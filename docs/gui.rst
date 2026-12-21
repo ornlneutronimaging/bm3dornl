@@ -402,7 +402,8 @@ the run and region fields described in *Test a region*.
   is the slider value from 0 to 1.
 * ``sigma`` is the global noise standard deviation in ``sigma_units``
   (``input intensity``). ``sigma_source`` is ``estimated``, ``supplied`` or
-  ``rounding``. With **Rounded integer data**, ``rounded_integers`` is 1 and
+  ``rounding``. With **Rounded integer data**, ``rounded_integers`` is
+  ``true`` in TIFF metadata and 1 in HDF5 attributes, and
   ``rounding_fallback`` gives the reason when the option could not apply.
   Entering the recorded value manually selects a white noise model.
   The recorded ``sigma`` precedes strength and detail scaling. To repeat an

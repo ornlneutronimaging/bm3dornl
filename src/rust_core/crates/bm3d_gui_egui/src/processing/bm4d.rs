@@ -115,10 +115,10 @@ pub(super) fn filter_with_progress(
     let run = status?;
     let mapped = output.finish(source.dim()).map_err(storage_error)?;
     let mut volume = Volume3D::new(mapped);
-    let levels = if run.primary.is_some() {
-        config.binned_levels(adaptation, source.dim().into()) + 1
-    } else {
-        0
+    let levels = match (&run.primary, run.rounding) {
+        (None, _) => 0,
+        (Some(_), true) => 1,
+        (Some(_), false) => config.binned_levels(adaptation, source.dim().into()) + 1,
     };
     let mut info = bm3d_io::bm4d_metadata(options, run);
     info[super::SCALE_COUNT] = levels.into();

@@ -205,6 +205,15 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
     } else {
         (None, None)
     };
+    // An accepted rounding estimate filters one level, as a supplied sigma does.
+    let adaptation = Bm4dAdaptation {
+        binned_levels: if rounding.is_some() {
+            0
+        } else {
+            adaptation.binned_levels
+        },
+        ..adaptation
+    };
     let mut read_normalized = |planes| -> Result<Array3<F>, String> {
         let mut slab = read(planes)?;
         slab.mapv_inplace(normalize);
@@ -296,7 +305,7 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
     let coarse_count = std::cell::Cell::new(0);
     let mut columns = None;
     let mut fine_columns = None;
-    let mut recomposer = if rounding.is_none() && multiscale_applies(config, adaptation, shape) {
+    let mut recomposer = if multiscale_applies(config, adaptation, shape) {
         let even = depth / 2 * 2;
         let chunk = (slab_depth / 2).max(1) * 2;
         let mut binned = Array3::zeros((depth / 2, rows / 2, cols / 2));

@@ -138,6 +138,15 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
     } else {
         None
     };
+    // An accepted rounding estimate filters one level, as a supplied sigma does.
+    let adaptation = Bm4dAdaptation {
+        binned_levels: if rounding.is_some() {
+            0
+        } else {
+            adaptation.binned_levels
+        },
+        ..adaptation
+    };
     let mut noise =
         if let Some(sigma) = rounding.or((config.sigma > F::zero()).then_some(config.sigma)) {
             NoiseProfile::white(
@@ -170,7 +179,7 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
     let adapt_wiener = adaptation.adapt_wiener_match_threshold;
 
     let mut columns = None;
-    let coarse = if rounding.is_none() && multiscale_applies(config, adaptation, noisy.dim()) {
+    let coarse = if multiscale_applies(config, adaptation, noisy.dim()) {
         let waiting = |_: usize, _: usize| report_progress(progress, 0, total);
         let binned = bin2(noisy.view()).mapv_into(|value| value * range + origin);
         let coarser = adaptation.for_binned_level();

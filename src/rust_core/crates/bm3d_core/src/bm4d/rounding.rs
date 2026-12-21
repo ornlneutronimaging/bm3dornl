@@ -341,5 +341,15 @@ mod tests {
         assert_eq!(outputs(&volume, true), outputs(&volume, false));
         let single = volume.mapv(|v| v as f32);
         assert_eq!(outputs(&single, true), outputs(&single, false));
+        // Accepted rounding filters one level, so the search window is not narrowed.
+        let integers = volume.mapv(f64::round);
+        let rounded = run(&integers, true);
+        assert!(rounded.rounding);
+        assert_eq!(
+            rounded.primary.unwrap().hard.search_window,
+            config.hard.search_window
+        );
+        let narrowed = config.adapted_for_noise(rounded.sigma, integers.dim(), false, adaptation);
+        assert!(narrowed.hard.search_window < config.hard.search_window);
     }
 }
