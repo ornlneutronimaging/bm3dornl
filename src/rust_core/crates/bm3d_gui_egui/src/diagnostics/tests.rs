@@ -553,6 +553,27 @@ fn crash_line_names_code_module_offset_and_thread() {
     assert_eq!(buf[len - 1], b'\n');
 }
 
+#[test]
+fn crash_module_is_a_file_name_or_placeholder() {
+    let name_of = |path: &str, size: usize| {
+        let mut wide = vec![0u16; size];
+        let units = path.encode_utf16().collect::<Vec<_>>();
+        let len = units.len().min(size);
+        wide[..len].copy_from_slice(&units[..len]);
+        let mut name = [0; 64];
+        let written = crash::file_name(&wide, len, &mut name);
+        String::from_utf8(name[..written].to_vec()).unwrap()
+    };
+    let path = r"C:\Program Files\bm3dornl\bm3dornl-gui.exe";
+    assert_eq!(name_of(path, 1024), "bm3dornl-gui.exe");
+    assert_eq!(name_of(r"C:\Users\é\a/b.dll", 64), "b.dll");
+    assert_eq!(name_of(r"C:\é\ö.dll", 64), "?.dll");
+    // A full buffer means Windows truncated the path, possibly inside a folder name.
+    assert_eq!(name_of(path, 20), "?");
+    assert_eq!(name_of("", 8), "?");
+    assert_eq!(name_of(&"x".repeat(100), 1024), "x".repeat(64));
+}
+
 #[cfg(windows)]
 #[test]
 fn native_crash_process() {

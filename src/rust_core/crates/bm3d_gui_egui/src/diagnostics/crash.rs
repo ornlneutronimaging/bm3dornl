@@ -75,6 +75,35 @@ pub(super) fn format_line(
     len + 1
 }
 
+/// Copies the file name of the first `len` units of a wide module path into `name` as ASCII.
+///
+/// Writes `?` when `len` is 0 or fills `path`, which Windows does when it truncates.
+///
+/// # Returns
+///
+/// The number of bytes written.
+#[cfg(any(windows, test))]
+pub(super) fn file_name(path: &[u16], len: usize, name: &mut [u8; 64]) -> usize {
+    if len == 0 || len >= path.len() {
+        name[0] = b'?';
+        return 1;
+    }
+    let file = path[..len]
+        .rsplit(|&c| c == u16::from(b'\\') || c == u16::from(b'/'))
+        .next()
+        .unwrap_or_default();
+    let mut written = 0;
+    for (target, &c) in name.iter_mut().zip(file) {
+        *target = if (0x20..0x7f).contains(&c) {
+            c as u8
+        } else {
+            b'?'
+        };
+        written += 1;
+    }
+    written
+}
+
 #[cfg(windows)]
 mod native {
     use super::{LINE, format_line};
@@ -132,9 +161,9 @@ mod native {
             marker: marker.as_os_str().encode_wide().chain([0]).collect(),
             token: token.as_bytes().into(),
         });
-        // Leaked because a running filter may still read the previous one.
+        // Both are leaked because a running filter may still use the previous ones.
         ARMED.store(Box::leak(armed), Ordering::Release);
-        close(LOG.swap(handle, Ordering::AcqRel));
+        LOG.store(handle, Ordering::Release);
         if !INSTALLED.swap(true, Ordering::AcqRel) {
             // SAFETY: `filter` matches the required signature and touches only static state.
             let previous = unsafe { SetUnhandledExceptionFilter(Some(filter)) };
@@ -143,25 +172,18 @@ mod native {
         Ok(())
     }
 
-    /// Restores the previous filter and closes the duplicated log handle.
+    /// Restores the previous filter and stops recording.
     pub fn disarm() {
         if INSTALLED.swap(false, Ordering::AcqRel) {
             // SAFETY: Restores the value `SetUnhandledExceptionFilter` returned in `arm`.
             unsafe { SetUnhandledExceptionFilter(previous()) };
         }
-        close(LOG.swap(null_mut(), Ordering::AcqRel));
+        LOG.store(null_mut(), Ordering::Release);
     }
 
     #[cfg(test)]
     pub fn installed() -> bool {
         INSTALLED.load(Ordering::Acquire)
-    }
-
-    fn close(handle: RawHandle) {
-        if !handle.is_null() {
-            // SAFETY: `handle` is owned and no longer reachable through `LOG`.
-            drop(unsafe { File::from_raw_handle(handle) });
-        }
     }
 
     fn previous() -> LPTOP_LEVEL_EXCEPTION_FILTER {
@@ -218,7 +240,7 @@ mod native {
     unsafe fn record(log: RawHandle, exception: &EXCEPTION_RECORD) {
         let address = exception.ExceptionAddress as usize;
         let mut base = null_mut();
-        let mut path = [0u16; 260];
+        let mut path = [0u16; 1024];
         let mut name = [0u8; 64];
         let mut name_len = 0;
         // SAFETY: The flags make the address argument a code address and leave the reference count alone.
@@ -233,19 +255,7 @@ mod native {
         if found {
             // SAFETY: The buffer size is passed with the buffer.
             let len = unsafe { GetModuleFileNameW(base, path.as_mut_ptr(), path.len() as u32) };
-            let path = &path[..(len as usize).min(path.len())];
-            let file = path
-                .rsplit(|&c| c == u16::from(b'\\') || c == u16::from(b'/'))
-                .next()
-                .unwrap_or_default();
-            for (target, &c) in name.iter_mut().zip(file) {
-                *target = if (0x20..0x7f).contains(&c) {
-                    c as u8
-                } else {
-                    b'?'
-                };
-                name_len += 1;
-            }
+            name_len = super::file_name(&path, len as usize, &mut name);
         }
         let module = found.then(|| {
             (
@@ -263,7 +273,7 @@ mod native {
             module,
             main,
         );
-        // SAFETY: `log` is open while in `LOG`, and ManuallyDrop never closes it.
+        // SAFETY: Handles stored in `LOG` are never closed.
         let file = ManuallyDrop::new(unsafe { File::from_raw_handle(log) });
         let _ = (&*file).write_all(&line[..len]);
     }
