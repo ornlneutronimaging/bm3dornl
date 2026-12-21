@@ -497,8 +497,8 @@ fn only_opted_in_process_writes_errors_and_reports() {
 fn cpu_line_lists_brand_cores_and_each_feature() {
     let features = [("sse2", true), ("avx2", true), ("avx512f", false)];
     assert_eq!(
-        cpu::format_line(Some("  Intel(R) Core(TM)\0 i9  "), 36, &features),
-        "CPU Intel(R) Core(TM) i9, 36 logical cores, +sse2 +avx2 -avx512f"
+        cpu::format_line(Some("  Intel(R) Core(TM)\0 i9 w/ C:\\x  "), 36, &features),
+        "CPU Intel(R) Core(TM) i9 w? C:?x, 36 logical cores, +sse2 +avx2 -avx512f"
     );
     assert_eq!(
         cpu::format_line(None, 0, &[]),
@@ -575,6 +575,37 @@ fn crash_module_is_a_file_name_or_placeholder() {
 }
 
 #[cfg(windows)]
+fn run_crash_child(root: &std::path::Path, case: &str) -> std::process::ExitStatus {
+    let stderr = root.with_extension(format!("{case}.stderr"));
+    let mut child = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "diagnostics::tests::native_crash_process",
+            "--nocapture",
+        ])
+        .env("BM3D_TEST_CRASH_ROOT", root)
+        .env("BM3D_TEST_CRASH_CASE", case)
+        .stdout(std::process::Stdio::null())
+        .stderr(File::create(&stderr).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!(
+                "{case} child timed out: {}",
+                fs::read_to_string(stderr).unwrap()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(windows)]
 #[test]
 fn native_crash_process() {
     let Some(root) = env::var_os("BM3D_TEST_CRASH_ROOT") else {
@@ -583,17 +614,42 @@ fn native_crash_process() {
     install_at(root.into());
     let settings = DIAGNOSTICS.get().unwrap();
     let case = env::var("BM3D_TEST_CRASH_CASE").unwrap();
-    if case == "off" {
-        assert!(!crash::installed());
-    } else {
-        settings.set_enabled(true).unwrap();
-        assert!(crash::installed());
+    match case.as_str() {
+        "reenable" => {
+            settings.set_enabled(false).unwrap();
+            settings.set_enabled(true).unwrap();
+            return;
+        }
+        "off" => assert!(!crash::installed()),
+        _ => {
+            settings.set_enabled(true).unwrap();
+            assert!(crash::installed());
+        }
     }
-    if case == "replaced" {
-        fs::write(settings.marker(), format!("on-{}", "a".repeat(TOKEN_LEN))).unwrap();
+    if case == "refused" || case == "restart" {
+        assert!(run_crash_child(&settings.root, "reenable").success());
+        assert!(!settings.active());
+    }
+    if case == "restart" {
+        let token = settings.shared_token().unwrap();
+        settings.start_session(token.clone(), "Diagnostics enabled in this window");
+        assert!(crash::armed_for(&token));
+    }
+    if case == "stale" {
+        let session = settings.session().unwrap();
+        let permit = settings.recording_permit(&session).unwrap().unwrap();
+        assert!(settings.set_enabled(false).is_err());
+        let log = tempfile::tempfile().unwrap();
+        crash::arm(&log, &settings.marker(), &session, || {
+            settings.current(&session)
+        })
+        .unwrap();
+        drop(permit);
+        assert!(!crash::installed());
+        assert_eq!(settings.shared_token().as_deref(), Some(&*session));
     }
     use windows_sys::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
-    // SAFETY: Both faults are intended; the parent test reads the resulting log line.
+    // SAFETY: Not upheld; the deliberate fault ends this child process.
     unsafe {
         SetErrorMode(SEM_NOGPFAULTERRORBOX);
         if case == "access" {
@@ -609,47 +665,51 @@ fn native_crash_process() {
 #[cfg(windows)]
 #[test]
 fn native_crash_is_logged_only_when_on() {
+    let exe = fs::read(env::current_exe().unwrap()).unwrap();
+    let pe = u32::from_le_bytes(exe[0x3c..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&exe[pe..pe + 4], b"PE\0\0");
+    let image_size = u32::from_le_bytes(exe[pe + 80..pe + 84].try_into().unwrap()) as u64;
     for (case, code, name) in [
-        ("illegal", 0xC000_001Du32, "illegal instruction"),
-        ("access", 0xC000_0005, "access violation"),
-        ("off", 0xC000_001D, ""),
-        ("replaced", 0xC000_001D, ""),
+        ("illegal", 0xC000_001Du32, Some("illegal instruction")),
+        ("access", 0xC000_0005, Some("access violation")),
+        ("restart", 0xC000_001D, Some("illegal instruction")),
+        ("off", 0xC000_001D, None),
+        ("refused", 0xC000_001D, None),
+        ("stale", 0xC000_001D, None),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("app");
-        let output = Command::new(env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "diagnostics::tests::native_crash_process",
-                "--nocapture",
-            ])
-            .env("BM3D_TEST_CRASH_ROOT", &root)
-            .env("BM3D_TEST_CRASH_CASE", case)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(code as i32), "{case}: {stderr}");
+        let status = run_crash_child(&root, case);
+        let stderr = fs::read_to_string(root.with_extension(format!("{case}.stderr"))).unwrap();
+        assert_eq!(status.code(), Some(code as i32), "{case}: {stderr}");
         if case == "off" {
             assert!(!root.exists());
             continue;
         }
-        let logs = fs::read_dir(root.join("logs"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect::<Vec<_>>();
-        assert_eq!(logs.len(), 1);
-        let log = fs::read_to_string(&logs[0]).unwrap();
-        if case == "replaced" {
-            assert!(!log.contains("CRASH"), "{log}");
-            continue;
+        let mut records = Vec::new();
+        for entry in fs::read_dir(root.join("logs")).unwrap() {
+            let log = fs::read_to_string(entry.unwrap().path()).unwrap();
+            assert!(!log.contains('\\'), "{log}");
+            records.extend(
+                log.lines()
+                    .filter(|line| line.contains(" CRASH "))
+                    .map(str::to_owned),
+            );
         }
-        let line = log.lines().last().unwrap();
-        let crash = format!("CRASH 0x{code:08X} {name} in bm3dornl_gui-");
-        assert!(line.contains(&crash), "{log}");
-        assert!(
-            line.contains(".exe+0x") && line.ends_with(" thread=main"),
-            "{log}"
-        );
-        assert!(!log.contains('\\'), "{log}");
+        let Some(name) = name else {
+            assert!(records.is_empty(), "{case}: {records:?}");
+            continue;
+        };
+        assert_eq!(records.len(), 1, "{case}: {records:?}");
+        let (time, record) = records[0].split_once(" CRASH ").unwrap();
+        assert!(time.parse::<u64>().is_ok());
+        let place = record
+            .strip_prefix(&format!("0x{code:08X} {name} in "))
+            .and_then(|rest| rest.strip_suffix(" thread=main"))
+            .unwrap_or_else(|| panic!("{case}: {record}"));
+        let (module, offset) = place.rsplit_once("+0x").unwrap();
+        assert!(module.starts_with("bm3dornl_gui-") && module.ends_with(".exe"));
+        let offset = u64::from_str_radix(offset, 16).unwrap();
+        assert!((0x1000..image_size).contains(&offset), "{case}: {record}");
     }
 }

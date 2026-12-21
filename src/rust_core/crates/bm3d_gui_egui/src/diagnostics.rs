@@ -261,13 +261,15 @@ impl Diagnostics {
         let Some(_permit) = self.recording_permit(&session)? else {
             return Ok(());
         };
-        if log.is_none() {
-            let file = self.new_file("gui", ".log")?.keep()?.0;
-            // A crash line is lost if the handle cannot be shared, but logging goes on.
-            let _ = crash::arm(&file, &self.marker(), &session);
-            *log = Some(file);
+        let opened = log.is_none();
+        if opened {
+            *log = Some(self.new_file("gui", ".log")?.keep()?.0);
         }
         let file = log.as_mut().unwrap();
+        if opened || !crash::armed_for(&session) {
+            // A crash line is lost if the handle cannot be shared, but logging goes on.
+            let _ = crash::arm(file, &self.marker(), &session, || self.current(&session));
+        }
         let mut line = format!("{} {level} {message}\n", timestamp());
         if line.len() as u64 > MAX_BYTES - 128 {
             line = format!("{} {level} [oversized message omitted]\n", timestamp());

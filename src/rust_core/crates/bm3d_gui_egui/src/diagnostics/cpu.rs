@@ -10,12 +10,14 @@ pub(super) fn summary() -> &'static str {
 }
 
 /// Formats the processor brand, logical core count and detected instruction sets.
+///
+/// Characters outside printable ASCII and path separators in `brand` become `?`.
 pub(super) fn format_line(brand: Option<&str>, cores: usize, features: &[(&str, bool)]) -> String {
     let brand = brand
         .unwrap_or_default()
         .split(|c: char| c.is_ascii_whitespace() || c == '\0')
         .filter(|word| !word.is_empty())
-        .map(|word| word.replace(|c: char| !c.is_ascii_graphic(), "?"))
+        .map(|word| word.replace(|c: char| !c.is_ascii_graphic() || "/\\".contains(c), "?"))
         .collect::<Vec<_>>()
         .join(" ");
     let brand = if brand.is_empty() {
@@ -31,7 +33,10 @@ pub(super) fn format_line(brand: Option<&str>, cores: usize, features: &[(&str, 
     line
 }
 
-/// Instruction sets the processing code and its FFT library choose between at run time.
+/// Detected x86 instruction sets.
+///
+/// Processing dispatches on SSE2 and AVX2, the FFT on SSE4.1, AVX, AVX2 and FMA.
+/// SSE4.2, BMI2 and AVX512F are listed for context only.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn features() -> Vec<(&'static str, bool)> {
     use std::arch::is_x86_feature_detected;
@@ -47,7 +52,7 @@ fn features() -> Vec<(&'static str, bool)> {
     ]
 }
 
-/// Instruction sets the processing code and its FFT library choose between at run time.
+/// Detected NEON support, which the FFT checks at run time and processing assumes.
 #[cfg(target_arch = "aarch64")]
 fn features() -> Vec<(&'static str, bool)> {
     vec![("neon", std::arch::is_aarch64_feature_detected!("neon"))]

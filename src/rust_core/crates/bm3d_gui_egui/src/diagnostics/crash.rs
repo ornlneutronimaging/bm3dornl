@@ -1,5 +1,5 @@
 #[cfg(windows)]
-pub(super) use native::{arm, disarm, set_main_thread};
+pub(super) use native::{arm, armed_for, disarm, set_main_thread};
 
 #[cfg(all(windows, test))]
 pub(super) use native::installed;
@@ -112,13 +112,16 @@ mod native {
     use std::io::{self, Read, Write};
     use std::mem::ManuallyDrop;
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{FromRawHandle, IntoRawHandle, RawHandle};
+    use std::os::windows::io::{FromRawHandle, IntoRawHandle};
     use std::path::Path;
     use std::ptr::{null, null_mut};
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
         OPEN_EXISTING,
     };
     use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -131,17 +134,20 @@ mod native {
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
-    static LOG: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
-    static ARMED: AtomicPtr<Armed> = AtomicPtr::new(null_mut());
-    static PREVIOUS: AtomicUsize = AtomicUsize::new(0);
-    static INSTALLED: AtomicBool = AtomicBool::new(false);
-    static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
-
-    /// The opt-in marker path and the session token that authorizes recording.
+    /// The log handle, opt-in marker path and session token published together.
     struct Armed {
+        log: *mut c_void,
         marker: Box<[u16]>,
         token: Box<[u8]>,
     }
+
+    /// Serializes publishing and revoking; the filter never takes it.
+    static REGISTRY: Mutex<()> = Mutex::new(());
+    static ARMED: AtomicPtr<Armed> = AtomicPtr::new(null_mut());
+    static PREVIOUS: AtomicUsize = AtomicUsize::new(0);
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
+    static IN_FILTER: AtomicBool = AtomicBool::new(false);
+    static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
 
     pub fn set_main_thread() {
         // SAFETY: No arguments.
@@ -150,35 +156,52 @@ mod native {
 
     /// Installs the unhandled-exception filter that appends a crash line to `log`.
     ///
-    /// The filter records nothing unless `marker` still holds `token`.
+    /// Publishes nothing unless `current` holds under the registry lock. The filter
+    /// records only while `marker` is a regular file holding `token`.
     ///
     /// # Errors
     ///
     /// Returns an error if the log handle cannot be duplicated.
-    pub fn arm(log: &File, marker: &Path, token: &str) -> io::Result<()> {
-        let handle = log.try_clone()?.into_raw_handle();
+    pub fn arm(
+        log: &File,
+        marker: &Path,
+        token: &str,
+        current: impl FnOnce() -> bool,
+    ) -> io::Result<()> {
+        let _registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        if !current() {
+            return Ok(());
+        }
         let armed = Box::new(Armed {
+            log: log.try_clone()?.into_raw_handle(),
             marker: marker.as_os_str().encode_wide().chain([0]).collect(),
             token: token.as_bytes().into(),
         });
-        // Both are leaked because a running filter may still use the previous ones.
+        // Leaked with its handle because a running filter may still read the previous record.
         ARMED.store(Box::leak(armed), Ordering::Release);
-        LOG.store(handle, Ordering::Release);
         if !INSTALLED.swap(true, Ordering::AcqRel) {
-            // SAFETY: `filter` matches the required signature and touches only static state.
+            // SAFETY: `filter` has the signature Windows requires.
             let previous = unsafe { SetUnhandledExceptionFilter(Some(filter)) };
             PREVIOUS.store(previous.map_or(0, |f| f as usize), Ordering::Release);
         }
         Ok(())
     }
 
+    /// Whether the published record carries `token`.
+    pub fn armed_for(token: &str) -> bool {
+        let armed = ARMED.load(Ordering::Acquire);
+        // SAFETY: Published records are leaked and never freed.
+        !armed.is_null() && *unsafe { &*armed }.token == *token.as_bytes()
+    }
+
     /// Restores the previous filter and stops recording.
     pub fn disarm() {
+        let _registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        ARMED.store(null_mut(), Ordering::Release);
         if INSTALLED.swap(false, Ordering::AcqRel) {
             // SAFETY: Restores the value `SetUnhandledExceptionFilter` returned in `arm`.
             unsafe { SetUnhandledExceptionFilter(previous()) };
         }
-        LOG.store(null_mut(), Ordering::Release);
     }
 
     #[cfg(test)]
@@ -195,22 +218,30 @@ mod native {
         }
     }
 
-    // Runs on the faulting thread, so it neither allocates nor locks.
+    /// Appends a crash line when consent is current, then returns the previous filter's result.
+    ///
+    /// Without a previous filter it returns `EXCEPTION_CONTINUE_SEARCH`. This code neither
+    /// allocates nor takes Rust locks, but the Win32 calls it makes are not proven lock-free.
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
-        let log = LOG.load(Ordering::Acquire);
         let armed = ARMED.load(Ordering::Acquire);
-        // SAFETY: Windows passes valid exception pointers; `armed` is leaked and never freed.
-        unsafe {
-            if !log.is_null() && !armed.is_null() && !info.is_null() && authorized(&*armed) {
-                record(log, &*(*info).ExceptionRecord);
+        if !armed.is_null() && !info.is_null() && !IN_FILTER.swap(true, Ordering::AcqRel) {
+            // SAFETY: Published records are never freed; Windows passes valid exception pointers.
+            unsafe {
+                let armed = &*armed;
+                if authorized(armed) {
+                    record(armed.log, &*(*info).ExceptionRecord);
+                }
             }
-            match previous() {
-                Some(previous) => previous(info),
-                None => EXCEPTION_CONTINUE_SEARCH,
-            }
+            IN_FILTER.store(false, Ordering::Release);
+        }
+        match previous() {
+            // SAFETY: Windows filters accept the pointers Windows passed to this one.
+            Some(previous) => unsafe { previous(info) },
+            None => EXCEPTION_CONTINUE_SEARCH,
         }
     }
 
+    /// Whether the marker is a regular file whose whole content is the armed token.
     fn authorized(armed: &Armed) -> bool {
         // SAFETY: `marker` is NUL-terminated and the other arguments are constants.
         let handle = unsafe {
@@ -220,7 +251,7 @@ mod native {
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 null(),
                 OPEN_EXISTING,
-                0,
+                FILE_FLAG_OPEN_REPARSE_POINT,
                 null_mut(),
             )
         };
@@ -229,15 +260,27 @@ mod native {
         }
         // SAFETY: `handle` is a new handle owned here.
         let mut marker = unsafe { File::from_raw_handle(handle) };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: `info` is a writable structure of the required type.
+        if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0
+            || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+                != 0
+        {
+            return false;
+        }
         let mut token = [0u8; 64];
         let mut len = 0;
-        while let Ok(n @ 1..) = marker.read(&mut token[len..]) {
-            len += n;
+        loop {
+            match marker.read(&mut token[len..]) {
+                Ok(0) => break,
+                Ok(n) => len += n,
+                Err(_) => return false,
+            }
         }
         token[..len] == *armed.token
     }
 
-    unsafe fn record(log: RawHandle, exception: &EXCEPTION_RECORD) {
+    unsafe fn record(log: *mut c_void, exception: &EXCEPTION_RECORD) {
         let address = exception.ExceptionAddress as usize;
         let mut base = null_mut();
         let mut path = [0u16; 1024];
@@ -273,7 +316,7 @@ mod native {
             module,
             main,
         );
-        // SAFETY: Handles stored in `LOG` are never closed.
+        // SAFETY: Published log handles are never closed.
         let file = ManuallyDrop::new(unsafe { File::from_raw_handle(log) });
         let _ = (&*file).write_all(&line[..len]);
     }
@@ -284,8 +327,14 @@ pub(super) fn arm(
     _log: &std::fs::File,
     _marker: &std::path::Path,
     _token: &str,
+    _current: impl FnOnce() -> bool,
 ) -> std::io::Result<()> {
     Ok(())
+}
+
+#[cfg(not(windows))]
+pub(super) fn armed_for(_token: &str) -> bool {
+    true
 }
 
 #[cfg(not(windows))]
