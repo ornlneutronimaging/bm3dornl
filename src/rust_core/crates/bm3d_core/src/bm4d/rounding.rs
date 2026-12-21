@@ -274,5 +274,10 @@ mod tests {
         assert!(!fallback.rounding);
         assert_eq!(fallback.rounding_fallback.as_deref(), Some(UNMET));
         assert_eq!(fallback.sigma, run(&shifted, false).sigma);
+        let constant = Array3::from_elem((4, 4, 4), 7.0);
+        let expected = estimate_noise_sigma_3d_with(constant.view(), true).sigma;
+        let passed = run(&constant, true);
+        assert!(passed.rounding);
+        assert_eq!(passed.sigma, expected);
     }
 }

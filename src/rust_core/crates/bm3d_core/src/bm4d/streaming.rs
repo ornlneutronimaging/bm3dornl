@@ -214,7 +214,7 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
         Ok(slab)
     };
     let mut run = Bm4dRun {
-        sigma: config.sigma.to_f64().unwrap(),
+        sigma: rounding.unwrap_or(config.sigma).to_f64().unwrap(),
         primary: None,
         fine_wiener_cube_size: None,
         rounding: rounding.is_some(),
