@@ -122,8 +122,8 @@ mod native {
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
-        OPEN_EXISTING,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        GetFileInformationByHandle, OPEN_EXISTING,
     };
     use windows_sys::Win32::System::Diagnostics::Debug::{
         EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, EXCEPTION_RECORD,
@@ -243,13 +243,13 @@ mod native {
         }
     }
 
-    /// Locks the marker for shared use if it is a regular file whose whole content is the armed token.
-    fn authorized(armed: &Armed) -> Option<File> {
-        // SAFETY: `marker` is NUL-terminated and the other arguments are constants.
+    /// Opens `path` without following reparse points and reads its identity.
+    fn open(path: &[u16], access: u32) -> Option<(File, BY_HANDLE_FILE_INFORMATION)> {
+        // SAFETY: `path` is NUL-terminated and the other arguments are constants.
         let handle = unsafe {
             CreateFileW(
-                armed.marker.as_ptr(),
-                FILE_GENERIC_READ,
+                path.as_ptr(),
+                access,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 null(),
                 OPEN_EXISTING,
@@ -261,14 +261,32 @@ mod native {
             return None;
         }
         // SAFETY: `handle` is a new handle owned here.
-        let mut marker = unsafe { File::from_raw_handle(handle) };
+        let file = unsafe { File::from_raw_handle(handle) };
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: `info` is a writable structure of the required type.
-        if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0
-            || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
-                != 0
+        (unsafe { GetFileInformationByHandle(handle, &mut info) } != 0).then_some((file, info))
+    }
+
+    /// Locks the marker for shared use if it is a regular file whose whole content is the armed token.
+    ///
+    /// The path must still name the locked file, so a marker removed before the lock is refused.
+    fn authorized(armed: &Armed) -> Option<File> {
+        let (mut marker, info) = open(&armed.marker, FILE_GENERIC_READ)?;
+        if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
             || marker.try_lock_shared().is_err()
         {
+            return None;
+        }
+        let (_, now) = open(&armed.marker, FILE_READ_ATTRIBUTES)?;
+        if (
+            now.dwVolumeSerialNumber,
+            now.nFileIndexHigh,
+            now.nFileIndexLow,
+        ) != (
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        ) {
             return None;
         }
         let mut token = [0u8; 64];
