@@ -11,6 +11,7 @@ mod noise;
 mod options;
 mod pyramid;
 mod reference;
+mod rounding;
 mod stage;
 mod streaming;
 mod tiling;
@@ -24,6 +25,7 @@ pub use reference::{
     ProgressCallback, bm4d_denoise as bm4d_denoise_reference,
     bm4d_denoise_with_adaptation as bm4d_denoise_reference_with_adaptation, run_bm4d_stage,
 };
+pub use rounding::{NoiseEstimate, estimate_noise_sigma_3d_with};
 pub use streaming::{
     Bm4dIntensity, Bm4dRun, bm4d_denoise, bm4d_denoise_streaming, bm4d_denoise_streaming_in_range,
     bm4d_denoise_streaming_with_adaptation, bm4d_denoise_streaming_with_info,
@@ -161,6 +163,8 @@ pub struct Bm4dConfig<F: Bm3dFloat> {
     pub wiener: Bm4dStageParams<F>,
     /// Axis-0 slab depth. Set to the volume depth to process one slab.
     pub slab_depth: usize,
+    /// With automatic sigma, take the noise as rounding error of rounded integer data.
+    pub rounded_integers: bool,
 }
 
 impl<F: Bm3dFloat> Default for Bm4dConfig<F> {
@@ -174,6 +178,7 @@ impl<F: Bm3dFloat> Default for Bm4dConfig<F> {
             hard: Bm4dStageParams::default(),
             wiener: Bm4dStageParams::table_i(4, 32, 0.4),
             slab_depth: 32,
+            rounded_integers: false,
         }
     }
 }

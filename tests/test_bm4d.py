@@ -341,23 +341,6 @@ def test_bm4d_preserves_psnr(precision, fixture):
 
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])
-def test_estimate_reports_rounding_on_blurred_integer_plateaus(precision):
-    from scipy.ndimage import binary_dilation, gaussian_filter
-
-    radius = np.linalg.norm(np.indices((48, 48, 48)) - 23.5, axis=0)
-    clean = gaussian_filter(np.where(radius < 16, 200.0, 10.0), 1.75)
-    rounded = np.rint(clean)
-    # Unit-step rounding on each voxel off the two plateaus and on its face neighbors.
-    shell = binary_dilation(~np.isin(rounded, (10, 200)))
-    expected = np.sqrt(shell.mean() / 12)
-    assert expected == pytest.approx((rounded - clean).std(), rel=0.1)
-    volume = rounded.astype(precision)
-    assert _estimate(volume) == pytest.approx(expected, rel=1e-6)
-    _, info = bm4d_denoise(volume, precision=precision, return_info=True)
-    assert info["sigma"] != pytest.approx(expected, rel=0.1)
-
-
-@pytest.mark.parametrize("precision", ["float32", "float64"])
 @pytest.mark.parametrize(
     "period, direction, correlated",
     [
@@ -869,3 +852,71 @@ def test_column_correction_reduces_noise_and_keeps_nearby_contrast():
     total = 2 * (22 * 32**2 + 11 * 16**2)
     assert updates[-1] == (total, total)
     assert [done for done, _ in updates] == sorted({done for done, _ in updates})
+
+
+def _fixture_ball(sigma):
+    from scipy.ndimage import gaussian_filter
+
+    center = np.array([23.3, 23.6, 23.4])[:, None, None, None]
+    radius = np.linalg.norm(np.indices((48, 48, 48)) - center, axis=0)
+    return gaussian_filter(np.where(radius < 16, 200.0, 10.0), sigma)
+
+
+@pytest.mark.parametrize(
+    ("precision", "estimate", "run_sigma"),
+    [
+        ("float32", 0.7412898540496826, 0.7412990718148649),
+        ("float64", 0.7412898443291327, 0.7412898443291339),
+    ],
+)
+def test_default_estimates_on_a_rounded_ball_are_pinned(precision, estimate, run_sigma):
+    volume = np.rint(_fixture_ball(1.75)).astype(precision)
+    assert _estimate(volume) == estimate
+    _, info = bm4d_denoise(volume, precision=precision, return_info=True)
+    assert info["sigma"] == run_sigma
+    assert info["sigma_source"] == "estimated"
+    assert "rounded_integers" not in info
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_rounded_integers_estimates_rounding_error(precision):
+    clean = _fixture_ball(1.75)
+    volume = np.rint(clean).astype(precision)
+    estimate = bm3d_rust.estimate_noise_sigma_3d_rust
+    if precision == "float64":
+        estimate = bm3d_rust.estimate_noise_sigma_3d_rust_f64
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sigma = estimate(volume, rounded_integers=True)
+        _, info = bm4d_denoise(
+            volume, precision=precision, return_info=True, rounded_integers=True
+        )
+    truth = (np.rint(clean) - clean).std()
+    assert sigma == pytest.approx(truth, rel=0.1)
+    assert info["sigma_source"] == "rounding"
+    assert info["rounded_integers"] is True
+    assert info["sigma"] == pytest.approx(sigma, rel=1e-6)
+    assert "rounding_fallback" not in info
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_rounded_integers_falls_back_with_a_warning(precision):
+    volume = (np.rint(_fixture_ball(1.75)) + 0.5).astype(precision)
+    estimate = bm3d_rust.estimate_noise_sigma_3d_rust
+    if precision == "float64":
+        estimate = bm3d_rust.estimate_noise_sigma_3d_rust_f64
+    with pytest.warns(RuntimeWarning, match="rounded_integers ignored"):
+        assert estimate(volume, rounded_integers=True) == estimate(volume)
+    with pytest.warns(RuntimeWarning, match="rounded_integers ignored"):
+        _, info = bm4d_denoise(
+            volume, precision=precision, return_info=True, rounded_integers=True
+        )
+    _, default = bm4d_denoise(volume, precision=precision, return_info=True)
+    assert info["sigma"] == default["sigma"]
+    assert info["sigma_source"] == "estimated"
+    assert info["rounding_fallback"] == "values are not all integers from 0 to 255"
+
+
+def test_rounded_integers_requires_boolean():
+    with pytest.raises(TypeError, match="rounded_integers must be a bool"):
+        bm4d_denoise(np.zeros((8, 8, 8)), rounded_integers=1)

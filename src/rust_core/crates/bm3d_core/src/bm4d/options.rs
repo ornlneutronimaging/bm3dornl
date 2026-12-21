@@ -23,6 +23,8 @@ pub struct Bm4dOptions<F: Bm3dFloat> {
     pub search_window: Option<usize>,
     pub max_matches: Option<usize>,
     pub slab_depth: Option<usize>,
+    /// Integer data rounded from a smooth, noiseless volume; see [`Bm4dConfig::rounded_integers`].
+    pub rounded_integers: bool,
 }
 
 fn worker_bytes<F: Bm3dFloat>(
@@ -341,6 +343,7 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
         config.threshold = self.threshold.unwrap_or(config.threshold);
         config.signal_range = self.signal_range;
         config.slab_depth = self.slab_depth.unwrap_or(config.slab_depth);
+        config.rounded_integers = self.rounded_integers;
         for stage in [&mut config.hard, &mut config.wiener] {
             stage.cube_size = self.cube_size.unwrap_or(stage.cube_size);
             stage.step_size = self.step_size.unwrap_or(stage.step_size);

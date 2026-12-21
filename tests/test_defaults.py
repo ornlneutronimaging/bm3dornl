@@ -230,6 +230,7 @@ def test_bm4d_denoise_defaults():
         "detail": 0.0,
         "strength": 1.0,
         "return_info": False,
+        "rounded_integers": False,
     }
     for name in ("bm4d_denoise_3d", "bm4d_denoise_3d_f64"):
         binding = getattr(bm3d_module.bm3d_rust, name)

@@ -98,15 +98,16 @@ Rounding confined to material boundaries can give a zero estimate and
 leave the input unchanged. A small noisy region in a mostly flat volume
 can also go undetected.
 
-The standalone estimate, ``estimate_noise_sigma_3d`` in Rust and
-``bm3d_rust.estimate_noise_sigma_3d_rust`` in Python, can differ from the
-sigma that run information records. For an integer volume from 0 to 255
-with plateaus joined by smooth boundaries 1.1 to 2.5 voxels wide, varied
-rounding phases and no fine-scale or single-axis variation beyond rounding,
-it returns the SD of rounding on those
-boundaries over all voxels. Filtering keeps its own noise profile.
+For integers from 0 to 255 rounded from a smooth, noiseless volume, set
+``rounded_integers=True`` in ``bm4d_denoise`` or
+``bm3d_rust.estimate_noise_sigma_3d_rust``, or check **Rounded integer
+data** in the GUI. Automatic sigma then becomes the SD of unit-step rounding
+on the voxels off plateau levels and their neighbors. Real noise, rings,
+gradients, fractional plateaus or hidden structure make it read low, so
+leave the option off for measured data. Values that are not integers from
+0 to 255 keep the automatic estimate and raise a ``RuntimeWarning``.
 `docs/rounding-contract.md <https://github.com/ornlneutronimaging/bm3dornl/blob/next/docs/rounding-contract.md>`_
-lists the conditions. Volumes outside them keep the ordinary estimate.
+defines the estimate.
 
 Compact clusters of about five or more voxels at an intensity already
 present in the volume can look like real material inclusions. Automatic

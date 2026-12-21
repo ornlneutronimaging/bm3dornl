@@ -6,6 +6,15 @@
 
 - Adjust BM4D smoothing with `strength` in Python or **Strength** in GUI
   Expert mode while keeping automatic noise estimation. The default is 1.
+- Opt in to a rounding noise model for integer data with
+  `rounded_integers=True` in `bm4d_denoise` and
+  `bm3d_rust.estimate_noise_sigma_3d_rust`, `Bm4dOptions::rounded_integers`
+  and `estimate_noise_sigma_3d_with` in Rust, or **Rounded integer data** in
+  GUI Expert mode. Use it only for integers from 0 to 255 rounded from a
+  smooth, noiseless volume: automatic sigma then becomes the rounding
+  error at boundaries. Real noise, rings, gradients, fractional plateaus
+  or hidden structure make it read low. Other values keep the automatic
+  estimate with a warning. Results without the option are unchanged.
 - Save and load versioned TOML settings in the GUI or run the same filters over many inputs with `--batch`, `--dry-run` and optional `--use-region`.
 - **Test region** lets you choose a box on three mean projections, compare a filtered preview and save the crop with its input coordinates.
 - The GUI can adjust Original and Processed contrast separately, save float TIFF slices with their original names, and orient TIFF input with `--detector`.
@@ -47,17 +56,6 @@
   projection.
 
 ### Fixed
-
-- `estimate_noise_sigma_3d` and `bm3d_rust.estimate_noise_sigma_3d_rust`
-  return the rounding SD for integer volumes from 0 to 255 that meet the
-  conditions in `docs/rounding-contract.md`: plateaus joined by smooth
-  boundaries 1.1 to 2.5 voxels wide, with varied rounding phases and no
-  fine-scale or single-axis variation beyond rounding. Flat axis-aligned
-  boundaries and stripes keep the ordinary estimate. A 64³ test phantom
-  with a true SD of 0.179 reads 0.180 instead of 0.371. At 256³ its true
-  SD of 0.090 reads 0.091 instead of 0.494. Other volumes keep their
-  estimate. BM4D output and the sigma in run information
-  are unchanged, so the standalone estimate can differ from them.
 
 - The viewer reports where it kept a completed TIFF or HDF5 export after
   publication failed, including for launcher returns. If it cannot locate a

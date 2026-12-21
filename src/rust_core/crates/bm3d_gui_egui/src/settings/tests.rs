@@ -32,6 +32,7 @@ fn every_control_round_trips_without_view_state_or_paths() {
         search_window: Some(13),
         max_matches: Some(23),
         slab_depth: Some(8),
+        rounded_integers: true,
     };
     let bounds = Some(Bounds {
         start: [3, 1, 0],
@@ -69,6 +70,16 @@ fn every_control_round_trips_without_view_state_or_paths() {
             text
         );
     }
+}
+
+#[test]
+fn rounded_integers_round_trips_and_is_omitted_when_off() {
+    let settings = Settings::parse(&format!("{BASE}[bm4d]\nrounded_integers = true")).unwrap();
+    let text = settings.encode().unwrap();
+    assert!(Settings::parse(&text).unwrap().bm4d.rounded_integers);
+    let default = Settings::parse(BASE).unwrap();
+    assert!(!default.bm4d.rounded_integers);
+    assert!(!default.encode().unwrap().contains("rounded_integers"));
 }
 
 #[test]

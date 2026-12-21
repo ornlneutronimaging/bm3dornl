@@ -53,6 +53,7 @@ def bm4d_denoise(
     detail=0.0,
     strength=1.0,
     return_info=False,
+    rounded_integers=False,
 ):
     """Denoise a 3D volume by matching and filtering cubes with CPU BM4D.
 
@@ -131,6 +132,11 @@ def bm4d_denoise(
         Metadata records the working precision and the effective values
         of supplied sigma, strength, threshold and signal_range after rounding
         to that precision.
+    rounded_integers : bool
+        With automatic sigma, take the noise as the rounding error of integers
+        from 0 to 255 rounded from a smooth, noiseless volume. Real noise,
+        rings, gradients, fractional plateaus or hidden structure make it read
+        low. Other values use the automatic estimate with a RuntimeWarning.
 
     Returns
     -------
@@ -138,19 +144,18 @@ def bm4d_denoise(
         Denoised volume with the input shape and selected floating dtype.
         Returns out itself when supplied. With return_info=True, returns
         (volume, info) with settings, version, method, unscaled sigma in input units
-        and sigma_source (estimated or supplied).
+        and sigma_source (estimated, supplied or rounding). With
+        rounded_integers=True, info also holds rounded_integers and, when the
+        values did not allow it, rounding_fallback.
 
         Adaptive options use "auto" alongside effective full-resolution
         settings when filtering runs. To repeat an estimated run, leave
         sigma unset. Supplying the recorded SD selects white noise.
 
-        The recorded sigma is the level of the filter's noise profile.
-        ``bm3d_rust.estimate_noise_sigma_3d_rust`` can return another value.
-
     Raises
     ------
     TypeError
-        If return_info is not a Python or NumPy boolean.
+        If return_info or rounded_integers is not a Python or NumPy boolean.
     ValueError
         If the input, parameters or output mapping are invalid.
     concurrent.futures.CancelledError
@@ -169,6 +174,9 @@ def bm4d_denoise(
     if not isinstance(return_info, (bool, np.bool_)):
         raise TypeError("return_info must be a bool")
     return_info = bool(return_info)
+    if not isinstance(rounded_integers, (bool, np.bool_)):
+        raise TypeError("rounded_integers must be a bool")
+    rounded_integers = bool(rounded_integers)
     if precision == "float32":
         denoise = bm3d_rust.bm4d_denoise_3d
     elif precision == "float64":
@@ -328,6 +336,7 @@ def bm4d_denoise(
             return_info=return_info,
             detail=detail,
             strength=strength,
+            rounded_integers=rounded_integers,
             **geometry,
         )
         return (out, json.loads(info)) if return_info else out

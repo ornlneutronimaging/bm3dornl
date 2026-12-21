@@ -1,10 +1,18 @@
 use super::{make_progress_fn, map_stack_error};
 use bm3d_core::bm4d::{
     Bm4dOptions, Bm4dProfile, bm4d_denoise_streaming_with_info, bm4d_denoise_with_adaptation,
-    estimate_noise_sigma_3d,
+    estimate_noise_sigma_3d, estimate_noise_sigma_3d_with,
 };
 use numpy::{IntoPyArray, PyReadonlyArray3};
 use pyo3::prelude::*;
+
+/// Warn that requested rounding gave way to the ordinary estimate.
+fn warn_rounding_fallback(py: Python<'_>, reason: &str) -> PyResult<()> {
+    let message =
+        format!("rounded_integers ignored: {reason}; the ordinary noise estimate was used");
+    let category = py.get_type::<pyo3::exceptions::PyRuntimeWarning>();
+    PyErr::warn(py, &category, &std::ffi::CString::new(message)?, 2)
+}
 
 #[pyfunction]
 fn available_memory() -> Option<u64> {
@@ -59,7 +67,7 @@ macro_rules! bm4d_bindings {
     ($denoise:ident, $estimate:ident, $float:ty) => {
         /// Denoise a reconstructed volume using BM4D.
         #[pyfunction]
-        #[pyo3(signature = (volume, sigma=None, profile="normal", cube_size=None, step_size=3, search_window=None, max_matches=None, threshold=None, signal_range=None, slab_depth=None, progress_callback=None, *, slab_io=None, detail=0.0, strength=1.0, return_info=false))]
+        #[pyo3(signature = (volume, sigma=None, profile="normal", cube_size=None, step_size=3, search_window=None, max_matches=None, threshold=None, signal_range=None, slab_depth=None, progress_callback=None, *, slab_io=None, detail=0.0, strength=1.0, return_info=false, rounded_integers=false))]
         fn $denoise<'py>(
             py: Python<'py>,
             volume: Bound<'py, PyAny>,
@@ -77,6 +85,7 @@ macro_rules! bm4d_bindings {
             detail: f64,
             strength: $float,
             return_info: bool,
+            rounded_integers: bool,
         ) -> PyResult<Option<Bound<'py, PyAny>>> {
             let profile = match profile {
                 "normal" => Bm4dProfile::Normal,
@@ -86,6 +95,7 @@ macro_rules! bm4d_bindings {
             let options = Bm4dOptions {
                 profile, detail, sigma, threshold, signal_range, slab_depth, cube_size,
                 step_size: Some(step_size), search_window, max_matches, strength: Some(strength),
+                rounded_integers,
             };
             let (config, adaptation) = options.resolve();
             if let Some((reader, writer)) = slab_io {
@@ -124,6 +134,9 @@ macro_rules! bm4d_bindings {
                     }
                     map_stack_error(result)
                 })?;
+                if let Some(reason) = &run.rounding_fallback {
+                    warn_rounding_fallback(py, reason)?;
+                }
                 return Ok(return_info.then(|| {
                     let info = bm3d_io::bm4d_metadata(options, run);
                     pyo3::types::PyString::new(py, &info.to_string()).into_any()
@@ -133,6 +146,27 @@ macro_rules! bm4d_bindings {
                 return Err(pyo3::exceptions::PyValueError::new_err("return_info requires slab_io"));
             }
             let volume = volume.extract::<PyReadonlyArray3<'_, $float>>()?.as_array().to_owned();
+            if rounded_integers {
+                let mut output = ndarray::Array3::zeros(volume.dim());
+                let run = py.detach(|| {
+                    let progress = progress_callback.map(make_progress_fn);
+                    bm4d_denoise_streaming_with_info(
+                        volume.dim(),
+                        &config,
+                        adaptation,
+                        progress.as_deref(),
+                        |range| Ok(volume.slice(ndarray::s![range, .., ..]).to_owned()),
+                        |range, slab| {
+                            output.slice_mut(ndarray::s![range, .., ..]).assign(&slab);
+                            Ok(())
+                        },
+                    )
+                });
+                if let Some(reason) = &map_stack_error(run)?.rounding_fallback {
+                    warn_rounding_fallback(py, reason)?;
+                }
+                return Ok(Some(output.into_pyarray(py).into_any()));
+            }
             let output = py.detach(|| {
                 let progress = progress_callback.map(make_progress_fn);
                 bm4d_denoise_with_adaptation(volume.view(), &config, adaptation, progress.as_deref())
@@ -146,12 +180,24 @@ macro_rules! bm4d_bindings {
         /// look like real inclusions. A zero estimate leaves them unfiltered. Supply
         /// a positive sigma in input units when denoising such volumes.
         ///
-        /// Integer volumes with plateaus joined by smooth boundaries can return the
-        /// SD of rounding on those boundaries. The sigma a filtering run reports can differ.
+        /// rounded_integers=True estimates the rounding error of integers from 0 to 255
+        /// rounded from a smooth, noiseless volume, and warns when values do not allow it.
         #[pyfunction]
-        fn $estimate(py: Python<'_>, volume: PyReadonlyArray3<'_, $float>) -> $float {
+        #[pyo3(signature = (volume, *, rounded_integers=false))]
+        fn $estimate(
+            py: Python<'_>,
+            volume: PyReadonlyArray3<'_, $float>,
+            rounded_integers: bool,
+        ) -> PyResult<$float> {
             let volume = volume.as_array().to_owned();
-            py.detach(|| estimate_noise_sigma_3d(volume.view()))
+            if !rounded_integers {
+                return Ok(py.detach(|| estimate_noise_sigma_3d(volume.view())));
+            }
+            let estimate = py.detach(|| estimate_noise_sigma_3d_with(volume.view(), true));
+            if let Some(reason) = &estimate.rounding_fallback {
+                warn_rounding_fallback(py, reason)?;
+            }
+            Ok(estimate.sigma)
         }
     };
 }

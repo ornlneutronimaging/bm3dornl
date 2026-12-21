@@ -60,6 +60,7 @@ pub(super) fn show(
     let automatic = options.sigma.unwrap_or_default() == 0.0;
     if !automatic {
         options.strength = None;
+        options.rounded_integers = false;
     }
     ui.add_enabled_ui(automatic, |ui| {
         field(
@@ -72,6 +73,8 @@ pub(super) fn show(
             0.01,
         );
         ui.small("Auto sigma only. Lower values usually smooth less. Check the result above 1.");
+        ui.checkbox(&mut options.rounded_integers, "Rounded integer data")
+            .on_hover_text("Integers rounded from a smooth, noiseless volume. Noise is taken as rounding error, which reads low on real noise.");
     });
     field(
         ui,
@@ -679,6 +682,43 @@ mod tests {
             frame(vec![]);
         }
         tree
+    }
+
+    #[test]
+    fn rounded_integer_checkbox_sets_the_option_for_automatic_sigma() {
+        let mut app = crate::App::default();
+        app.setup_volume(crate::Volume3D::from_input(Array3::zeros((5, 5, 5))));
+        app.bm3d_params.volumetric = true;
+        app.bm3d_params.expert = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut window = eframe::Frame::_new_kittest();
+        let mut frame = |app: &mut crate::App, events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.ui(ui, &mut window));
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        let tree = frame(&mut app, vec![]);
+        let (id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::CheckBox && n.label() == Some("Rounded integer data"))
+            .unwrap();
+        let click = Event::AccessKitActionRequest(accesskit::ActionRequest {
+            action: accesskit::Action::Click,
+            target_tree: tree.tree_id,
+            target_node: *id,
+            data: None,
+        });
+        frame(&mut app, vec![click]);
+        assert!(app.bm3d_params.volume_options.rounded_integers);
+        app.bm3d_params.volume_options.sigma = Some(3.0);
+        frame(&mut app, vec![]);
+        assert!(!app.bm3d_params.volume_options.rounded_integers);
     }
 
     #[test]

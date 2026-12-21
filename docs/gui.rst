@@ -154,7 +154,8 @@ BM4D for reconstructed volumes
    Esc requests a stop at the next slab or progress update. A batch can take time.
    A cancelled or failed run keeps the last completed result. Open
    **Details** on an error to see the full diagnostic.
-3. **Last result** shows the estimated or supplied sigma in input units.
+3. **Last result** shows the estimated, supplied or rounding sigma in input
+   units, with a note when **Rounded integer data** could not apply.
    Use **Compare** to check for loss of weak features near noisy columns.
    Try **Generic** for independent planes or strongly unequal voxel spacing.
    BM4D can be substantially slower. It uses all three axes.
@@ -169,6 +170,9 @@ BM4D for reconstructed volumes
    At 0.5, expect about twice the processing time of the default setting.
 5. Check the box beside any numerical override you want to set.
    Sigma is in input units. **Reset BM4D defaults** clears overrides.
+   With automatic sigma, **Rounded integer data** takes the noise as the
+   rounding error of integers rounded from a smooth, noiseless volume. It
+   reads low on real noise, so leave it off for measured data.
    The cube and search menus offer powers of two and odd widths respectively.
    If the cube edge is smaller than the default step of 3, check **Step**
    and choose a spacing that fits before processing. Hiding the controls
@@ -269,7 +273,8 @@ Use ``generic``, ``streak``, ``multiscale-streak``, ``fourier-svd`` or
   and automatic overrides by default. Saved overrides use ``"auto"``
   to retain profile adaptation or a number to pin the value. The optional
   ``strength`` multiplier defaults to 1 and is omitted when unset. A positive
-  ``sigma`` requires strength 1.
+  ``sigma`` requires strength 1. ``rounded_integers = true`` selects the
+  rounding noise model and is omitted when off.
 * An optional ``[region]`` with ``start`` and ``end`` arrays in D0, D1, D2
   order, zero-based with an exclusive end.
 
@@ -400,8 +405,6 @@ the run and region fields described in *Test a region*.
   The recorded ``sigma`` precedes strength and detail scaling. To repeat an
   estimated run, keep automatic estimation on and reuse the recorded
   ``strength``.
-  The standalone estimate in the Rust and Python APIs can differ from the
-  recorded ``sigma``.
 * ``strength`` multiplies the estimated noise standard deviation and defaults
   to 1.
 * ``step_size`` is the spacing between reference cubes in voxels.

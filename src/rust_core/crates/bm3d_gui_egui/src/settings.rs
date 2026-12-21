@@ -46,6 +46,7 @@ fn volume_v1() -> VolumeOptions {
         search_window: None,
         max_matches: None,
         slab_depth: None,
+        rounded_integers: false,
     }
 }
 
@@ -105,6 +106,8 @@ struct Volume {
     max_matches: Option<usize>,
     #[serde(with = "automatic")]
     slab_depth: Option<usize>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rounded_integers: bool,
 }
 
 #[derive(Serialize, Deserialize)]

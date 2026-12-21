@@ -187,6 +187,35 @@ mod tests {
     }
 
     #[test]
+    fn rounded_integer_setting_reaches_the_run_information() {
+        let data = Array3::from_shape_fn((8, 6, 7), |(z, y, x)| {
+            ((31 * z + 23 * y + 11 * x) % 37) as f32
+        });
+        let info = |data: &Array3<f32>, rounded_integers| {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let options = Bm4dOptions {
+                rounded_integers,
+                ..Default::default()
+            };
+            let input = Volume3D::from_input(data.clone());
+            let result = filter(&input, options, &AtomicBool::new(false), &tx);
+            result.unwrap().unwrap().run_info.unwrap()
+        };
+        let default = info(&data, false);
+        assert_eq!(default["sigma_source"], "estimated");
+        assert!(default.get("rounded_integers").is_none());
+        let rounded = info(&data, true);
+        assert_eq!(rounded["sigma_source"], "rounding");
+        assert_eq!(rounded["rounded_integers"], true);
+        let fallback = info(&(&data + 0.5), true);
+        assert_eq!(fallback["sigma_source"], "estimated");
+        assert_eq!(
+            fallback["rounding_fallback"],
+            "values are not all integers from 0 to 255"
+        );
+    }
+
+    #[test]
     fn cancel_at_a_read_stops_the_worker() {
         let input = Volume3D::new(Array3::zeros((5, 5, 5)));
         let (tx, _rx) = std::sync::mpsc::channel();

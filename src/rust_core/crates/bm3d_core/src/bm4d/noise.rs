@@ -8,7 +8,6 @@ use crate::Bm3dFloat;
 use super::transforms::{dct, spatial_cube};
 
 mod detail;
-mod rounding;
 mod support;
 use support::NoiseSamples;
 
@@ -660,18 +659,7 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
 /// Compact clusters of about five or more voxels at an existing intensity can
 /// look like real inclusions. A zero estimate leaves them unfiltered. Supply
 /// a positive sigma in input units when denoising such volumes.
-///
-/// Integer volumes in [0, 255] with plateaus joined by smooth transitions 1.1 to
-/// 2.5 voxels wide, varied rounding phases and no fine-scale or single-axis
-/// variation beyond rounding return the SD of rounding on those transitions
-/// over all voxels.
-///
-/// Filtering measures its own noise profile. The sigma a run reports can differ
-/// from this estimate.
 pub fn estimate_noise_sigma_3d<F: Bm3dFloat>(volume: ArrayView3<F>) -> F {
-    if let Some(sigma) = rounding::rounding_sigma(volume) {
-        return F::from_f64_c(sigma);
-    }
     let (depth, rows, cols) = volume.dim();
     if depth < 2 || rows < 2 || cols < 2 {
         return F::zero();

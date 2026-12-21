@@ -753,10 +753,10 @@ impl App {
                     .and_then(|v| v.run_info.as_ref())
                 && let Some(sigma) = info["sigma"].as_f64()
             {
-                let source = if info["sigma_source"] == "estimated" {
-                    "Estimated"
-                } else {
-                    "Supplied"
+                let source = match info["sigma_source"].as_str() {
+                    Some("estimated") => "Estimated",
+                    Some("rounding") => "Rounding",
+                    _ => "Supplied",
                 };
                 let value = if sigma == 0.0 || (1e-3..1e6).contains(&sigma) {
                     egui::emath::format_with_decimals_in_range(sigma, 0..=5)
@@ -766,6 +766,12 @@ impl App {
                 ui.label(format!(
                     "Last result · {source} sigma {value} (input units)"
                 ));
+                if let Some(reason) = info["rounding_fallback"].as_str() {
+                    ui.colored_label(
+                        colors::warning(ui),
+                        format!("⚠ Rounded integer data not applied: {reason}"),
+                    );
+                }
             }
             ui.add_space(8.0);
             match self.processing_manager.state() {
