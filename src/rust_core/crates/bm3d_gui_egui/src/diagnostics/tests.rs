@@ -568,6 +568,9 @@ fn native_crash_process() {
         settings.set_enabled(true).unwrap();
         assert!(crash::installed());
     }
+    if case == "replaced" {
+        fs::write(settings.marker(), format!("on-{}", "a".repeat(TOKEN_LEN))).unwrap();
+    }
     use windows_sys::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
     // SAFETY: Both faults are intended; the parent test reads the resulting log line.
     unsafe {
@@ -589,6 +592,7 @@ fn native_crash_is_logged_only_when_on() {
         ("illegal", 0xC000_001Du32, "illegal instruction"),
         ("access", 0xC000_0005, "access violation"),
         ("off", 0xC000_001D, ""),
+        ("replaced", 0xC000_001D, ""),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("app");
@@ -614,6 +618,10 @@ fn native_crash_is_logged_only_when_on() {
             .collect::<Vec<_>>();
         assert_eq!(logs.len(), 1);
         let log = fs::read_to_string(&logs[0]).unwrap();
+        if case == "replaced" {
+            assert!(!log.contains("CRASH"), "{log}");
+            continue;
+        }
         let line = log.lines().last().unwrap();
         let crash = format!("CRASH 0x{code:08X} {name} in bm3dornl_gui-");
         assert!(line.contains(&crash), "{log}");

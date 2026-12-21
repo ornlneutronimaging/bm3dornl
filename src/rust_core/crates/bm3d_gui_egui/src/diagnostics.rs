@@ -264,7 +264,7 @@ impl Diagnostics {
         if log.is_none() {
             let file = self.new_file("gui", ".log")?.keep()?.0;
             // A crash line is lost if the handle cannot be shared, but logging goes on.
-            let _ = crash::arm(&file, &self.marker());
+            let _ = crash::arm(&file, &self.marker(), &session);
             *log = Some(file);
         }
         let file = log.as_mut().unwrap();

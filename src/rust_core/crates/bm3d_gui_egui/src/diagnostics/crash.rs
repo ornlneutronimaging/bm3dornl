@@ -80,14 +80,18 @@ mod native {
     use super::{LINE, format_line};
     use std::ffi::c_void;
     use std::fs::File;
-    use std::io::{self, Write};
+    use std::io::{self, Read, Write};
     use std::mem::ManuallyDrop;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{FromRawHandle, IntoRawHandle, RawHandle};
     use std::path::Path;
-    use std::ptr::null_mut;
+    use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
-    use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+    };
     use windows_sys::Win32::System::Diagnostics::Debug::{
         EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, EXCEPTION_RECORD,
         LPTOP_LEVEL_EXCEPTION_FILTER, SetUnhandledExceptionFilter,
@@ -99,10 +103,16 @@ mod native {
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
     static LOG: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
-    static MARKER: AtomicPtr<u16> = AtomicPtr::new(null_mut());
+    static ARMED: AtomicPtr<Armed> = AtomicPtr::new(null_mut());
     static PREVIOUS: AtomicUsize = AtomicUsize::new(0);
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
+
+    /// The opt-in marker path and the session token that authorizes recording.
+    struct Armed {
+        marker: Box<[u16]>,
+        token: Box<[u8]>,
+    }
 
     pub fn set_main_thread() {
         // SAFETY: No arguments.
@@ -111,16 +121,19 @@ mod native {
 
     /// Installs the unhandled-exception filter that appends a crash line to `log`.
     ///
-    /// The filter records nothing once `marker` is gone.
+    /// The filter records nothing unless `marker` still holds `token`.
     ///
     /// # Errors
     ///
     /// Returns an error if the log handle cannot be duplicated.
-    pub fn arm(log: &File, marker: &Path) -> io::Result<()> {
+    pub fn arm(log: &File, marker: &Path, token: &str) -> io::Result<()> {
         let handle = log.try_clone()?.into_raw_handle();
-        let wide: Box<[u16]> = marker.as_os_str().encode_wide().chain([0]).collect();
-        // Leaked because a running filter may still read the previous path.
-        MARKER.store(Box::leak(wide).as_mut_ptr(), Ordering::Release);
+        let armed = Box::new(Armed {
+            marker: marker.as_os_str().encode_wide().chain([0]).collect(),
+            token: token.as_bytes().into(),
+        });
+        // Leaked because a running filter may still read the previous one.
+        ARMED.store(Box::leak(armed), Ordering::Release);
         close(LOG.swap(handle, Ordering::AcqRel));
         if !INSTALLED.swap(true, Ordering::AcqRel) {
             // SAFETY: `filter` matches the required signature and touches only static state.
@@ -163,14 +176,10 @@ mod native {
     // Runs on the faulting thread, so it neither allocates nor locks.
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
         let log = LOG.load(Ordering::Acquire);
-        let marker = MARKER.load(Ordering::Acquire);
-        // SAFETY: Windows passes valid exception pointers; `marker` is a leaked NUL-terminated path.
+        let armed = ARMED.load(Ordering::Acquire);
+        // SAFETY: Windows passes valid exception pointers; `armed` is leaked and never freed.
         unsafe {
-            if !log.is_null()
-                && !marker.is_null()
-                && !info.is_null()
-                && GetFileAttributesW(marker) != INVALID_FILE_ATTRIBUTES
-            {
+            if !log.is_null() && !armed.is_null() && !info.is_null() && authorized(&*armed) {
                 record(log, &*(*info).ExceptionRecord);
             }
             match previous() {
@@ -178,6 +187,32 @@ mod native {
                 None => EXCEPTION_CONTINUE_SEARCH,
             }
         }
+    }
+
+    fn authorized(armed: &Armed) -> bool {
+        // SAFETY: `marker` is NUL-terminated and the other arguments are constants.
+        let handle = unsafe {
+            CreateFileW(
+                armed.marker.as_ptr(),
+                FILE_GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                null(),
+                OPEN_EXISTING,
+                0,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        // SAFETY: `handle` is a new handle owned here.
+        let mut marker = unsafe { File::from_raw_handle(handle) };
+        let mut token = [0u8; 64];
+        let mut len = 0;
+        while let Ok(n @ 1..) = marker.read(&mut token[len..]) {
+            len += n;
+        }
+        token[..len] == *armed.token
     }
 
     unsafe fn record(log: RawHandle, exception: &EXCEPTION_RECORD) {
@@ -235,7 +270,11 @@ mod native {
 }
 
 #[cfg(not(windows))]
-pub(super) fn arm(_log: &std::fs::File, _marker: &std::path::Path) -> std::io::Result<()> {
+pub(super) fn arm(
+    _log: &std::fs::File,
+    _marker: &std::path::Path,
+    _token: &str,
+) -> std::io::Result<()> {
     Ok(())
 }
 
