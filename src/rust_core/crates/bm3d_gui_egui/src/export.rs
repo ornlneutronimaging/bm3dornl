@@ -101,8 +101,25 @@ impl ExportJob {
     pub fn start(request: SaveRequest, original: Volume3D, processed: Option<Volume3D>) -> Self {
         let (job, tx) = Self::channel(original.original_shape()[0]);
         let worker = job.progress.clone();
+        crate::diagnostics::info(format_args!(
+            "Save started format={:?} data={:?} shape={:?}",
+            request.format,
+            request.data_type,
+            original.original_shape()
+        ));
         std::thread::spawn(move || {
             let status = export(request, &original, processed.as_ref(), &worker);
+            crate::diagnostics::info(format_args!(
+                "Save {}",
+                match &status {
+                    Ok(ExportStatus::Saved(_)) => "completed",
+                    Ok(ExportStatus::Cancelled) => "cancelled",
+                    Ok(ExportStatus::Retained { .. }) => "completed with an error",
+                    Ok(ExportStatus::PermissionsNotSet { .. }) => "completed without permissions",
+                    Ok(ExportStatus::Conflict { .. }) => "completed under another name",
+                    Err(_) => "failed",
+                }
+            ));
             let _ = tx.send(status);
         });
         job

@@ -81,11 +81,16 @@ impl RegionDialog {
                 }
             },
             Phase::Filtering(job) => match job.poll(&self.source) {
-                Ok(Some(_)) if job.manager.cancel_requested() => self.phase = Phase::Editing,
+                Ok(Some(_)) if job.manager.cancel_requested() => {
+                    crate::diagnostics::info(format_args!("Region cancelled"));
+                    self.phase = Phase::Editing
+                }
                 Ok(Some((original, filtered))) => {
+                    crate::diagnostics::info(format_args!("Region completed"));
                     self.phase = Phase::Preview(Box::new(Preview::new(original, filtered)))
                 }
                 Ok(None) if *job.manager.state() == ProcessingState::Cancelled => {
+                    crate::diagnostics::info(format_args!("Region cancelled"));
                     self.phase = Phase::Editing
                 }
                 Ok(None) => (),

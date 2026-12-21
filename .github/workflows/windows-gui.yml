@@ -50,3 +50,7 @@ jobs:
       - name: Test BM4D
         working-directory: src/rust_core
         run: cargo test --locked --target x86_64-pc-windows-msvc -p bm3d_core --lib "bm4d::"
+
+      - name: Test native crash logging
+        working-directory: src/rust_core
+        run: cargo test --locked --target x86_64-pc-windows-msvc -p bm3d_gui_egui --bin bm3dornl-gui -- native_crash_ crash_line cpu_line

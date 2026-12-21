@@ -456,7 +456,7 @@ fn only_opted_in_process_writes_errors_and_reports() {
             for path in files {
                 assert_eq!(path.extension().unwrap(), "log");
                 let text = fs::read_to_string(path).unwrap();
-                assert_eq!(text.lines().count(), 2, "{text}");
+                assert_eq!(text.lines().count(), 3, "{text}");
             }
             continue;
         }
@@ -490,5 +490,137 @@ fn only_opted_in_process_writes_errors_and_reports() {
         } else {
             assert!(report.contains("Panic: diagnostic test panic"));
         }
+    }
+}
+
+#[test]
+fn cpu_line_lists_brand_cores_and_each_feature() {
+    let features = [("sse2", true), ("avx2", true), ("avx512f", false)];
+    assert_eq!(
+        cpu::format_line(Some("  Intel(R) Core(TM)\0 i9  "), 36, &features),
+        "CPU Intel(R) Core(TM) i9, 36 logical cores, +sse2 +avx2 -avx512f"
+    );
+    assert_eq!(
+        cpu::format_line(None, 0, &[]),
+        "CPU unknown, 0 logical cores,"
+    );
+    let long = cpu::format_line(Some(&"é".repeat(100)), 1, &[]);
+    assert_eq!(long, format!("CPU {}, 1 logical cores,", "?".repeat(64)));
+    let line = cpu::summary();
+    assert!(line.starts_with("CPU "), "{line}");
+    #[cfg(target_arch = "x86_64")]
+    assert!(line.contains(" +sse2"), "{line}");
+    #[cfg(target_arch = "aarch64")]
+    assert!(line.contains(" +neon"), "{line}");
+    assert!(header().lines().nth(1) == Some(line));
+}
+
+#[test]
+fn crash_line_names_code_module_offset_and_thread() {
+    let mut buf = [0; crash::LINE];
+    let len = crash::format_line(
+        &mut buf,
+        1766300000,
+        0xC000_001D,
+        Some(("bm3dornl-gui.exe", 0x1a2b3c)),
+        true,
+    );
+    assert_eq!(
+        std::str::from_utf8(&buf[..len]).unwrap(),
+        "1766300000 CRASH 0xC000001D illegal instruction in bm3dornl-gui.exe+0x1A2B3C thread=main\n"
+    );
+    for (code, name) in [
+        (0xC000_0005, "access violation"),
+        (0xC000_00FD, "stack overflow"),
+        (0xC000_0094, "integer divide by zero"),
+        (0x1234, "unknown exception"),
+    ] {
+        let len = crash::format_line(&mut buf, 1, code, None, false);
+        assert_eq!(
+            std::str::from_utf8(&buf[..len]).unwrap(),
+            format!("1 CRASH 0x{code:08X} {name} in unknown module thread=worker\n")
+        );
+    }
+    let long = "m".repeat(400);
+    let len = crash::format_line(
+        &mut buf,
+        u64::MAX,
+        0xC000_0005,
+        Some((&long, usize::MAX)),
+        false,
+    );
+    assert!(len <= crash::LINE);
+    assert_eq!(buf[len - 1], b'\n');
+}
+
+#[cfg(windows)]
+#[test]
+fn native_crash_process() {
+    let Some(root) = env::var_os("BM3D_TEST_CRASH_ROOT") else {
+        return;
+    };
+    install_at(root.into());
+    let settings = DIAGNOSTICS.get().unwrap();
+    let case = env::var("BM3D_TEST_CRASH_CASE").unwrap();
+    if case == "off" {
+        assert!(!crash::installed());
+    } else {
+        settings.set_enabled(true).unwrap();
+        assert!(crash::installed());
+    }
+    use windows_sys::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
+    // SAFETY: Hides the error dialog, then deliberately faults so the parent can read the log.
+    unsafe {
+        SetErrorMode(SEM_NOGPFAULTERRORBOX);
+        if case == "access" {
+            std::ptr::without_provenance_mut::<u8>(8).write_volatile(1);
+        }
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        std::arch::asm!("ud2");
+        #[cfg(target_arch = "aarch64")]
+        std::arch::asm!("udf #0");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn native_crash_is_logged_only_when_on() {
+    for (case, code, name) in [
+        ("illegal", 0xC000_001Du32, "illegal instruction"),
+        ("access", 0xC000_0005, "access violation"),
+        ("off", 0xC000_001D, ""),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("app");
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "diagnostics::tests::native_crash_process",
+                "--nocapture",
+            ])
+            .env("BM3D_TEST_CRASH_ROOT", &root)
+            .env("BM3D_TEST_CRASH_CASE", case)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code as i32), "{case}: {stderr}");
+        if case == "off" {
+            assert!(!root.exists());
+            continue;
+        }
+        let logs = fs::read_dir(root.join("logs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(logs.len(), 1);
+        let log = fs::read_to_string(&logs[0]).unwrap();
+        let line = log.lines().last().unwrap();
+        let crash = format!("CRASH 0x{code:08X} {name} in bm3dornl_gui-");
+        assert!(line.contains(&crash), "{log}");
+        assert!(
+            line.contains(".exe+0x") && line.ends_with(" thread=main"),
+            "{log}"
+        );
+        assert!(!log.contains('\\'), "{log}");
     }
 }

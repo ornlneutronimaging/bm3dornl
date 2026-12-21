@@ -11,6 +11,8 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod cpu;
+mod crash;
 #[cfg(test)]
 mod tests;
 
@@ -49,6 +51,7 @@ pub fn install() {
 }
 
 fn install_at(root: PathBuf) {
+    crash::set_main_thread();
     let diagnostics = DIAGNOSTICS.get_or_init(|| Diagnostics::load(root));
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
@@ -85,10 +88,11 @@ fn timestamp() -> u64 {
 
 fn header() -> String {
     format!(
-        "bm3dornl {} {} {}\n",
+        "bm3dornl {} {} {}\n{}\n",
         env!("CARGO_PKG_VERSION"),
         env::consts::OS,
-        env::consts::ARCH
+        env::consts::ARCH,
+        cpu::summary()
     )
 }
 
@@ -219,6 +223,7 @@ impl Diagnostics {
             self.start_session(token, "Diagnostics enabled");
         } else {
             *self.session.write().unwrap_or_else(|e| e.into_inner()) = None;
+            crash::disarm();
             if let Ok(mut log) = self.log.try_lock() {
                 *log = None;
             }
@@ -257,7 +262,10 @@ impl Diagnostics {
             return Ok(());
         };
         if log.is_none() {
-            *log = Some(self.new_file("gui", ".log")?.keep()?.0);
+            let file = self.new_file("gui", ".log")?.keep()?.0;
+            // A crash line is lost if the handle cannot be shared, but logging goes on.
+            let _ = crash::arm(&file, &self.marker());
+            *log = Some(file);
         }
         let file = log.as_mut().unwrap();
         let mut line = format!("{} {level} {message}\n", timestamp());
@@ -280,6 +288,7 @@ impl Diagnostics {
         }
         if let Err(error) = write_event(file, line.as_bytes()) {
             if file.set_len(start).is_err() || file.seek(SeekFrom::Start(start)).is_err() {
+                crash::disarm();
                 *log = None;
             }
             return Err(error);

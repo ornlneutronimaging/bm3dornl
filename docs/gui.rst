@@ -74,10 +74,13 @@ Reproduce the problem, then choose **Diagnostics** → **Open log folder**.
 - Linux uses ``$XDG_DATA_HOME/bm3dornl/logs`` or ``~/.local/share/bm3dornl/logs``.
 
 Each session writes a ``gui-*.log`` file (up to 1 MiB) with the version, OS,
-volume shape, processing settings and error summaries. A Rust panic also
+processor model, logical core count, detected instruction sets, volume shape,
+processing settings, save and region results and error summaries. A Rust panic also
 writes a ``crash-*.txt`` report with the source location and backtrace.
-Messages that could include private data are withheld. Native faults and
-abrupt termination may leave only the log.
+Messages that could include private data are withheld. On Windows, a native
+fault such as an illegal instruction or access violation adds a ``CRASH`` line
+with the exception code and the faulting module's file name and offset.
+Other abrupt terminations may leave only the log.
 
 The files contain no input paths or file contents. The app does not upload diagnostics.
 Review the files before sharing them. Choose **Off** to stop recording

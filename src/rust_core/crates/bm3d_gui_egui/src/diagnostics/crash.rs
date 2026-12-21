@@ -1,0 +1,246 @@
+#[cfg(windows)]
+pub(super) use native::{arm, disarm, set_main_thread};
+
+#[cfg(all(windows, test))]
+pub(super) use native::installed;
+
+/// Capacity of one crash line in bytes.
+#[cfg(any(windows, test))]
+pub(super) const LINE: usize = 192;
+
+#[cfg(any(windows, test))]
+fn name(code: u32) -> &'static str {
+    match code {
+        0xC000_0005 => "access violation",
+        0xC000_0006 => "in-page error",
+        0xC000_001D => "illegal instruction",
+        0xC000_0094 => "integer divide by zero",
+        0xC000_0096 => "privileged instruction",
+        0xC000_00FD => "stack overflow",
+        _ => "unknown exception",
+    }
+}
+
+#[cfg(any(windows, test))]
+struct Line<'a> {
+    bytes: &'a mut [u8],
+    len: usize,
+}
+
+#[cfg(any(windows, test))]
+impl std::fmt::Write for Line<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let end = self.len + text.len();
+        let target = self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?;
+        target.copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// Formats one newline-terminated crash line into `buf` without allocating.
+///
+/// # Arguments
+///
+/// * `module` - File name of the faulting module and the fault's offset into it.
+///
+/// # Returns
+///
+/// The number of bytes written.
+#[cfg(any(windows, test))]
+pub(super) fn format_line(
+    buf: &mut [u8; LINE],
+    time: u64,
+    code: u32,
+    module: Option<(&str, usize)>,
+    main_thread: bool,
+) -> usize {
+    use std::fmt::Write;
+    let mut line = Line {
+        bytes: &mut buf[..LINE - 1],
+        len: 0,
+    };
+    let _ = write!(line, "{time} CRASH 0x{code:08X} {}", name(code));
+    let _ = match module {
+        Some((file, offset)) if !file.is_empty() => write!(line, " in {file}+0x{offset:X}"),
+        _ => write!(line, " in unknown module"),
+    };
+    let _ = write!(
+        line,
+        " thread={}",
+        if main_thread { "main" } else { "worker" }
+    );
+    let len = line.len;
+    buf[len] = b'\n';
+    len + 1
+}
+
+#[cfg(windows)]
+mod native {
+    use super::{LINE, format_line};
+    use std::ffi::c_void;
+    use std::fs::File;
+    use std::io::{self, Write};
+    use std::mem::ManuallyDrop;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{FromRawHandle, IntoRawHandle, RawHandle};
+    use std::path::Path;
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+    use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, EXCEPTION_RECORD,
+        LPTOP_LEVEL_EXCEPTION_FILTER, SetUnhandledExceptionFilter,
+    };
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+
+    static LOG: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+    static MARKER: AtomicPtr<u16> = AtomicPtr::new(null_mut());
+    static PREVIOUS: AtomicUsize = AtomicUsize::new(0);
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
+    static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
+
+    pub fn set_main_thread() {
+        // SAFETY: No arguments.
+        MAIN_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    }
+
+    /// Installs the unhandled-exception filter that appends a crash line to `log`.
+    ///
+    /// The filter records nothing once `marker` is gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the log handle cannot be duplicated.
+    pub fn arm(log: &File, marker: &Path) -> io::Result<()> {
+        let handle = log.try_clone()?.into_raw_handle();
+        let wide: Box<[u16]> = marker.as_os_str().encode_wide().chain([0]).collect();
+        // Leaked because a running filter may still read the previous path.
+        MARKER.store(Box::leak(wide).as_mut_ptr(), Ordering::Release);
+        close(LOG.swap(handle, Ordering::AcqRel));
+        if !INSTALLED.swap(true, Ordering::AcqRel) {
+            // SAFETY: `filter` matches the required signature and touches only static state.
+            let previous = unsafe { SetUnhandledExceptionFilter(Some(filter)) };
+            PREVIOUS.store(previous.map_or(0, |f| f as usize), Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Restores the previous filter and closes the duplicated log handle.
+    pub fn disarm() {
+        if INSTALLED.swap(false, Ordering::AcqRel) {
+            // SAFETY: Restores the value `SetUnhandledExceptionFilter` returned in `arm`.
+            unsafe { SetUnhandledExceptionFilter(previous()) };
+        }
+        close(LOG.swap(null_mut(), Ordering::AcqRel));
+    }
+
+    #[cfg(test)]
+    pub fn installed() -> bool {
+        INSTALLED.load(Ordering::Acquire)
+    }
+
+    fn close(handle: RawHandle) {
+        if !handle.is_null() {
+            // SAFETY: `handle` came from `into_raw_handle` and was removed from `LOG`.
+            drop(unsafe { File::from_raw_handle(handle) });
+        }
+    }
+
+    fn previous() -> LPTOP_LEVEL_EXCEPTION_FILTER {
+        // SAFETY: `PREVIOUS` holds 0 or a filter function pointer, and `None` is 0.
+        unsafe {
+            std::mem::transmute::<usize, LPTOP_LEVEL_EXCEPTION_FILTER>(
+                PREVIOUS.load(Ordering::Acquire),
+            )
+        }
+    }
+
+    // Runs on the faulting thread, so it neither allocates nor locks.
+    unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
+        let log = LOG.load(Ordering::Acquire);
+        let marker = MARKER.load(Ordering::Acquire);
+        // SAFETY: Windows passes valid exception pointers; `marker` is a leaked NUL-terminated path.
+        unsafe {
+            if !log.is_null()
+                && !marker.is_null()
+                && !info.is_null()
+                && GetFileAttributesW(marker) != INVALID_FILE_ATTRIBUTES
+            {
+                record(log, &*(*info).ExceptionRecord);
+            }
+            match previous() {
+                Some(previous) => previous(info),
+                None => EXCEPTION_CONTINUE_SEARCH,
+            }
+        }
+    }
+
+    unsafe fn record(log: RawHandle, exception: &EXCEPTION_RECORD) {
+        let address = exception.ExceptionAddress as usize;
+        let mut base = null_mut();
+        let mut path = [0u16; 260];
+        let mut name = [0u8; 64];
+        let mut name_len = 0;
+        // SAFETY: The flags make the address argument a code address and leave the reference count alone.
+        let found = unsafe {
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                exception.ExceptionAddress as *const u16,
+                &mut base,
+            )
+        } != 0;
+        if found {
+            // SAFETY: The buffer size is passed with the buffer.
+            let len = unsafe { GetModuleFileNameW(base, path.as_mut_ptr(), path.len() as u32) };
+            let path = &path[..(len as usize).min(path.len())];
+            let file = path
+                .rsplit(|&c| c == u16::from(b'\\') || c == u16::from(b'/'))
+                .next()
+                .unwrap_or_default();
+            for (target, &c) in name.iter_mut().zip(file) {
+                *target = if (0x20..0x7f).contains(&c) {
+                    c as u8
+                } else {
+                    b'?'
+                };
+                name_len += 1;
+            }
+        }
+        let module = found.then(|| {
+            (
+                std::str::from_utf8(&name[..name_len]).unwrap_or_default(),
+                address.wrapping_sub(base as usize),
+            )
+        });
+        let mut line = [0u8; LINE];
+        // SAFETY: No arguments.
+        let main = unsafe { GetCurrentThreadId() } == MAIN_THREAD.load(Ordering::Relaxed);
+        let len = format_line(
+            &mut line,
+            super::super::timestamp(),
+            exception.ExceptionCode as u32,
+            module,
+            main,
+        );
+        // SAFETY: `log` stays open until `disarm` removes it; ManuallyDrop leaves it open.
+        let file = ManuallyDrop::new(unsafe { File::from_raw_handle(log) });
+        let _ = (&*file).write_all(&line[..len]);
+    }
+}
+
+#[cfg(not(windows))]
+pub(super) fn arm(_log: &std::fs::File, _marker: &std::path::Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(super) fn disarm() {}
+
+#[cfg(not(windows))]
+pub(super) fn set_main_thread() {}
