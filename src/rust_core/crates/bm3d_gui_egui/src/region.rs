@@ -143,12 +143,7 @@ impl RegionDialog {
         if p.volumetric {
             ui.label("BM4D uses the full volume's gray range at full resolution. With automatic sigma, it estimates noise from the selected region and its neighbors. Coarser scales also measure their gray range locally, so a preview can differ from a full run.");
             if let Ok(outer) = filter::context(&self.source, self.bounds, p) {
-                let (cfg, adaptation) = p.volume_options.resolve();
-                let scales = cfg.binned_levels(adaptation, outer.size()) + 1;
-                ui.label(format!(
-                    "Filtering context {:?} · {scales} scale(s)",
-                    outer.size()
-                ));
+                ui.label(context_label(p, outer.size()));
             }
         } else {
             ui.label("Complete planes are filtered for the selected slices, using the full plane range and scales.");
@@ -271,5 +266,16 @@ fn bar(ui: &mut egui::Ui, done: usize, total: usize, unit: &str) {
     ui.add(egui::ProgressBar::new(done as f32 / total as f32).animate(false));
 }
 
+/// Context size and scale count; accepted rounding filters one scale, so others are an upper bound.
+fn context_label(p: &Bm3dParameters, size: [usize; 3]) -> String {
+    let (cfg, adaptation) = p.volume_options.resolve();
+    let scales = cfg.binned_levels(adaptation, size) + 1;
+    let bound = if cfg.rounded_integers && cfg.sigma == 0.0 && scales > 1 {
+        "up to "
+    } else {
+        ""
+    };
+    format!("Filtering context {size:?} · {bound}{scales} scale(s)")
+}
 #[cfg(test)]
 mod tests;

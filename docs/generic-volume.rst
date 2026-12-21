@@ -68,7 +68,7 @@ seams in perpendicular views. Use Generic mode to filter a chosen plane.
    original volume.
 
 The CPU filter accepts sigma in the original data units and estimates it from
-the volume when omitted. The estimate follows changes of the noise level along
+the volume when omitted. The ordinary estimate follows changes of the noise level along
 axis 0 and across the volume, such as the higher noise inside a strongly
 attenuating sample in a CT reconstruction, and columns along axis 0 whose
 noise stands out, such as the rotation axis.
@@ -79,7 +79,8 @@ least 64 differences, so 87 planes give only 63. Below 88, BM4D still runs
 but skips the column map and its targeted correction. This limit concerns
 the input depth, independent of slab depth. Meeting it does not guarantee
 detection. The estimator also needs enough active in-plane blocks and
-evidence of excess noise. A positive manual sigma bypasses detection.
+evidence of excess noise. A positive manual sigma or an accepted
+``rounded_integers`` estimate bypasses detection.
 
 Column detection compares
 adjacent-plane differences with the local median in 16 × 16 neighborhoods.
@@ -102,10 +103,12 @@ For integers from 0 to 255 rounded from a smooth, noiseless volume, set
 ``rounded_integers=True`` in ``bm4d_denoise`` or
 ``bm3d_rust.estimate_noise_sigma_3d_rust``, or check **Rounded integer
 data** in the GUI. Automatic sigma then becomes the SD of unit-step rounding
-on the voxels off plateau levels and their neighbors. Real noise, rings,
-gradients, fractional plateaus or hidden structure make it read low, so
-leave the option off for measured data. Values that are not integers from
-0 to 255 keep the automatic estimate and raise a ``RuntimeWarning``.
+on the voxels off plateau levels and their neighbors, and BM4D filters one
+level without binning or column detection. Real noise, rings, gradients,
+fractional plateaus or hidden structure make it read low, so leave the
+option off for measured data. The integer check runs in working precision:
+a float64 value of 255.000001 becomes 255 in float32. Values that fail it
+keep the automatic estimate and raise a ``RuntimeWarning``.
 `docs/rounding-contract.md <https://github.com/ornlneutronimaging/bm3dornl/blob/next/docs/rounding-contract.md>`_
 defines the estimate.
 
@@ -126,7 +129,7 @@ The axial step preserves the mean at each pixel but can slightly overshoot
 at a boundary. Where excess noise covers most of the neighborhood,
 the spatial mean can also attenuate detail spanning several planes.
 
-With estimated sigma, the normal profile can filter a 2× binned volume
+With the ordinary estimate, the normal profile can filter a 2× binned volume
 first. This supplies scales of two voxels and above to reduce noise
 correlated beyond the search window. Each binning step requires at least
 32 voxels per input axis. The resulting volume must fit both stage cubes
@@ -177,8 +180,8 @@ It uses 90% of the strength-scaled noise SD or, if you supply a positive
 ``sigma``, 90% of that value. For example, with ``sigma=10`` the smoother
 filter uses 10 and the finer filter uses 9.
 
-With automatic estimation, both filters keep relative plane levels and
-use the binned guide to locate noisy columns. The smoother filter spares
+With the ordinary automatic estimate, both filters keep relative plane levels
+and use the binned guide to locate noisy columns. The smoother filter spares
 large deviations from the local mean in quiet patches. The finer filter
 can suppress even strong features inside a flagged column to avoid
 isolated specks. Check those regions as detail rises. Grain and differences

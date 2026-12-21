@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(outputs(&volume, true), outputs(&volume, false));
         let single = volume.mapv(|v| v as f32);
         assert_eq!(outputs(&single, true), outputs(&single, false));
-        // Accepted rounding filters one level, so the search window is not narrowed.
+        // Accepted rounding equals a supplied sigma in both engines: one level, no guide.
         let integers = volume.mapv(f64::round);
         let rounded = run(&integers, true);
         assert!(rounded.rounding);
@@ -349,7 +349,22 @@ mod tests {
             rounded.primary.unwrap().hard.search_window,
             config.hard.search_window
         );
-        let narrowed = config.adapted_for_noise(rounded.sigma, integers.dim(), false, adaptation);
-        assert!(narrowed.hard.search_window < config.hard.search_window);
+        let sigma = estimate_noise_sigma_3d_with(integers.view(), true).sigma;
+        assert_eq!(outputs(&integers, true), supplied(&integers, sigma));
+        let single = integers.mapv(|v| v as f32);
+        let sigma = estimate_noise_sigma_3d_with(single.view(), true).sigma;
+        assert_eq!(outputs(&single, true), supplied(&single, sigma));
+    }
+
+    fn supplied<F: Bm3dFloat + Default>(volume: &Array3<F>, sigma: F) -> [Array3<F>; 2] {
+        let options = Bm4dOptions::<F> {
+            sigma: Some(sigma),
+            ..Default::default()
+        };
+        let (config, adaptation) = options.resolve();
+        let streamed = bm4d_denoise_with_adaptation(volume.view(), &config, adaptation, None);
+        let reference =
+            bm4d_denoise_reference_with_adaptation(volume.view(), &config, adaptation, None);
+        [streamed.unwrap(), reference.unwrap()]
     }
 }

@@ -41,8 +41,9 @@ Check low-contrast structures for excessive smoothing.
        A positive ``sigma`` requires ``strength=1``.
    * - ``rounded_integers``
      - ``False``
-     - For smooth, noiseless data rounded to integers from 0 to 255 only:
-       automatic sigma becomes the rounding error at boundaries. It reads
+     - For smooth, noiseless data rounded to integers from 0 to 255 in
+       working precision only: automatic sigma becomes the rounding error at
+       boundaries. A float64 value of 255.000001 becomes 255 in float32. It reads
        low with real noise. Other values keep the automatic estimate with a
        ``RuntimeWarning``. A positive ``sigma`` overrides it.
    * - ``signal_range``

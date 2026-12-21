@@ -89,6 +89,30 @@ def test_bm4d_memory_warning_before_allocation(monkeypatch):
         np.testing.assert_array_equal(bm4d_denoise(x), x)
 
 
+def test_rounded_integers_reaches_the_memory_estimate():
+    import re
+
+    def needed(rounded):
+        message = bm3d_rust.bm4d_memory_warning(
+            (32, 4096, 4096),
+            "float64",
+            "normal",
+            1.0,
+            False,
+            3,
+            None,
+            1,
+            1,
+            None,
+            4,
+            1,
+            rounded,
+        )
+        return float(re.search(r"need ([0-9.]+) GiB", message).group(1))
+
+    assert needed(True) > needed(False)
+
+
 def test_bm4d_one_batch_warns_with_mapped_output(monkeypatch, tmp_path):
     x = np.arange(32**3, dtype=np.float32).reshape((32,) * 3)
     out = np.memmap(tmp_path / "out", mode="w+", dtype=x.dtype, shape=x.shape)

@@ -20,6 +20,7 @@ fn available_memory() -> Option<u64> {
 }
 
 #[pyfunction]
+#[pyo3(signature = (shape, precision, profile, detail, resident_output, step_size, sigma, available, slab_depth, search_window, cube_size, max_matches, rounded_integers=false))]
 fn bm4d_memory_warning(
     shape: [usize; 3],
     precision: &str,
@@ -33,6 +34,7 @@ fn bm4d_memory_warning(
     search_window: Option<usize>,
     cube_size: Option<usize>,
     max_matches: Option<usize>,
+    rounded_integers: bool,
 ) -> Option<String> {
     let profile = if profile == "modified" {
         Bm4dProfile::Modified
@@ -50,6 +52,7 @@ fn bm4d_memory_warning(
                 search_window,
                 cube_size,
                 max_matches,
+                rounded_integers,
                 ..Default::default()
             }
             .estimated_peak_bytes(shape, resident_output)

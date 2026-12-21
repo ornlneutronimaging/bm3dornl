@@ -207,7 +207,9 @@ Coarser scales also measure their gray range locally, so a preview can
 differ from a full run. BM4D aligns the box to the reference and binning
 grids and expands it to retain the full run's scales. This can require
 much of a small volume. The preview trims the extra voxels before display
-and export.
+and export. With **Rounded integer data**, a crop can pass or fail the
+integer check differently from the full volume, and the context shows an
+upper bound on scales because an accepted estimate filters one.
 
 The **Region preview** compares the cropped original, processed result and
 difference. **Save crop…** or Cmd+S (Ctrl+S) exports only the selection.
@@ -408,7 +410,8 @@ the run and region fields described in *Test a region*.
   Entering the recorded value manually selects a white noise model.
   The recorded ``sigma`` precedes strength and detail scaling. To repeat an
   estimated run, keep automatic estimation on and reuse the recorded
-  ``strength``.
+  ``strength``. To repeat a rounding run, also check **Rounded integer
+  data** and reuse the other recorded settings.
 * ``strength`` multiplies the estimated noise standard deviation and defaults
   to 1.
 * ``step_size`` is the spacing between reference cubes in voxels.

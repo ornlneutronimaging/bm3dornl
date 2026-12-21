@@ -324,7 +324,22 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
         if bytes > isize::MAX as u64 {
             return u64::MAX;
         }
-        stream_peak(&config, adaptation, [depth, rows, cols], threads)
+        let ordinary = stream_peak(&config, adaptation, [depth, rows, cols], threads);
+        if !config.rounded_integers || config.sigma != F::zero() {
+            return ordinary;
+        }
+        // Accepted rounding filters one level at the full search width; fallback is ordinary.
+        let single = Bm4dAdaptation {
+            binned_levels: 0,
+            ..adaptation
+        };
+        let accepted = stream_peak(&config, single, [depth, rows, cols], threads);
+        // The rounding scan holds four planes, a converted copy and their levels.
+        let plane = (rows as u64).saturating_mul(cols as u64);
+        let scan = plane
+            .saturating_mul(8 * size_of::<F>() as u64)
+            .saturating_add(plane.saturating_mul(7));
+        ordinary.max(accepted).max(scan)
     }
 
     /// Resolve the stage parameters and automatic noise policy.
@@ -377,6 +392,28 @@ mod tests {
         ));
         opts.sigma = Some(0.3);
         assert!(opts.resolve().0.validate().is_err());
+    }
+
+    #[test]
+    fn rounded_integers_budgets_the_unnarrowed_single_level() {
+        let mut options = Bm4dOptions::<f64> {
+            detail: 1.0,
+            slab_depth: Some(1),
+            cube_size: Some(4),
+            max_matches: Some(1),
+            ..Default::default()
+        };
+        let shape = [32, 4096, 4096];
+        let ordinary = options.peak_for_threads(shape, false, 1);
+        options.rounded_integers = true;
+        let rounded = options.peak_for_threads(shape, false, 1);
+        // Accepted rounding holds at least 10.125 GiB at search width 11.
+        assert!(rounded >= 10_871_635_968, "{rounded}");
+        assert!(rounded > ordinary);
+        options.sigma = Some(1.0);
+        let supplied = options.peak_for_threads(shape, false, 1);
+        options.rounded_integers = false;
+        assert_eq!(supplied, options.peak_for_threads(shape, false, 1));
     }
 
     #[test]

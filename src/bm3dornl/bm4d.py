@@ -133,9 +133,10 @@ def bm4d_denoise(
         of supplied sigma, strength, threshold and signal_range after rounding
         to that precision.
     rounded_integers : bool
-        For smooth, noiseless data rounded to integers 0 to 255 only: automatic
-        sigma becomes rounding error. Otherwise a RuntimeWarning keeps the
-        automatic estimate. It reads low with real noise.
+        For smooth, noiseless data rounded to integers 0 to 255 in working
+        precision only: automatic sigma becomes rounding error. Otherwise a
+        RuntimeWarning keeps the automatic estimate. It reads low with real
+        noise.
 
     Returns
     -------
@@ -256,6 +257,7 @@ def bm4d_denoise(
         geometry["search_window"],
         geometry["cube_size"],
         geometry["max_matches"],
+        rounded_integers,
     )
     if warning:
         warnings.warn(warning, RuntimeWarning, stacklevel=2)
