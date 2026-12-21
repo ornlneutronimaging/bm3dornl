@@ -73,7 +73,7 @@ pub(super) fn show(
         );
         ui.small("Auto sigma only. Lower values usually smooth less. Check the result above 1.");
         ui.checkbox(&mut options.rounded_integers, "Rounded integer data")
-            .on_hover_text("Integers rounded from a smooth, noiseless volume. Noise is taken as rounding error, which reads low on real noise.");
+            .on_hover_text("Smooth, noiseless data rounded to integers 0-255. Noise is taken as rounding error; noisy integers read low without warning.");
     });
     field(
         ui,

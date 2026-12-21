@@ -9,18 +9,18 @@ run record and output is the ordinary one.
 
 ## When to use it
 
-Use it only for smooth, noiseless data rounded to integers from 0 to 255.
-The caller asserts that premise. The data can show only part of it: every
-value must be a finite integer from 0 to 255 in a non-empty volume. The
-check runs in working precision, after Python converts the input to
-float32 or float64.
+Use it for smooth, noiseless data rounded to integers 0-255. The caller
+asserts that premise. The check tests only the working values: every value
+must be a finite integer from 0 to 255 in a non-empty volume, in working
+precision after Python converts the input to float32 or float64. Noisy
+integers can pass without warning and give a low estimate.
 
-When the check fails, the ordinary estimate is used and the reason is
-reported: `rounding_fallback` in Rust and in run information, a
-`RuntimeWarning` in Python, a note under **Last result** and in the region
-preview in the GUI, and a line in batch output. Filtering rejects empty or
-non-finite volumes before the option matters. A positive sigma overrides
-the request.
+With automatic sigma, finite values outside that integer grid trigger
+ordinary estimation and a reported reason: `rounding_fallback` in Rust and
+in run information, a `RuntimeWarning` in Python, a note under **Last
+result** and in the region preview in the GUI, and a line in batch output.
+Filtering rejects empty or non-finite volumes before the option matters. A
+positive sigma overrides the request without a fallback warning.
 
 ## Estimate
 
@@ -36,12 +36,13 @@ noise level, in the streaming and reference paths alike. Strength scales
 it, and the binned multiscale guide is skipped, as for a supplied sigma.
 Run information records `"rounded_integers": true` (1 in HDF5 attributes)
 and `"sigma_source": "rounding"`. A fallback filters exactly as without
-the option, binned guide included. To repeat a run, keep sigma automatic
-and set the option again.
+the option, binned guide included. To repeat a rounding run, keep sigma
+automatic and reuse the option and strength.
 
 ## When it reads wrong
 
-The estimate counts only rounding. Real noise, rings, stripes, gradients,
+The estimate counts only rounding, and noisy integers pass the check
+without warning. Real noise, rings, stripes, gradients,
 plateau levels that were not integers before rounding and structure finer
 than one level all add error it does not see, so it reads low. Small crops
 can read high: with too few constant cubes, no level counts as a plateau

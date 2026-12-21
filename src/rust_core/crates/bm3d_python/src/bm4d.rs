@@ -186,7 +186,8 @@ macro_rules! bm4d_bindings {
         /// # Arguments
         ///
         /// * `rounded_integers` - For smooth, noiseless data rounded to integers 0 to 255,
-        ///   return the rounding error; other values warn and get the ordinary estimate.
+        ///   return the rounding error. Noisy integers pass without warning and read low;
+        ///   finite values off that grid warn and get the ordinary estimate.
         #[pyfunction]
         #[pyo3(signature = (volume, *, rounded_integers=false))]
         fn $estimate(

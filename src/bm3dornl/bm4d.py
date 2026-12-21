@@ -133,23 +133,29 @@ def bm4d_denoise(
         of supplied sigma, strength, threshold and signal_range after rounding
         to that precision.
     rounded_integers : bool
-        For smooth, noiseless data rounded to integers 0 to 255 in working
-        precision only: automatic sigma becomes rounding error. Otherwise a
-        RuntimeWarning keeps the automatic estimate. It reads low with real
-        noise.
+        Use for smooth, noiseless data rounded to integers 0-255. Noisy
+        integers can pass without warning and give a low estimate. With
+        automatic sigma, finite values outside that integer grid in working
+        precision trigger a RuntimeWarning and ordinary estimation.
 
     Returns
     -------
     numpy.ndarray or tuple of (numpy.ndarray, dict)
         Denoised volume with the input shape and selected floating dtype.
-        Returns out itself when supplied. With return_info=True, returns
-        (volume, info) with settings, version, method, unscaled sigma in input units
-        and sigma_source (estimated, supplied or rounding), plus
-        rounded_integers and any rounding_fallback when requested.
+        Returns out itself when supplied.
+
+        With return_info=True, returns (volume, info) with settings, version,
+        method, unscaled sigma in input units and sigma_source (estimated,
+        supplied or rounding), plus rounded_integers and any rounding_fallback
+        when requested.
 
         Adaptive options use "auto" alongside effective full-resolution
         settings when filtering runs. To repeat an estimated run, leave
         sigma unset. Supplying the recorded SD selects white noise.
+
+        To repeat a rounding run, keep sigma automatic and reuse
+        rounded_integers and strength. A positive sigma overrides the
+        request without a fallback warning.
 
     Raises
     ------

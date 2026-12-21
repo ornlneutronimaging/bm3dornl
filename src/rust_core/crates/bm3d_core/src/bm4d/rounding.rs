@@ -20,14 +20,14 @@ pub struct NoiseEstimate<F> {
 
 /// Estimate noise SD, optionally as the rounding error of rounded integer data.
 ///
-/// With `rounded_integers`, values must be integers from 0 to 255 rounded from a smooth,
-/// noiseless volume. Real noise, rings, gradients, fractional plateaus or hidden structure
-/// make that estimate read low. Other volumes get the ordinary estimate and a fallback reason.
+/// Use `rounded_integers` for smooth, noiseless data rounded to integers 0 to 255. Noisy
+/// integers pass the check and read low. Values off that grid get the ordinary estimate
+/// and a fallback reason.
 ///
 /// # Arguments
 ///
 /// * `volume` - Volume in input units.
-/// * `rounded_integers` - Use the rounding estimate when the values allow it.
+/// * `rounded_integers` - Use the rounding estimate when the values are integers 0 to 255.
 ///
 /// # Returns
 ///

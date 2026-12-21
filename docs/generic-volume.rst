@@ -106,9 +106,11 @@ data** in the GUI. Automatic sigma then becomes the SD of unit-step rounding
 on the voxels off plateau levels and their neighbors, and BM4D filters one
 level without binning or column detection. Real noise, rings, gradients,
 fractional plateaus or hidden structure make it read low, so leave the
-option off for measured data. The integer check runs in working precision:
-a float64 value of 255.000001 becomes 255 in float32. Values that fail it
-keep the automatic estimate and raise a ``RuntimeWarning``.
+option off for measured data. The check tests only the working values, so
+noisy integers can pass without warning and give a low estimate. With
+automatic sigma, finite values outside that integer grid in working
+precision trigger a ``RuntimeWarning`` and ordinary estimation. A float64
+value of 255.000001 becomes 255 in float32.
 `docs/rounding-contract.md <https://github.com/ornlneutronimaging/bm3dornl/blob/next/docs/rounding-contract.md>`_
 defines the estimate.
 

@@ -171,9 +171,9 @@ BM4D for reconstructed volumes
 5. Check the box beside any numerical override you want to set.
    Sigma is in input units. **Reset BM4D defaults** clears overrides.
    With automatic sigma, **Rounded integer data** takes the noise as the
-   rounding error of integers rounded from a smooth, noiseless volume. It
-   reads low on real noise, so leave it off for measured data. A manual
-   sigma overrides it.
+   rounding error of smooth, noiseless data rounded to integers 0-255.
+   Noisy integers pass its check without warning and read low, so leave it
+   off for measured data. A manual sigma overrides it.
    The cube and search menus offer powers of two and odd widths respectively.
    If the cube edge is smaller than the default step of 3, check **Step**
    and choose a spacing that fits before processing. Hiding the controls
