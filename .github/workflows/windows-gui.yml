@@ -53,4 +53,4 @@ jobs:
 
       - name: Test native crash logging
         working-directory: src/rust_core
-        run: cargo test --locked --target x86_64-pc-windows-msvc -p bm3d_gui_egui --bin bm3dornl-gui -- crash_ cpu_line
+        run: cargo test --locked --target x86_64-pc-windows-msvc -p bm3d_gui_egui --bin bm3dornl-gui -- crash_ cpu_line --nocapture

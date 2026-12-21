@@ -701,6 +701,7 @@ fn native_crash_is_logged_only_when_on() {
             continue;
         };
         assert_eq!(records.len(), 1, "{case}: {records:?}");
+        println!("{}\n{}", cpu::summary(), records[0]);
         let (time, record) = records[0].split_once(" CRASH ").unwrap();
         assert!(time.parse::<u64>().is_ok());
         let place = record
