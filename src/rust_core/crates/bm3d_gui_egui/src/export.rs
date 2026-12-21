@@ -118,6 +118,7 @@ impl ExportJob {
                 Err(_) => "failed",
             };
             let _ = tx.send(status);
+            drop((original, processed));
             crate::diagnostics::info(format_args!("Save {outcome}"));
         });
         job

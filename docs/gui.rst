@@ -82,8 +82,8 @@ source location and backtrace. Messages that could include private data are with
 On Windows, the app tries to record a crash in the diagnostic log. If the log
 rotates during a crash, the crash entry may be lost even after it was written.
 An unhandled native fault such as an illegal instruction or access violation
-adds a ``CRASH`` line with the exception code and the faulting module's file
-name and offset. The line can be missing if the fault leaves the process unable
+adds a ``CRASH`` line with the exception code and, when available, the faulting
+module's file name and offset. The line can be missing if the fault leaves the process unable
 to write it, and other abrupt terminations may leave only the log.
 
 The files contain no input paths or file contents. The app does not upload diagnostics.

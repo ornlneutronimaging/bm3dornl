@@ -2,7 +2,7 @@
 pub(super) use native::{arm, armed_for, disarm, set_main_thread};
 
 #[cfg(all(windows, test))]
-pub(super) use native::{BEFORE_LOCK, BEFORE_WRITE, installed};
+pub(super) use native::{AFTER_CONSENT, BEFORE_LOCK, BEFORE_WRITE, installed};
 
 /// Capacity of one crash line in bytes.
 #[cfg(any(windows, test))]
@@ -205,9 +205,12 @@ mod native {
         }
     }
 
-    /// Test hooks run by the filter before it locks the marker and before it writes.
+    /// Test hooks run by the filter before it locks the marker, after it validates consent and
+    /// immediately before it writes.
     #[cfg(test)]
     pub static BEFORE_LOCK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+    #[cfg(test)]
+    pub static AFTER_CONSENT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
     #[cfg(test)]
     pub static BEFORE_WRITE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
@@ -259,7 +262,7 @@ mod native {
 
     /// Opens `path` without following a reparse point in its final component and reads its identity.
     fn open(path: &[u16], access: u32) -> Option<(File, BY_HANDLE_FILE_INFORMATION)> {
-        // SAFETY: `path` is NUL-terminated and the other arguments are constants.
+        // SAFETY: `path` is NUL-terminated and the other pointer arguments are null.
         let handle = unsafe {
             CreateFileW(
                 path.as_ptr(),
@@ -319,7 +322,14 @@ mod native {
                 Err(_) => return None,
             }
         }
-        (token[..len] == *armed.token).then_some(marker)
+        if token[..len] != *armed.token {
+            return None;
+        }
+        #[cfg(test)]
+        if let Some(hook) = AFTER_CONSENT.get() {
+            hook();
+        }
+        Some(marker)
     }
 
     unsafe fn record(log: *mut c_void, exception: &EXCEPTION_RECORD) {

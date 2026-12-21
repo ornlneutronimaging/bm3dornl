@@ -617,7 +617,7 @@ fn swap_marker() {
     fs::rename(copy, settings.marker()).unwrap();
 }
 
-/// Records whether an opt-out could lock the marker while the filter writes.
+/// Records whether an opt-out could lock the marker immediately before writing.
 #[cfg(windows)]
 fn probe_opt_out() {
     let settings = DIAGNOSTICS.get().unwrap();
@@ -629,6 +629,19 @@ fn probe_opt_out() {
         if busy { "busy" } else { "free" },
     )
     .unwrap();
+}
+
+/// Turns diagnostics off in this window while the filter holds the marker lock.
+#[cfg(windows)]
+fn local_off() {
+    let settings = DIAGNOSTICS.get().unwrap();
+    assert!(settings.set_enabled(false).is_err());
+    let state = if crash::installed() {
+        "published"
+    } else {
+        "unpublished"
+    };
+    fs::write(settings.root.join("probe"), state).unwrap();
 }
 
 #[cfg(windows)]
@@ -666,6 +679,9 @@ fn native_crash_process() {
     }
     if case == "locked" {
         crash::BEFORE_WRITE.set(probe_opt_out).unwrap();
+    }
+    if case == "revoked" {
+        crash::AFTER_CONSENT.set(local_off).unwrap();
     }
     if case == "stale" {
         let session = settings.session().unwrap();
@@ -709,6 +725,7 @@ fn native_crash_is_logged_only_when_on() {
         ("refused", 0xC000_001D, None),
         ("stale", 0xC000_001D, None),
         ("swapped", 0xC000_001D, None),
+        ("revoked", 0xC000_001D, None),
         ("locked", 0xC000_001D, Some("illegal instruction")),
     ] {
         let temp = tempfile::tempdir().unwrap();
@@ -732,6 +749,12 @@ fn native_crash_is_logged_only_when_on() {
         }
         if case == "locked" {
             assert_eq!(fs::read_to_string(root.join("probe")).unwrap(), "busy");
+        }
+        if case == "revoked" {
+            assert_eq!(
+                fs::read_to_string(root.join("probe")).unwrap(),
+                "unpublished"
+            );
         }
         let Some(name) = name else {
             assert!(records.is_empty(), "{case}: {records:?}");
