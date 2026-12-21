@@ -109,18 +109,16 @@ impl ExportJob {
         ));
         std::thread::spawn(move || {
             let status = export(request, &original, processed.as_ref(), &worker);
-            crate::diagnostics::info(format_args!(
-                "Save {}",
-                match &status {
-                    Ok(ExportStatus::Saved(_)) => "completed",
-                    Ok(ExportStatus::Cancelled) => "cancelled",
-                    Ok(ExportStatus::Retained { .. }) => "completed with an error",
-                    Ok(ExportStatus::PermissionsNotSet { .. }) => "completed without permissions",
-                    Ok(ExportStatus::Conflict { .. }) => "completed under another name",
-                    Err(_) => "failed",
-                }
-            ));
+            let outcome = match &status {
+                Ok(ExportStatus::Saved(_)) => "completed",
+                Ok(ExportStatus::Cancelled) => "cancelled",
+                Ok(ExportStatus::Retained { .. }) => "completed with an error",
+                Ok(ExportStatus::PermissionsNotSet { .. }) => "completed without permissions",
+                Ok(ExportStatus::Conflict { .. }) => "completed under another name",
+                Err(_) => "failed",
+            };
             let _ = tx.send(status);
+            crate::diagnostics::info(format_args!("Save {outcome}"));
         });
         job
     }

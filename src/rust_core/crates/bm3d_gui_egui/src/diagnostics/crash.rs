@@ -234,9 +234,13 @@ mod native {
         if !armed.is_null() && !info.is_null() && !IN_FILTER.swap(true, Ordering::AcqRel) {
             // SAFETY: Published records are never freed; Windows passes valid exception pointers.
             unsafe {
+                let record_ptr = armed;
                 let armed = &*armed;
                 // While this shared marker lock is held, an opt-out fails on contention.
-                if let Some(_marker) = authorized(armed) {
+                // A local Off unpublishes the record, which the second check sees.
+                if let Some(_marker) = authorized(armed)
+                    && ARMED.load(Ordering::Acquire) == record_ptr
+                {
                     #[cfg(test)]
                     if let Some(hook) = BEFORE_WRITE.get() {
                         hook();
