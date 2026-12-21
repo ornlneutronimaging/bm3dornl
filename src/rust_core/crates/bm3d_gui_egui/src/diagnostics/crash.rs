@@ -2,7 +2,7 @@
 pub(super) use native::{arm, armed_for, disarm, set_main_thread};
 
 #[cfg(all(windows, test))]
-pub(super) use native::installed;
+pub(super) use native::{BEFORE_LOCK, BEFORE_WRITE, installed};
 
 /// Capacity of one crash line in bytes.
 #[cfg(any(windows, test))]
@@ -205,6 +205,12 @@ mod native {
         }
     }
 
+    /// Test hooks run by the filter before it locks the marker and before it writes.
+    #[cfg(test)]
+    pub static BEFORE_LOCK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+    #[cfg(test)]
+    pub static BEFORE_WRITE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
     #[cfg(test)]
     pub fn installed() -> bool {
         INSTALLED.load(Ordering::Acquire)
@@ -229,8 +235,12 @@ mod native {
             // SAFETY: Published records are never freed; Windows passes valid exception pointers.
             unsafe {
                 let armed = &*armed;
-                // The shared marker lock makes a concurrent opt-out wait or fail.
+                // While this shared marker lock is held, an opt-out fails on contention.
                 if let Some(_marker) = authorized(armed) {
+                    #[cfg(test)]
+                    if let Some(hook) = BEFORE_WRITE.get() {
+                        hook();
+                    }
                     record(armed.log, &*(*info).ExceptionRecord);
                 }
             }
@@ -243,7 +253,7 @@ mod native {
         }
     }
 
-    /// Opens `path` without following reparse points and reads its identity.
+    /// Opens `path` without following a reparse point in its final component and reads its identity.
     fn open(path: &[u16], access: u32) -> Option<(File, BY_HANDLE_FILE_INFORMATION)> {
         // SAFETY: `path` is NUL-terminated and the other arguments are constants.
         let handle = unsafe {
@@ -269,11 +279,18 @@ mod native {
 
     /// Locks the marker for shared use if it is a regular file whose whole content is the armed token.
     ///
-    /// The path must still name the locked file, so a marker removed before the lock is refused.
+    /// The path must still name the locked file, so a marker replaced before the lock is refused.
+    /// The reparse check covers only the final path component.
     fn authorized(armed: &Armed) -> Option<File> {
         let (mut marker, info) = open(&armed.marker, FILE_GENERIC_READ)?;
         if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
-            || marker.try_lock_shared().is_err()
+            || {
+                #[cfg(test)]
+                if let Some(hook) = BEFORE_LOCK.get() {
+                    hook();
+                }
+                marker.try_lock_shared().is_err()
+            }
         {
             return None;
         }

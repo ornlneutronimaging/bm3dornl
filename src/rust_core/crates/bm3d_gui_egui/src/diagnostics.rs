@@ -267,7 +267,7 @@ impl Diagnostics {
         }
         let file = log.as_mut().unwrap();
         if opened || !crash::armed_for(&session) {
-            // A crash line is lost if the handle cannot be shared, but logging goes on.
+            // If arming fails, logging goes on and later appends retry.
             let _ = crash::arm(file, &self.marker(), &session, || self.current(&session));
         }
         let mut line = format!("{} {level} {message}\n", timestamp());

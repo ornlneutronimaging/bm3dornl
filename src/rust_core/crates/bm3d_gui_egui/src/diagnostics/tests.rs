@@ -498,14 +498,17 @@ fn cpu_line_lists_brand_cores_and_each_feature() {
     let features = [("sse2", true), ("avx2", true), ("avx512f", false)];
     assert_eq!(
         cpu::format_line(Some("  Intel(R) Core(TM)\0 i9 w/ C:\\x  "), 36, &features),
-        "CPU Intel(R) Core(TM) i9 w? C:?x, 36 logical cores, +sse2 +avx2 -avx512f"
+        "CPU Intel(R) Core(TM) i9 w? C:?x, estimated parallelism 36, +sse2 +avx2 -avx512f"
     );
     assert_eq!(
         cpu::format_line(None, 0, &[]),
-        "CPU unknown, 0 logical cores,"
+        "CPU unknown, estimated parallelism 0,"
     );
     let long = cpu::format_line(Some(&"é".repeat(100)), 1, &[]);
-    assert_eq!(long, format!("CPU {}, 1 logical cores,", "?".repeat(64)));
+    assert_eq!(
+        long,
+        format!("CPU {}, estimated parallelism 1,", "?".repeat(64))
+    );
     let line = cpu::summary();
     assert!(line.starts_with("CPU "), "{line}");
     #[cfg(target_arch = "x86_64")]
@@ -605,6 +608,29 @@ fn run_crash_child(root: &std::path::Path, case: &str) -> std::process::ExitStat
     }
 }
 
+/// Replaces the marker with a new file holding the same token.
+#[cfg(windows)]
+fn swap_marker() {
+    let settings = DIAGNOSTICS.get().unwrap();
+    let copy = settings.root.join("copy");
+    fs::copy(settings.marker(), &copy).unwrap();
+    fs::rename(copy, settings.marker()).unwrap();
+}
+
+/// Records whether an opt-out could lock the marker while the filter writes.
+#[cfg(windows)]
+fn probe_opt_out() {
+    let settings = DIAGNOSTICS.get().unwrap();
+    let busy = settings
+        .lock_for_opt_out(&settings.shared_token().unwrap())
+        .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock);
+    fs::write(
+        settings.root.join("probe"),
+        if busy { "busy" } else { "free" },
+    )
+    .unwrap();
+}
+
 #[cfg(windows)]
 #[test]
 fn native_crash_process() {
@@ -634,6 +660,12 @@ fn native_crash_process() {
         let token = settings.shared_token().unwrap();
         settings.start_session(token.clone(), "Diagnostics enabled in this window");
         assert!(crash::armed_for(&token));
+    }
+    if case == "swapped" {
+        crash::BEFORE_LOCK.set(swap_marker).unwrap();
+    }
+    if case == "locked" {
+        crash::BEFORE_WRITE.set(probe_opt_out).unwrap();
     }
     if case == "stale" {
         let session = settings.session().unwrap();
@@ -676,6 +708,8 @@ fn native_crash_is_logged_only_when_on() {
         ("off", 0xC000_001D, None),
         ("refused", 0xC000_001D, None),
         ("stale", 0xC000_001D, None),
+        ("swapped", 0xC000_001D, None),
+        ("locked", 0xC000_001D, Some("illegal instruction")),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("app");
@@ -695,6 +729,9 @@ fn native_crash_is_logged_only_when_on() {
                     .filter(|line| line.contains(" CRASH "))
                     .map(str::to_owned),
             );
+        }
+        if case == "locked" {
+            assert_eq!(fs::read_to_string(root.join("probe")).unwrap(), "busy");
         }
         let Some(name) = name else {
             assert!(records.is_empty(), "{case}: {records:?}");

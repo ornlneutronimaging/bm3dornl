@@ -4,15 +4,19 @@ use std::sync::OnceLock;
 pub(super) fn summary() -> &'static str {
     static LINE: OnceLock<String> = OnceLock::new();
     LINE.get_or_init(|| {
-        let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
-        format_line(brand().as_deref(), cores, &features())
+        let parallelism = std::thread::available_parallelism().map_or(0, |n| n.get());
+        format_line(brand().as_deref(), parallelism, &features())
     })
 }
 
-/// Formats the processor brand, logical core count and detected instruction sets.
+/// Formats the processor model when available, the estimated parallelism and detected instruction sets.
 ///
 /// Characters outside printable ASCII and path separators in `brand` become `?`.
-pub(super) fn format_line(brand: Option<&str>, cores: usize, features: &[(&str, bool)]) -> String {
+pub(super) fn format_line(
+    brand: Option<&str>,
+    parallelism: usize,
+    features: &[(&str, bool)],
+) -> String {
     let brand = brand
         .unwrap_or_default()
         .split(|c: char| c.is_ascii_whitespace() || c == '\0')
@@ -25,7 +29,7 @@ pub(super) fn format_line(brand: Option<&str>, cores: usize, features: &[(&str, 
     } else {
         &brand[..brand.len().min(64)]
     };
-    let mut line = format!("CPU {brand}, {cores} logical cores,");
+    let mut line = format!("CPU {brand}, estimated parallelism {parallelism},");
     for (name, present) in features {
         line.push_str(if *present { " +" } else { " -" });
         line.push_str(name);
