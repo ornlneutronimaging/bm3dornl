@@ -569,7 +569,7 @@ fn native_crash_process() {
         assert!(crash::installed());
     }
     use windows_sys::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
-    // SAFETY: Hides the error dialog, then deliberately faults so the parent can read the log.
+    // SAFETY: Both faults are intended; the parent test reads the resulting log line.
     unsafe {
         SetErrorMode(SEM_NOGPFAULTERRORBOX);
         if case == "access" {

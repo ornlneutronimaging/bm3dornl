@@ -146,7 +146,7 @@ mod native {
 
     fn close(handle: RawHandle) {
         if !handle.is_null() {
-            // SAFETY: `handle` came from `into_raw_handle` and was removed from `LOG`.
+            // SAFETY: `handle` is owned and no longer reachable through `LOG`.
             drop(unsafe { File::from_raw_handle(handle) });
         }
     }
@@ -228,7 +228,7 @@ mod native {
             module,
             main,
         );
-        // SAFETY: `log` stays open until `disarm` removes it; ManuallyDrop leaves it open.
+        // SAFETY: `log` is open while in `LOG`, and ManuallyDrop never closes it.
         let file = ManuallyDrop::new(unsafe { File::from_raw_handle(log) });
         let _ = (&*file).write_all(&line[..len]);
     }
