@@ -10,6 +10,7 @@ use super::{
     matching::{MatchContext, Origin, group_origins},
     noise::{MIN_PLANE_BLOCKS, NoiseProfile, SpatialNoiseField},
     pyramid::{MIN_PYRAMID_EDGE, bin2, coarse_residual, upsample2},
+    rounding::rounding_sigma,
     transforms::{dct, haar, kaiser_window_3d, transform},
 };
 
@@ -128,22 +129,32 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
             .as_standard_layout()
             .into_owned())
     };
-    let mut noise = if config.sigma == F::zero() {
-        NoiseProfile::estimate_streaming(
-            noisy.dim(),
-            config.slab_depth.min(depth),
-            config.hard.cube_size,
-            config.wiener.cube_size,
-            &mut read_slice,
-        )?
+    let rounding = if config.sigma == F::zero() && config.rounded_integers {
+        let mut read =
+            |planes: std::ops::Range<usize>| Ok(volume.slice(s![planes, .., ..]).to_owned());
+        rounding_sigma(volume.dim(), &mut read)?
+            .ok()
+            .map(F::from_f64_c)
     } else {
-        NoiseProfile::white(
-            depth,
-            config.sigma / range,
-            config.hard.cube_size,
-            config.wiener.cube_size,
-        )
+        None
     };
+    let mut noise =
+        if let Some(sigma) = rounding.or((config.sigma > F::zero()).then_some(config.sigma)) {
+            NoiseProfile::white(
+                depth,
+                sigma / range,
+                config.hard.cube_size,
+                config.wiener.cube_size,
+            )
+        } else {
+            NoiseProfile::estimate_streaming(
+                noisy.dim(),
+                config.slab_depth.min(depth),
+                config.hard.cube_size,
+                config.wiener.cube_size,
+                &mut read_slice,
+            )?
+        };
     check_nonnegative(noise.sigma_global, "normalized sigma")?;
     if noise.sigma_global == F::zero() {
         return identity(volume, total, progress);
@@ -159,12 +170,14 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
     let adapt_wiener = adaptation.adapt_wiener_match_threshold;
 
     let mut columns = None;
-    let coarse = if multiscale_applies(config, adaptation, noisy.dim()) {
+    let coarse = if rounding.is_none() && multiscale_applies(config, adaptation, noisy.dim()) {
         let waiting = |_: usize, _: usize| report_progress(progress, 0, total);
         let binned = bin2(noisy.view()).mapv_into(|value| value * range + origin);
         let coarser = adaptation.for_binned_level();
+        // The binned guide is not rounded data, so it always uses the ordinary estimate.
         let guide = Bm4dConfig {
             detail: 0.0,
+            rounded_integers: false,
             ..*config
         };
         let coarse = denoise_with(binned.view(), &guide, coarser, Some(&waiting), stage)?;

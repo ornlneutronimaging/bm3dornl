@@ -60,7 +60,6 @@ pub(super) fn show(
     let automatic = options.sigma.unwrap_or_default() == 0.0;
     if !automatic {
         options.strength = None;
-        options.rounded_integers = false;
     }
     ui.add_enabled_ui(automatic, |ui| {
         field(
@@ -685,7 +684,7 @@ mod tests {
     }
 
     #[test]
-    fn rounded_integer_checkbox_sets_the_option_for_automatic_sigma() {
+    fn rounded_integer_checkbox_sets_the_option_and_survives_manual_sigma() {
         let mut app = crate::App::default();
         app.setup_volume(crate::Volume3D::from_input(Array3::zeros((5, 5, 5))));
         app.bm3d_params.volumetric = true;
@@ -718,7 +717,7 @@ mod tests {
         assert!(app.bm3d_params.volume_options.rounded_integers);
         app.bm3d_params.volume_options.sigma = Some(3.0);
         frame(&mut app, vec![]);
-        assert!(!app.bm3d_params.volume_options.rounded_integers);
+        assert!(app.bm3d_params.volume_options.rounded_integers);
     }
 
     #[test]

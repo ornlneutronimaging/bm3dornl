@@ -136,6 +136,13 @@ fn process(
     let source = plan.load(s, use_region, cancel)?;
     let selected = if use_region { s.region } else { None };
     let (original, result) = filter(&source, p, selected, cancel)?;
+    if let Some(reason) = result
+        .run_info
+        .as_ref()
+        .and_then(|i| i["rounding_fallback"].as_str())
+    {
+        progress!("Rounded integer data not applied: {reason}");
+    }
     stop(cancel)?;
     progress!("Writing {}", plan.output.display());
     let export = ExportJob::start(request, original, Some(result));

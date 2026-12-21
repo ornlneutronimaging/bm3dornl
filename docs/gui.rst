@@ -172,7 +172,8 @@ BM4D for reconstructed volumes
    Sigma is in input units. **Reset BM4D defaults** clears overrides.
    With automatic sigma, **Rounded integer data** takes the noise as the
    rounding error of integers rounded from a smooth, noiseless volume. It
-   reads low on real noise, so leave it off for measured data.
+   reads low on real noise, so leave it off for measured data. A manual
+   sigma overrides it.
    The cube and search menus offer powers of two and odd widths respectively.
    If the cube edge is smaller than the default step of 3, check **Step**
    and choose a spacing that fits before processing. Hiding the controls
@@ -400,7 +401,9 @@ the run and region fields described in *Test a region*.
 * ``profile`` selects the ``normal`` or ``modified`` stage defaults. ``detail``
   is the slider value from 0 to 1.
 * ``sigma`` is the global noise standard deviation in ``sigma_units``
-  (``input intensity``). ``sigma_source`` is ``estimated`` or ``supplied``.
+  (``input intensity``). ``sigma_source`` is ``estimated``, ``supplied`` or
+  ``rounding``. With **Rounded integer data**, ``rounded_integers`` is 1 and
+  ``rounding_fallback`` gives the reason when the option could not apply.
   Entering the recorded value manually selects a white noise model.
   The recorded ``sigma`` precedes strength and detail scaling. To repeat an
   estimated run, keep automatic estimation on and reuse the recorded

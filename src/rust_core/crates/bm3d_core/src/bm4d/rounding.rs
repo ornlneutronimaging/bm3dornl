@@ -145,7 +145,10 @@ pub(crate) fn rounding_sigma<F: Bm3dFloat>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bm4d::{Bm4dOptions, Bm4dRun, bm4d_denoise_streaming_with_info};
+    use crate::bm4d::{
+        Bm4dOptions, Bm4dRun, bm4d_denoise_reference_with_adaptation,
+        bm4d_denoise_streaming_with_info, bm4d_denoise_with_adaptation,
+    };
     use ndarray::{Array3, Axis};
 
     // Separable Gaussian blur of SD `sigma`, truncated at four SD, edge values repeated.
@@ -279,5 +282,64 @@ mod tests {
         let passed = run(&constant, true);
         assert!(passed.rounding);
         assert_eq!(passed.sigma, expected);
+    }
+
+    fn outputs<F: Bm3dFloat + Default>(
+        volume: &Array3<F>,
+        rounded_integers: bool,
+    ) -> [Array3<F>; 2] {
+        let options = Bm4dOptions::<F> {
+            rounded_integers,
+            ..Default::default()
+        };
+        let (config, adaptation) = options.resolve();
+        let streamed = bm4d_denoise_with_adaptation(volume.view(), &config, adaptation, None);
+        let reference =
+            bm4d_denoise_reference_with_adaptation(volume.view(), &config, adaptation, None);
+        [streamed.unwrap(), reference.unwrap()]
+    }
+
+    #[test]
+    fn reference_and_streaming_apply_the_option_alike() {
+        // Each level fills four 4x4x4 cubes, too few for a plateau, so every voxel counts.
+        let volume = Array3::from_shape_fn((8, 8, 8), |(_, _, x)| if x < 4 { 1.0 } else { 2.0 });
+        let estimate = estimate_noise_sigma_3d_with(volume.view(), true);
+        assert_eq!(estimate.sigma, (1.0_f64 / 12.0).sqrt());
+        assert_eq!(estimate_noise_sigma_3d(volume.view()), 0.0);
+        let [streamed, reference] = outputs(&volume, true);
+        assert!(
+            streamed
+                .iter()
+                .zip(&reference)
+                .all(|(a, b)| (a - b).abs() < 1e-6)
+        );
+        assert_ne!(streamed, volume);
+        assert_eq!(outputs(&volume, false), [volume.clone(), volume.clone()]);
+        let shifted = &volume + 0.5;
+        assert_eq!(outputs(&shifted, true), outputs(&shifted, false));
+    }
+
+    #[test]
+    #[ignore = "multiscale volume; run with --ignored"]
+    fn fallback_keeps_the_default_binned_guide() {
+        // Fractional pairs cancel in each 2x2x2 bin, so the binned guide holds integers.
+        let volume = Array3::from_shape_fn((32, 128, 128), |(z, y, x)| {
+            let level = if z < 8 && y < 8 && x < 8 { 2.0 } else { 1.0 };
+            let pair = match (z % 4, y % 4, x % 4) {
+                (1, 1, 0) => 0.5,
+                (1, 1, 1) => -0.5,
+                _ => 0.0,
+            };
+            level + pair
+        });
+        let (config, adaptation) = Bm4dOptions::<f64>::default().resolve();
+        assert!(crate::bm4d::reference::multiscale_applies(
+            &config,
+            adaptation,
+            volume.dim()
+        ));
+        assert_eq!(outputs(&volume, true), outputs(&volume, false));
+        let single = volume.mapv(|v| v as f32);
+        assert_eq!(outputs(&single, true), outputs(&single, false));
     }
 }

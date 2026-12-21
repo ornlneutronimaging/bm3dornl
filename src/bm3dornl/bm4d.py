@@ -133,10 +133,9 @@ def bm4d_denoise(
         of supplied sigma, strength, threshold and signal_range after rounding
         to that precision.
     rounded_integers : bool
-        With automatic sigma, take the noise as the rounding error of integers
-        from 0 to 255 rounded from a smooth, noiseless volume. Real noise,
-        rings, gradients, fractional plateaus or hidden structure make it read
-        low. Other values use the automatic estimate with a RuntimeWarning.
+        For smooth, noiseless data rounded to integers 0 to 255 only: automatic
+        sigma becomes rounding error. Otherwise a RuntimeWarning keeps the
+        automatic estimate. It reads low with real noise.
 
     Returns
     -------
@@ -144,9 +143,8 @@ def bm4d_denoise(
         Denoised volume with the input shape and selected floating dtype.
         Returns out itself when supplied. With return_info=True, returns
         (volume, info) with settings, version, method, unscaled sigma in input units
-        and sigma_source (estimated, supplied or rounding). With
-        rounded_integers=True, info also holds rounded_integers and, when the
-        values did not allow it, rounding_fallback.
+        and sigma_source (estimated, supplied or rounding), plus
+        rounded_integers and any rounding_fallback when requested.
 
         Adaptive options use "auto" alongside effective full-resolution
         settings when filtering runs. To repeat an estimated run, leave

@@ -282,7 +282,8 @@ fn write_attributes(
 ) -> hdf5_metno::Result<()> {
     use hdf5_metno::types::VarLenUnicode;
     for (name, value) in info.as_object().ok_or("Expected BM4D settings")? {
-        if let Some(n) = value.as_u64() {
+        // HDF5 attributes store booleans as 0 or 1.
+        if let Some(n) = value.as_u64().or(value.as_bool().map(u64::from)) {
             dataset
                 .new_attr::<u64>()
                 .create(name.as_str())?

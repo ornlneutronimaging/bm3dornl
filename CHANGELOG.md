@@ -6,15 +6,18 @@
 
 - Adjust BM4D smoothing with `strength` in Python or **Strength** in GUI
   Expert mode while keeping automatic noise estimation. The default is 1.
-- Opt in to a rounding noise model for integer data with
-  `rounded_integers=True` in `bm4d_denoise` and
-  `bm3d_rust.estimate_noise_sigma_3d_rust`, `Bm4dOptions::rounded_integers`
-  and `estimate_noise_sigma_3d_with` in Rust, or **Rounded integer data** in
-  GUI Expert mode. Use it only for integers from 0 to 255 rounded from a
-  smooth, noiseless volume: automatic sigma then becomes the rounding
-  error at boundaries. Real noise, rings, gradients, fractional plateaus
-  or hidden structure make it read low. Other values keep the automatic
-  estimate with a warning. Results without the option are unchanged.
+- Opt in to a rounding noise model with `rounded_integers=True` in
+  `bm4d_denoise` and `bm3d_rust.estimate_noise_sigma_3d_rust`,
+  `Bm4dOptions::rounded_integers` and `estimate_noise_sigma_3d_with` in
+  Rust, or **Rounded integer data** in GUI Expert mode. Use it only for
+  smooth, noiseless data rounded to integers from 0 to 255: automatic sigma
+  then becomes the rounding error of boundary voxels and their plateau
+  neighbors. Real noise, rings or gradients make it read low, and small
+  crops can make it read high. Values that are not integers from 0 to 255
+  in working precision keep the automatic estimate with a warning, and
+  filtering still rejects empty or non-finite volumes. A positive sigma
+  overrides the option. To repeat a run, keep sigma automatic and set the
+  option. Results without the option are unchanged.
 - Save and load versioned TOML settings in the GUI or run the same filters over many inputs with `--batch`, `--dry-run` and optional `--use-region`.
 - **Test region** lets you choose a box on three mean projections, compare a filtered preview and save the crop with its input coordinates.
 - The GUI can adjust Original and Processed contrast separately, save float TIFF slices with their original names, and orient TIFF input with `--detector`.
@@ -27,6 +30,10 @@
   from walls alongside unstriped controls, retaining the 3.5 default (#116).
 
 ### Changed
+
+- Rust: `Bm4dOptions`, `Bm4dConfig` and `Bm4dRun` have new public fields
+  (`rounded_integers`, `rounding`, `rounding_fallback`). Exhaustive struct
+  literals and patterns must add them or use `..`.
 
 - BM4D runs about 8 to 9% faster with the same output (#223).
 - BM4D frees each slab before combining scales, lowering peak memory by up

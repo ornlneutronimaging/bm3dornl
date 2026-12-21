@@ -180,8 +180,10 @@ macro_rules! bm4d_bindings {
         /// look like real inclusions. A zero estimate leaves them unfiltered. Supply
         /// a positive sigma in input units when denoising such volumes.
         ///
-        /// rounded_integers=True estimates the rounding error of integers from 0 to 255
-        /// rounded from a smooth, noiseless volume, and warns when values do not allow it.
+        /// # Arguments
+        ///
+        /// * `rounded_integers` - For smooth, noiseless data rounded to integers 0 to 255,
+        ///   return the rounding error; other values warn and get the ordinary estimate.
         #[pyfunction]
         #[pyo3(signature = (volume, *, rounded_integers=false))]
         fn $estimate(

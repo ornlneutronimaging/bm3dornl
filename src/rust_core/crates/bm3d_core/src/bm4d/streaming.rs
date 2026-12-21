@@ -296,7 +296,7 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
     let coarse_count = std::cell::Cell::new(0);
     let mut columns = None;
     let mut fine_columns = None;
-    let mut recomposer = if multiscale_applies(config, adaptation, shape) {
+    let mut recomposer = if rounding.is_none() && multiscale_applies(config, adaptation, shape) {
         let even = depth / 2 * 2;
         let chunk = (slab_depth / 2).max(1) * 2;
         let mut binned = Array3::zeros((depth / 2, rows / 2, cols / 2));
@@ -313,8 +313,10 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
             report_progress(progress, done, total + count)
         };
         let coarser = adaptation.for_binned_level();
+        // The binned guide is not rounded data, so it always uses the ordinary estimate.
         let guide = Bm4dConfig {
             detail: 0.0,
+            rounded_integers: false,
             ..*config
         };
         let coarse =
