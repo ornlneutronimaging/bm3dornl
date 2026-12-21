@@ -109,9 +109,10 @@ mod native {
     use super::{LINE, format_line};
     use std::ffi::c_void;
     use std::fs::File;
-    use std::io::{self, Read, Write};
+    use std::io::{self, Read};
     use std::mem::ManuallyDrop;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::FileExt;
     use std::os::windows::io::{FromRawHandle, IntoRawHandle};
     use std::path::Path;
     use std::ptr::{null, null_mut};
@@ -228,7 +229,8 @@ mod native {
             // SAFETY: Published records are never freed; Windows passes valid exception pointers.
             unsafe {
                 let armed = &*armed;
-                if authorized(armed) {
+                // The shared marker lock makes a concurrent opt-out wait or fail.
+                if let Some(_marker) = authorized(armed) {
                     record(armed.log, &*(*info).ExceptionRecord);
                 }
             }
@@ -241,8 +243,8 @@ mod native {
         }
     }
 
-    /// Whether the marker is a regular file whose whole content is the armed token.
-    fn authorized(armed: &Armed) -> bool {
+    /// Locks the marker for shared use if it is a regular file whose whole content is the armed token.
+    fn authorized(armed: &Armed) -> Option<File> {
         // SAFETY: `marker` is NUL-terminated and the other arguments are constants.
         let handle = unsafe {
             CreateFileW(
@@ -256,7 +258,7 @@ mod native {
             )
         };
         if handle == INVALID_HANDLE_VALUE {
-            return false;
+            return None;
         }
         // SAFETY: `handle` is a new handle owned here.
         let mut marker = unsafe { File::from_raw_handle(handle) };
@@ -265,8 +267,9 @@ mod native {
         if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0
             || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
                 != 0
+            || marker.try_lock_shared().is_err()
         {
-            return false;
+            return None;
         }
         let mut token = [0u8; 64];
         let mut len = 0;
@@ -274,10 +277,10 @@ mod native {
             match marker.read(&mut token[len..]) {
                 Ok(0) => break,
                 Ok(n) => len += n,
-                Err(_) => return false,
+                Err(_) => return None,
             }
         }
-        token[..len] == *armed.token
+        (token[..len] == *armed.token).then_some(marker)
     }
 
     unsafe fn record(log: *mut c_void, exception: &EXCEPTION_RECORD) {
@@ -318,7 +321,8 @@ mod native {
         );
         // SAFETY: Published log handles are never closed.
         let file = ManuallyDrop::new(unsafe { File::from_raw_handle(log) });
-        let _ = (&*file).write_all(&line[..len]);
+        // Offset u64::MAX appends at the end of the file.
+        let _ = file.seek_write(&line[..len], u64::MAX);
     }
 }
 
