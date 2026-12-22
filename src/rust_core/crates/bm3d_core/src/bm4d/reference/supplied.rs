@@ -7,7 +7,10 @@ use rand::{SeedableRng, rngs::StdRng};
 use rand_distr::{Distribution, StandardNormal};
 
 use super::*;
-use crate::bm4d::{Bm4dRun, bm4d_denoise_streaming_with_info};
+use crate::bm4d::{
+    Bm4dOptions, Bm4dRun, bm4d_denoise_streaming_with_info,
+    streaming::{PASSES, Pass},
+};
 
 const POLICY: Bm4dAdaptation = Bm4dAdaptation::normal_defaults();
 
@@ -139,6 +142,204 @@ fn each_level_scales_sigma_by_root_eight_over_its_own_range() {
     }
     check::<f32>();
     check::<f64>();
+}
+
+// Edge of the cubes in the hand-built filter.
+const EDGE: usize = 4;
+
+/// Separable orthonormal DCT-II of a cube, or its inverse.
+fn dct_cube(mut cube: Vec<f64>, inverse: bool) -> Vec<f64> {
+    let n = EDGE as f64;
+    let mut basis = [[0.0; EDGE]; EDGE];
+    for (k, row) in basis.iter_mut().enumerate() {
+        let scale = if k == 0 { 1.0 / n } else { 2.0 / n }.sqrt();
+        for (i, value) in row.iter_mut().enumerate() {
+            let angle = std::f64::consts::PI * (2 * i + 1) as f64 * k as f64 / (2.0 * n);
+            *value = scale * angle.cos();
+        }
+    }
+    for stride in [1, EDGE, EDGE * EDGE] {
+        let source = cube.clone();
+        for (index, value) in cube.iter_mut().enumerate() {
+            let position = index / stride % EDGE;
+            let start = index - position * stride;
+            *value = (0..EDGE)
+                .map(|other| {
+                    let weight = if inverse {
+                        basis[other][position]
+                    } else {
+                        basis[position][other]
+                    };
+                    weight * source[start + other * stride]
+                })
+                .sum();
+        }
+    }
+    cube
+}
+
+/// Disjoint cubes on their own: a hard threshold of 2.7 SD, then the Wiener gain of that pilot.
+fn filtered_cubes(volume: &Array3<f64>, sigma: f64) -> Array3<f64> {
+    let mut out = volume.clone();
+    for mut chunk in out.exact_chunks_mut((EDGE, EDGE, EDGE)) {
+        let mut coefficients = dct_cube(chunk.iter().copied().collect(), false);
+        for (k, c) in coefficients.iter_mut().enumerate() {
+            let pilot = if k > 0 && c.abs() < 2.7 * sigma {
+                0.0
+            } else {
+                *c
+            };
+            *c *= pilot * pilot / (pilot * pilot + sigma * sigma);
+        }
+        let cube = dct_cube(coefficients, true);
+        chunk.iter_mut().zip(cube).for_each(|(v, c)| *v = c);
+    }
+    out
+}
+
+fn means_of_eight(volume: &Array3<f64>) -> Array3<f64> {
+    let (depth, rows, cols) = volume.dim();
+    Array3::from_shape_fn((depth / 2, rows / 2, cols / 2), |(z, y, x)| {
+        let bin = volume.slice(s![2 * z..2 * z + 2, 2 * y..2 * y + 2, 2 * x..2 * x + 2]);
+        bin.sum() / 8.0
+    })
+}
+
+/// Blend at detail 0.5 of the guided filter at `sigma` and the finer filter at 90% of it.
+fn blend_by_hand(volume: &Array3<f64>, sigma: f64) -> Array3<f64> {
+    let smooth = filtered_cubes(volume, sigma);
+    let guide = filtered_cubes(&means_of_eight(volume), sigma / 8f64.sqrt());
+    let residual = guide - means_of_eight(&smooth);
+    // The two nearest cells of a fine voxel along one axis, edge cells repeated.
+    let cells = |i: usize, n: usize| {
+        let side = if i.is_multiple_of(2) { -1 } else { 1 };
+        let far = (i as isize / 2 + side).clamp(0, n as isize - 1);
+        [(i / 2, 0.75), (far as usize, 0.25)]
+    };
+    let (depth, rows, cols) = residual.dim();
+    let fine = filtered_cubes(volume, 0.9 * sigma);
+    Array3::from_shape_fn(volume.dim(), |(z, y, x)| {
+        let mut correction = 0.0;
+        for (cz, wz) in cells(z, depth) {
+            for (cy, wy) in cells(y, rows) {
+                for (cx, wx) in cells(x, cols) {
+                    correction += wz * wy * wx * residual[[cz, cy, cx]];
+                }
+            }
+        }
+        0.75 * (smooth[[z, y, x]] + correction) + 0.25 * fine[[z, y, x]]
+    })
+}
+
+#[test]
+fn both_engines_match_a_hand_built_blend_with_the_right_widths() {
+    // The serial reference engine filters once. Its second run only records the settings.
+    fn check<F: Bm3dFloat + Default>(typed: Option<usize>, tolerance: f64, filter: bool) {
+        let shape = (32, 128, 128);
+        let half = (16, 64, 64);
+        // Steps of 0.15 leave the edge protection of high-contrast bins idle.
+        let volume = noisy::<F>(shape, 0.13).mapv(|v| F::from_f64_c(0.15) * v);
+        let sigma = 0.02;
+        let (config, policy) = Bm4dOptions::<F> {
+            sigma: Some(F::from_f64_c(sigma)),
+            detail: 0.5,
+            signal_range: Some(F::one()),
+            cube_size: Some(EDGE),
+            step_size: Some(EDGE),
+            max_matches: Some(1),
+            search_window: typed,
+            slab_depth: Some(13),
+            ..Default::default()
+        }
+        .resolve();
+        let expected = blend_by_hand(&volume.mapv(|v| v.to_f64().unwrap()), sigma);
+        let agrees = |out: &Array3<F>| {
+            out.iter()
+                .zip(&expected)
+                .all(|(a, b)| (a.to_f64().unwrap() - b).abs() < tolerance)
+        };
+        let narrow = [typed.unwrap_or(7); 2];
+        let wide = [typed.unwrap_or(11); 2];
+        let coarse = sigma / 8f64.sqrt();
+        let same_passes = |passes: &[Pass], expected: [Pass; 3]| {
+            assert_eq!(passes.len(), 3);
+            for (a, b) in passes.iter().zip(expected) {
+                assert_eq!((a.0, a.1), (b.0, b.1));
+                assert!((a.2 / b.2 - 1.0).abs() < 1e-6);
+            }
+        };
+
+        PASSES.take();
+        let (stream, run, _) = streamed(volume.view(), &config, policy);
+        assert!(agrees(&stream));
+        assert_eq!(run.scales, 2);
+        same_passes(
+            &PASSES.take(),
+            [
+                (shape, wide, 0.9 * sigma),
+                (half, wide, coarse),
+                (shape, narrow, sigma),
+            ],
+        );
+
+        let stages = RefCell::new(Vec::new());
+        let reference = denoise_with(
+            volume.view(),
+            &config,
+            policy,
+            None,
+            &|noisy, pilot, mode, noise, adaptive, params, threshold, progress| {
+                let sigma = noise.sigma_global.to_f64().unwrap();
+                stages
+                    .borrow_mut()
+                    .push((noisy.dim(), params.search_window, sigma));
+                if !filter {
+                    return Ok(noisy.to_owned());
+                }
+                run_bm4d_stage_with_noise(
+                    noisy, pilot, mode, noise, adaptive, params, threshold, progress,
+                )
+            },
+        );
+        assert!(agrees(&reference.unwrap()) || !filter);
+        let passes: Vec<_> = stages
+            .into_inner()
+            .chunks(2)
+            .map(|pair| (pair[0].0, [pair[0].1, pair[1].1], pair[1].2))
+            .collect();
+        same_passes(
+            &passes,
+            [
+                (half, wide, coarse),
+                (shape, narrow, sigma),
+                (shape, wide, 0.9 * sigma),
+            ],
+        );
+    }
+    check::<f64>(None, 1e-12, true);
+    // Between the two default widths, so either default would replace it.
+    check::<f32>(Some(9), 1e-6, false);
+}
+
+#[test]
+#[ignore = "two binned levels; run with --ignored"]
+fn a_run_counts_the_scales_it_filtered() {
+    let shape = (64, 256, 256);
+    let count = |detail, value: &dyn Fn(usize) -> f32| {
+        let volume = Array3::from_shape_fn(shape, |(_, _, x)| value(x));
+        let mut config = single_cubes::<f32>(0.1);
+        config.signal_range = Some(1.0);
+        config.detail = detail;
+        assert_eq!(config.binned_levels(pinned(), shape.into()), 2);
+        streamed(volume.view(), &config, pinned()).1.scales
+    };
+    for detail in [0.0, 0.5] {
+        // Binning turns columns of period 2, 4 and 8 constant after one, two and three steps.
+        assert_eq!(count(detail, &|x| (x % 2) as f32), 1);
+        assert_eq!(count(detail, &|x| (x / 2 % 2) as f32), 2);
+        assert_eq!(count(detail, &|x| (x / 4 % 2) as f32), 3);
+        assert_eq!(count(detail, &|_| 0.5), 0);
+    }
 }
 
 #[test]

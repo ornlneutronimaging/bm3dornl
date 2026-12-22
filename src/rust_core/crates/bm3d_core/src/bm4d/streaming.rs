@@ -32,8 +32,17 @@ pub fn bm4d_denoise_with_adaptation<F: Bm3dFloat>(
     adaptation: Bm4dAdaptation,
     progress: Option<&ProgressCallback<'_>>,
 ) -> Result<Array3<F>, String> {
+    denoise_in_memory(volume, config, adaptation, progress).map(|(output, _)| output)
+}
+
+fn denoise_in_memory<F: Bm3dFloat>(
+    volume: ArrayView3<F>,
+    config: &Bm4dConfig<F>,
+    adaptation: Bm4dAdaptation,
+    progress: Option<&ProgressCallback<'_>>,
+) -> Result<(Array3<F>, Bm4dRun<F>), String> {
     let mut output = Array3::zeros(volume.dim());
-    bm4d_denoise_streaming_with_adaptation(
+    let run = bm4d_denoise_streaming_with_info(
         volume.dim(),
         config,
         adaptation,
@@ -49,7 +58,7 @@ pub fn bm4d_denoise_with_adaptation<F: Bm3dFloat>(
             Ok(())
         },
     )?;
-    Ok(output)
+    Ok((output, run))
 }
 
 /// Denoise with bounded slab storage using the current Rayon pool.
@@ -105,6 +114,8 @@ pub struct Bm4dRun<F: Bm3dFloat> {
     pub fine_wiener_cube_size: Option<usize>,
     /// Search window edge of the finer filter for a blend of both detail endpoints.
     pub fine_search_window: Option<usize>,
+    /// Filtered scales including full resolution, zero when the input passed through unchanged.
+    pub scales: usize,
     /// Whether the global noise SD is the rounding estimate.
     pub rounding: bool,
     /// Why requested rounding gave way to the ordinary estimate.
@@ -229,6 +240,7 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
         primary: None,
         fine_wiener_cube_size: None,
         fine_search_window: None,
+        scales: 0,
         rounding: rounding.is_some(),
         rounding_fallback,
     };
@@ -282,6 +294,7 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
         |cfg: &Bm4dConfig<F>| cfg.adapted_for_noise(measured, shape, noise.colored, adaptation);
     let adapted = adapt(&endpoint);
     run.primary = Some(adapted);
+    run.scales = 1;
     let mut extra = if mixed {
         let fine = adapt(&Bm4dConfig {
             detail: 1.0,
@@ -327,8 +340,9 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
         };
         let coarser = adaptation.for_binned_level();
         let guide = config.binned_guide();
-        let coarse =
-            bm4d_denoise_with_adaptation(binned.view(), &guide, coarser, Some(&report_coarse))?;
+        let (coarse, level) =
+            denoise_in_memory(binned.view(), &guide, coarser, Some(&report_coarse))?;
+        run.scales += level.scales;
         let coarse = coarse.mapv_into(normalize);
         let estimate = |fine| {
             super::columns::ColumnMeans::estimate(
@@ -415,6 +429,14 @@ fn slabs(depth: usize, slab_depth: usize) -> impl Iterator<Item = Range<usize>> 
         .map(move |start| start..start.saturating_add(slab_depth).min(depth))
 }
 
+#[cfg(test)]
+pub(super) type Pass = ((usize, usize, usize), [usize; 2], f64);
+#[cfg(test)]
+thread_local! {
+    /// Shape, search windows and noise SD of each filter in order of creation.
+    pub(super) static PASSES: std::cell::RefCell<Vec<Pass>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 struct FinePass<F: Bm3dFloat> {
     adapted: Bm4dConfig<F>,
     adaptation: Bm4dAdaptation,
@@ -433,6 +455,11 @@ impl<F: Bm3dFloat> FinePass<F> {
         adaptation: Bm4dAdaptation,
         noise: NoiseProfile<F>,
     ) -> Result<Self, String> {
+        #[cfg(test)]
+        PASSES.with_borrow_mut(|passes| {
+            let windows = [adapted.hard.search_window, adapted.wiener.search_window];
+            passes.push((shape, windows, noise.sigma_global.to_f64().unwrap()));
+        });
         let (depth, rows, cols) = shape;
         let hard = Geometry::new(shape, &adapted.hard)?;
         let wiener = Geometry::new(shape, &adapted.wiener)?;

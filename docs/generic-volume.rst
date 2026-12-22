@@ -132,12 +132,13 @@ at a boundary. Where excess noise covers most of the neighborhood,
 the spatial mean can also attenuate detail spanning several planes.
 
 With the ordinary estimate or a positive ``sigma``, the normal profile can
-filter a 2× binned volume first. This supplies scales of two voxels and above to reduce noise
-correlated beyond the search window. Each binning step requires at least
+filter a 2× binned volume first. This supplies scales of two voxels and above
+to reduce noise correlated beyond the search window. Each binning step requires at least
 32 voxels per input axis. The resulting volume must fit both stage cubes
 and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
 this requires an input width of at least 128 voxels for the first step
 and 256 voxels in the original volume to reach the 4× binned plane.
+A binned level with constant values is skipped.
 
 At full resolution the filter omits a coarse correction if the fine
 estimate spans more than half the working range within a bin and the
@@ -173,16 +174,12 @@ results with the original volume.
 
 Use a positive ``sigma`` when you know the SD of white noise in input units.
 It requires ``strength=1``. The smoother filter uses the same binned levels
-and search width as automatic estimation. The mean of 2 × 2 × 2 voxels divides the SD of white
-noise by √8, so each binned level takes the SD of the level above over √8.
-This holds only for independent noise with equal variance in every voxel.
-Correlated noise falls more slowly, so more of it remains on the binned
-levels. Detail can still scale the supplied SD.
+and search widths as automatic estimation. Each binned level takes the SD of
+the level above over √8, which holds only for independent noise with equal
+variance in every voxel. Detail can still scale the supplied SD.
 
-A ``sigma`` above the real noise fades small features. Compare a few pores
-or inclusions with the original volume before you raise it. In synthetic
-volumes with independent noise, raising ``detail`` kept pores sharper and
-left more grain. It did not help pores in correlated noise.
+A ``sigma`` above the real noise can fade small features. Compare a few pores
+or inclusions with the original volume before you raise it.
 
 Versions up to 0.15.0 filtered a supplied ``sigma`` at a single scale with an
 11-voxel search. On volumes large enough for a binned level, Python and
@@ -198,8 +195,8 @@ It uses 90% of the strength-scaled noise SD or, if you supply a positive
 ``sigma``, 90% of that value. For example, with ``sigma=10`` the smoother
 filter uses 10 and the finer filter uses 9.
 
-With a positive ``sigma``, the finer filter works at a single scale and keeps
-the 11-voxel search. Raising ``detail`` is then slower than the default.
+With a positive ``sigma``, the finer filter works at a single scale, and
+raising ``detail`` is slower than the default.
 
 With the ordinary automatic estimate, both filters keep relative plane levels
 and use the binned guide to locate noisy columns. The smoother filter spares
@@ -257,10 +254,12 @@ for float64, in addition to the source. Without a mapped destination the
 full output is allocated in RAM. The GUI also uses temporary files for
 input and processing results. See :doc:`gui` for disk requirements.
 
-The normal profile searches 7 voxels wide on each level large enough to be
-binned and 11 elsewhere, unless ``search_window`` is given. With a positive
-``sigma``, the finer filter always searches 11 voxels wide by default. The output defaults to float32. Automatic intensity
-normalization uses the 1st and 99th percentiles. If they coincide or the
+By default the search is 7 voxels wide on each level that builds a binned
+guide and 11 wide on the last level. The finer filter of a positive ``sigma``
+builds no guide and uses 11. A given ``search_window`` applies to both filters
+on every level.
+
+The output defaults to float32. Automatic intensity normalization uses the 1st and 99th percentiles. If they coincide or the
 volume has 100 voxels or fewer, normalization subtracts the volume minimum
 and divides by the full intensity span. A supplied ``signal_range`` sets the
 span with zero as the origin.

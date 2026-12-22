@@ -59,7 +59,7 @@ pub(super) fn show(
     sigma_field(ui, &mut options.sigma, base.sigma, invalid_sigma);
     let automatic = options.sigma.unwrap_or_default() == 0.0;
     if !automatic {
-        ui.small("A value above the real noise fades small features. For fine detail, try the Detail slider. It runs slower with a typed Sigma.");
+        ui.small("A value above the real noise can fade small features. Raising Detail is slower with a typed Sigma.");
         options.strength = None;
     }
     ui.add_enabled_ui(automatic, |ui| {

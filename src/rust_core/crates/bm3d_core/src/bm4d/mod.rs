@@ -260,7 +260,9 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
         }
     }
 
-    /// Count the binned levels that contribute to the result for a volume of this shape.
+    /// Largest number of binned levels a run filters for a volume of this shape.
+    ///
+    /// A run skips a level whose binned values are constant or free of estimated noise.
     pub fn binned_levels(&self, mut adaptation: Bm4dAdaptation, mut shape: [usize; 3]) -> usize {
         let mut count = 0;
         while reference::multiscale_applies(self, adaptation, shape.into()) {

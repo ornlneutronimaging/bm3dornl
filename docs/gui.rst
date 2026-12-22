@@ -177,9 +177,7 @@ BM4D for reconstructed volumes
    At 0.5, expect about twice the processing time of the default setting,
    and more with a manual Sigma.
 5. Check the box beside any numerical override you want to set.
-   Sigma is in input units. A value above the real noise fades small features.
-   For fine detail in independent noise, try the **Detail** slider. It runs
-   slower with a manual Sigma.
+   Sigma is in input units. A value above the real noise can fade small features.
    **Reset BM4D defaults** clears overrides.
    With automatic sigma, **Rounded integer data** takes the noise as the
    rounding error of smooth, noiseless data rounded to integers 0-255.
@@ -219,8 +217,9 @@ differ from a full run. BM4D aligns the box to the reference and binning
 grids and expands it to retain the full run's scales. This can require
 much of a small volume. The preview trims the extra voxels before display
 and export. With **Rounded integer data**, a crop can pass or fail the
-integer check differently from the full volume, and the context shows an
-upper bound on scales because an accepted estimate filters at most one.
+integer check differently from the full volume. The context shows an upper
+bound on scales: an accepted estimate filters at most one, and a binned level
+with constant values is skipped even with a fixed **Signal range**.
 
 The **Region preview** compares the cropped original, processed result and
 difference. **Save crop…** or Cmd+S (Ctrl+S) exports only the selection.
@@ -447,7 +446,7 @@ for the primary filter (the smoother filter when blending).
   group limits.
 * ``effective_threshold`` is the hard-threshold multiplier used and
   ``effective_search_window`` is the search cube edge in voxels.
-* ``scale_count`` counts filtered scales including full resolution.
+* ``scale_count`` counts the scales that ran, including full resolution.
 * ``fine_wiener_cube_size`` gives the finer filter's Wiener cube edge in
   voxels only when the run blends both filters (0 < detail < 1).
 * ``fine_search_window`` gives the finer filter's search cube edge for the

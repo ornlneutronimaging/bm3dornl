@@ -677,7 +677,7 @@ fn rounded_integer_context_reports_an_upper_scale_bound() {
     let size = [32, 128, 128];
     assert_eq!(
         context_label(&p, size),
-        "Filtering context [32, 128, 128] · 2 scale(s)"
+        "Filtering context [32, 128, 128] · up to 2 scale(s)"
     );
     p.volume_options.rounded_integers = true;
     assert_eq!(
@@ -687,12 +687,12 @@ fn rounded_integer_context_reports_an_upper_scale_bound() {
     p.volume_options.sigma = Some(1.0);
     assert_eq!(
         context_label(&p, size),
-        "Filtering context [32, 128, 128] · 2 scale(s)"
+        "Filtering context [32, 128, 128] · up to 2 scale(s)"
     );
     p.volume_options.detail = 1.0;
     assert_eq!(
         context_label(&p, size),
-        "Filtering context [32, 128, 128] · 1 scale(s)"
+        "Filtering context [32, 128, 128] · up to 1 scale(s)"
     );
 }
 
