@@ -5,13 +5,15 @@
 ### Added
 
 - Type the noise standard deviation in the units of your data for the GUI's
-  **Generic** and **Streak** methods (#193). Entering 3000 filters every slice
-  at 3000, whatever its gray range. **Fraction of slice range** stays available
-  in the units menu, and existing settings files keep their meaning and results.
-  New files store the value as `plane.sigma_data`, which 0.15.0 and earlier
-  cannot read. A slice is copied, and a note says why, when sigma is more than
-  half its range or at most one millionth of it. NaN or infinite values stop
-  the run.
+  **Generic** and **Streak** methods (#193). Entering 3000 filters each
+  eligible slice at 3000, whatever its gray range. A slice is copied, and a
+  note says why, when sigma is more than half its range or at most one
+  millionth of it. NaN or infinite values stop the run. **Fraction of slice
+  range** stays available in the units menu.
+- Settings store the value as `plane.sigma_data`, also with **Auto** on when
+  Generic or Streak is saved with **Data units** selected. 0.15.0 and earlier
+  cannot read such a file. Files without the key keep their meaning and
+  results. Region crops and batch outputs record the value and its units.
 
 ### Changed
 

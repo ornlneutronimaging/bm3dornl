@@ -191,10 +191,11 @@ Noise level for Generic and Streak
 
 Uncheck **Auto** to type the noise standard deviation (SD) as **Sigma**.
 With **Data units**, the default, it is in the units of the loaded values.
-Typing 3000 for 16-bit counts filters every slice for a noise SD of 3000.
-The filter scales each slice to its own gray range, so the GUI divides sigma
-by the range of each slice along the process axis. **Volume range** shows
-the maximum minus the minimum of the whole volume for comparison.
+Typing 3000 for 16-bit counts filters each eligible slice for a noise SD of
+3000. The filter scales each slice to its own gray range, so the GUI divides
+sigma by the range of each slice along the process axis. The rules below say
+which slices are copied instead. **Volume range** shows the maximum minus the
+minimum of the whole volume for comparison.
 
 **Fraction of slice range** in the same menu takes 0 or a value above 1e-6
 up to 0.5 instead, so the noise level follows the range of each slice.
@@ -207,9 +208,10 @@ are allowed and holds **Process**, **Test region…** and **Save settings…**
 until you correct it. A nonzero entry never turns into the estimate.
 These rules apply to data units:
 
-- **Sigma over half the volume range:** Refused. Half the range is the
-  largest SD the data can show, although noise clipped by the detector can
-  be larger. The value is kept if you open a dataset with a smaller range,
+- **Sigma over half the volume range:** Refused. Values within a range cannot
+  show an SD above half of it. This limits what the data can show, not the
+  real noise, which can be larger if the detector clipped it.
+  The value is kept if you open a dataset with a smaller range,
   and **Process** waits for a new one. Batch runs refuse such an input
   before writing output, and settings with such a value do not load over
   an open volume.
@@ -232,7 +234,10 @@ streaks in the copied slices are not removed.
 
 **Multiscale Streak** has no units menu. It works on the logarithm of
 Transmission data, where one SD in data units has no single equivalent. Its
-sigma is in log units, which are the input units for Attenuation data.
+sigma is in log units, which are the input units for Attenuation data. With
+automatic **Scales**, planes under 80 pixels wide have no coarse scale. The
+method then runs Streak on the logged plane, and sigma is a fraction of that
+plane's range.
 **Fourier-SVD** does not use sigma. **BM4D** always takes sigma in input units.
 
 Test a region
@@ -275,6 +280,8 @@ the same box. The preview shows the slice position in input coordinates.
 Esc asks before discarding an unsaved preview. Loading another dataset
 clears the selection.
 
+Region crops and batch outputs record their settings. Full-volume exports of
+the plane methods from the main window do not.
 TIFF image descriptions and HDF5 dataset attributes include run settings
 and bounds for each axis. For example, D0 slices 3 through 7 are stored
 as ``region_start_d0 = 2`` and ``region_end_d0 = 7``. All stored bounds
@@ -285,7 +292,7 @@ original file orientation. TIFF sequences retain the selected source names.
 Generic and Streak runs with a positive sigma in data units record ``sigma``
 with ``sigma_units`` set to ``input intensity``. Other runs of these methods
 record ``sigma_random`` as a fraction of the slice range, or 0 when it was
-estimated. Multiscale Streak records it in log units. ``unchanged_slices``
+estimated. Multiscale Streak records the value entered for that method. ``unchanged_slices``
 counts selected slices copied because sigma did not suit their range. It
 leaves out constant slices and is omitted when there are none.
 The ``scale_count`` field counts filtered scales including full resolution.
@@ -332,13 +339,15 @@ Use ``generic``, ``streak``, ``multiscale-streak``, ``fourier-svd`` or
   FFT alpha 1, notch width 2 and automatic scales. Fast mode and
   log-domain input are off. To use a positive manual sigma, set
   ``auto_sigma = false`` as well as ``sigma_random``.
-  ``sigma_random`` is a fraction of the slice range, or log units for
-  ``multiscale-streak``. The optional ``sigma_data`` is in data units and
-  replaces ``sigma_random`` in ``generic`` and ``streak``, even at 0.
-  A file without it always uses the fraction. The GUI writes it once you
-  choose or use a value in data units, and version 0.15.0 and earlier cannot
-  read a file that contains it. A ``sigma_random`` of 1e-6 or less selects
-  the estimate. A nonzero sigma that float32 rounds to 0 is refused.
+  ``sigma_random`` is a fraction of the slice range, or in log units for
+  ``multiscale-streak`` with a coarse scale. The optional ``sigma_data`` is
+  in data units and replaces ``sigma_random`` in ``generic`` and ``streak``,
+  even at 0. A file without it always uses the fraction. The GUI writes it
+  when Generic or Streak is saved with **Data units** selected, also with
+  **Auto** on, and keeps ``sigma_random`` beside it. Version 0.15.0 and
+  earlier cannot read a file that contains it. A ``sigma_random`` of 1e-6 or
+  less selects the estimate. A nonzero sigma that float32 rounds to 0 is
+  refused.
 * ``[bm4d]`` with ``profile`` (``normal`` or ``modified``), ``detail``
   and ``sigma``, ``signal_range``, ``threshold``,
   ``cube_size``, ``step_size``, ``search_window``, ``max_matches``

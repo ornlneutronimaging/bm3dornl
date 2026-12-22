@@ -110,8 +110,10 @@ mod tests {
     use ndarray::Array2;
 
     fn image(min: f32, max: f32) -> Array2<f32> {
-        Array2::from_shape_fn((16, 16), |(y, x)| {
-            min + (max - min) * ((7 * y + 3 * x) % 11) as f32 / 10.0
+        Array2::from_shape_fn((16, 16), |(y, x)| match (7 * y + 3 * x) % 11 {
+            0 => min,
+            10 => max,
+            step => min + (max - min) * step as f32 / 10.0,
         })
     }
 
@@ -148,7 +150,11 @@ mod tests {
             slice[[3, 4]] = bad;
             assert_eq!(Level::of(slice.view(), 0.1), Err(NONFINITE.into()));
         }
-        assert!(level(-f32::MAX, f32::MAX, 1.0).is_err());
+        let extremes = ndarray::array![[f32::MIN, f32::MAX], [0.0, 1.0]];
+        assert_eq!(
+            Level::of(extremes.view(), 1.0),
+            Err("The gray range of the image is not finite.".into())
+        );
     }
 
     #[test]
@@ -171,6 +177,7 @@ mod tests {
             (CONSTANT_RANGE_MAX.next_up(), false),
         ] {
             let slice = image(0.0, max);
+            assert!(slice.iter().any(|&v| v == 0.0) && slice.iter().any(|&v| v == max));
             let flat = filter(&slice, 0.1).iter().all(|&v| v == 0.0);
             assert_eq!(flat, constant);
             let level = Level::of(slice.view(), 0.1 * max).unwrap();

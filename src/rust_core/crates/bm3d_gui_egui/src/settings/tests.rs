@@ -151,13 +151,21 @@ fn a_nonzero_sigma_that_rounds_to_zero_is_refused() {
         ("plane", "sigma_random"),
         ("bm4d", "sigma"),
     ] {
-        for value in ["1e-90", "1e-46", "0.000_1e-99", "1e-999"] {
+        for value in [
+            "1e-90",
+            "-1e-90",
+            "1e-46",
+            "0.000_1e-99",
+            "1e-999",
+            "7.0064923216240854e-46",
+            "-7.0064923216240854e-46",
+        ] {
             let text = format!("{BASE}[{section}]\n{field} = {value}");
             let error = Settings::parse(&text).err();
             let error = error.unwrap_or_else(|| panic!("{field} = {value}"));
             assert!(error.contains("too small"), "{error}");
         }
-        for value in ["0", "0.0", "1e-40", "0.25"] {
+        for value in ["0", "0.0", "-0.0", "1e-45", "0.25"] {
             assert!(Settings::parse(&format!("{BASE}[{section}]\n{field} = {value}")).is_ok());
         }
     }

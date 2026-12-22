@@ -5,10 +5,11 @@ use std::ops::RangeInclusive;
 /// Smallest positive float32.
 pub(super) const SMALLEST: f32 = f32::from_bits(1);
 
-/// Whether `text` is a nonzero decimal number that float32 rounds to 0.
+/// Whether `text` is a nonzero decimal number that becomes 0 on the way through f64 to f32.
 pub(crate) fn rounds_to_zero(text: &str) -> bool {
     let mantissa = text.split(['e', 'E']).next().unwrap_or_default();
-    text.parse::<f32>() == Ok(0.0) && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'))
+    text.parse::<f64>().is_ok_and(|v| v as f32 == 0.0)
+        && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'))
 }
 
 /// Narrow `value` if it is 0, which selects the estimate, or in `positive`.
@@ -29,8 +30,8 @@ fn parse(text: &str, positive: &RangeInclusive<f32>) -> Option<f32> {
 
 /// Edit `sigma`, which may be 0 or a value in `positive`.
 ///
-/// A rejected entry keeps the value and sets `invalid`. The response is marked
-/// as changed after every accepted entry.
+/// A rejected entry keeps the value and sets `invalid`, unless it repeats the
+/// value. The response is marked as changed after every accepted entry.
 pub(super) fn editor(
     ui: &mut egui::Ui,
     sigma: &mut f32,
@@ -39,6 +40,7 @@ pub(super) fn editor(
     invalid: &mut bool,
 ) -> egui::Response {
     let rejected = Cell::new(None);
+    let current = *sigma;
     let mut response = ui.add(
         egui::DragValue::from_get_set(|value| {
             if let Some(value) = value {
@@ -55,7 +57,9 @@ pub(super) fn editor(
         .custom_formatter(|v, _| format!("{:?}", v as f32))
         .custom_parser(|text| {
             let parsed = parse(text, &positive);
-            rejected.set(Some(parsed.is_none()));
+            if parsed.is_some() || text.trim().parse() != Ok(current) {
+                rejected.set(Some(parsed.is_none()));
+            }
             parsed.map(f64::from)
         }),
     );
@@ -392,19 +396,38 @@ mod tests {
     #[test]
     fn a_saved_zero_keeps_its_unit_for_the_next_edit() {
         use RingRemovalMode::{Generic, MultiscaleStreak};
-        // A new session offers data units and saves no choice.
+        // Data units stay selected through a file saved with Auto on.
+        for mode in [Generic, RingRemovalMode::Streak] {
+            for sigma_random in [0.0, 0.05] {
+                let mut screen = Screen::fresh(mode);
+                screen.app.bm3d_params.sigma_random = sigma_random;
+                let text = screen.saved();
+                assert!(text.contains("sigma_data = 0.0"), "{text}");
+                screen.load(&text);
+                assert!(screen.app.bm3d_params.auto_sigma);
+                screen.click(Role::CheckBox, "Auto");
+                screen.enter_sigma("3000");
+                assert_eq!(screen.app.bm3d_params.data_sigma(), Some(3000.0));
+                assert_eq!(screen.values(), (3000.0, sigma_random));
+            }
+        }
+        // So does the fraction.
         let mut screen = Screen::fresh(Generic);
-        assert_eq!(screen.app.bm3d_params.sigma_units, SigmaUnits::Data);
-        assert!(!screen.saved().contains("sigma_data"));
-        // Turning Auto off makes the visible data zero the active choice.
         screen.click(Role::CheckBox, "Auto");
-        assert!(screen.saved().contains("sigma_data = 0.0"));
+        screen.choose("Data units", "Fraction of slice range");
         screen.click(Role::CheckBox, "Auto");
         let text = screen.saved();
+        assert!(!text.contains("sigma_data"), "{text}");
         screen.load(&text);
+        assert!(screen.app.bm3d_params.auto_sigma);
         screen.click(Role::CheckBox, "Auto");
-        screen.enter_sigma("250");
-        assert_eq!(screen.app.bm3d_params.data_sigma(), Some(250.0));
+        screen.enter_sigma("0.05");
+        let p = &screen.app.bm3d_params;
+        assert_eq!((p.data_sigma(), p.to_config().sigma_random), (None, 0.05));
+        // A BM4D session leaves the unused plane default out.
+        let mut screen = Screen::fresh(Generic);
+        screen.app.bm3d_params.volumetric = true;
+        assert!(!screen.saved().contains("sigma_data"));
 
         // A typed data zero.
         let mut screen = Screen::fresh(Generic);
@@ -506,6 +529,57 @@ mod tests {
             let (data, fraction) = screen.values();
             assert!(data > 250.0 || fraction > 0.02);
             assert_eq!(screen.error(), None);
+        }
+    }
+
+    #[test]
+    fn leaving_an_unchanged_value_does_not_block() {
+        let mut screen = Screen::new(RingRemovalMode::Generic, SigmaUnits::Fraction);
+        screen.app.bm3d_params.sigma_random = 1e-7;
+        for retype in [false, true] {
+            let editor = screen.sigma_editor();
+            screen.act(editor, accesskit::Action::Focus);
+            assert!(screen.ctx.text_edit_focused());
+            if retype {
+                screen.enter_sigma("1e-7");
+            } else {
+                screen.enter(egui::Modifiers::NONE);
+            }
+            assert_eq!(screen.values().1, 1e-7);
+            assert_eq!(screen.error(), None);
+        }
+        let tree = screen.frame(vec![]);
+        for button in ["Process", "Save settings…"] {
+            let (_, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(button))
+                .unwrap();
+            assert!(!node.is_disabled(), "{button}");
+        }
+        screen.enter_sigma("2e-7");
+        assert!(screen.error().is_some());
+        // A value above the limit of a new dataset is kept, not clamped.
+        let mut screen = Screen::new(RingRemovalMode::Generic, SigmaUnits::Data);
+        screen.app.setup_volume(volume(1.0));
+        screen.enter_sigma("250");
+        assert_eq!(screen.values().0, 250.0);
+        assert!(screen.error().unwrap().contains("too large for this data"));
+    }
+
+    #[test]
+    fn a_range_beyond_float32_is_shown_as_a_number() {
+        let mut screen = Screen::new(RingRemovalMode::Generic, SigmaUnits::Data);
+        for (values, expected) in [
+            ([-2e38, 2e38], "Volume range 4e38"),
+            ([0.0, 0.00392], "Volume range 0.00392"),
+            ([0.0, 65535.0], "Volume range 65535"),
+        ] {
+            let data = Array3::from_shape_fn((8, 2, 8), |(z, _, _)| values[z % 2]);
+            screen.app.setup_volume(Volume3D::from_input(data));
+            let tree = screen.frame(vec![]);
+            let shown = tree.nodes.iter().any(|(_, n)| n.value() == Some(expected));
+            assert!(shown, "{expected}");
         }
     }
 }

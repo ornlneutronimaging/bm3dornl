@@ -63,7 +63,7 @@ pub struct PlaneFilter {
     pub config: MultiscaleConfig<f32>,
     pub use_multiscale: bool,
     pub slice_axis: usize,
-    /// Noise standard deviation in input units, replacing `sigma_random` on every slice.
+    /// Noise standard deviation in input units, replacing `sigma_random` on eligible slices.
     pub sigma_data: Option<f32>,
 }
 
@@ -703,64 +703,103 @@ mod tests {
         text.collect::<Vec<_>>().join("\n")
     }
 
+    fn warnings(app: &mut crate::App) -> Vec<String> {
+        let text = panel_text(app);
+        let lines = text.lines().filter_map(|line| line.strip_prefix("⚠ "));
+        lines.map(str::to_owned).collect()
+    }
+
+    fn finish(app: &mut crate::App) {
+        while app.processing_manager.is_processing() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            app.poll_processing();
+        }
+    }
+
+    const TWO_TOO_LARGE: &str = "2 slices left unfiltered: sigma is more than half their gray range. Lower sigma to filter them.";
+    const ONE_TOO_SMALL: &str =
+        "1 slice left unfiltered: sigma is too small for its gray range. Raise sigma to filter it.";
+
     #[test]
-    fn the_unfiltered_note_names_each_case_and_stays_with_the_result() {
+    fn the_unfiltered_note_names_each_case() {
         use RingRemovalMode::{Generic, Streak};
-        let large = "2 slices left unfiltered: sigma is more than half their gray range. Lower sigma to filter them.";
-        let small = "1 slice left unfiltered: sigma is too small for its gray range. Raise sigma to filter it.";
-        let streaks = "Streaks in these slices were not removed.";
+        let with = |note: &str, streaks: &str| format!("{note} Streaks in {streaks} not removed.");
         for (mode, ranges, expected) in [
-            (Generic, &[5000.0, 0.0, 60000.0, 4000.0][..], &[large][..]),
-            (Generic, &[4e9, 60000.0], &[small]),
-            (Generic, &[4000.0, 4e9, 60000.0, 5000.0], &[large, small]),
+            (
+                Generic,
+                &[5000.0, 0.0, 60000.0, 4000.0][..],
+                vec![TWO_TOO_LARGE.to_owned()],
+            ),
+            (Generic, &[4e9, 60000.0], vec![ONE_TOO_SMALL.to_owned()]),
+            (
+                Generic,
+                &[4000.0, 4e9, 60000.0, 5000.0],
+                vec![TWO_TOO_LARGE.to_owned(), ONE_TOO_SMALL.to_owned()],
+            ),
             (
                 Streak,
                 &[4000.0, 4e9, 60000.0, 5000.0],
-                &[large, small, streaks],
+                vec![
+                    TWO_TOO_LARGE.to_owned(),
+                    with(ONE_TOO_SMALL, "these slices were"),
+                ],
             ),
             (
                 Streak,
                 &[4e9, 60000.0],
-                &[small, "Streaks in this slice were not removed."],
+                vec![with(ONE_TOO_SMALL, "this slice were")],
             ),
-            (Generic, &[0.0, 60000.0], &[]),
+            (Generic, &[0.0, 60000.0], vec![]),
         ] {
             let mut app = crate::App::default();
             app.setup_volume(Volume3D::from_input(counts(1, ranges)));
             app.bm3d_params = data_params(mode, 1);
-            let finish = |app: &mut crate::App| {
-                while app.processing_manager.is_processing() {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                    app.poll_processing();
-                }
-            };
             app.start_processing(None, true);
             finish(&mut app);
-            let check = |app: &mut crate::App| {
-                let text = panel_text(app);
-                for line in [large, small, "Streaks in"] {
-                    let wanted = expected.iter().any(|e| e.starts_with(line));
-                    assert_eq!(text.contains(line), wanted, "{mode:?} {ranges:?} {text}");
-                }
-                for line in expected {
-                    assert!(text.contains(line), "{mode:?} {ranges:?} {text}");
-                }
-            };
-            check(&mut app);
-            app.bm3d_params.mode = RingRemovalMode::FourierSvd;
-            for outcome in [
-                ProcessingProgress::Cancelled,
-                ProcessingProgress::Error("stopped".into()),
-            ] {
-                let (tx, rx) = channel();
-                app.processing_manager.progress_rx = Some(rx);
-                app.processing_manager.state = ProcessingState::Volume { done: 0, total: 0 };
-                tx.send(outcome).unwrap();
-                finish(&mut app);
-                assert!(app.processed_volume.is_some());
-                check(&mut app);
-            }
+            assert_eq!(warnings(&mut app), expected, "{mode:?} {ranges:?}");
         }
+    }
+
+    #[test]
+    fn the_unfiltered_note_stays_until_a_run_replaces_the_result() {
+        let mut ranges = [60000.0; 40];
+        ranges[3] = 5000.0;
+        ranges[7] = 4000.0;
+        let mut app = crate::App::default();
+        app.setup_volume(Volume3D::from_input(counts(1, &ranges)));
+        app.bm3d_params = data_params(RingRemovalMode::Generic, 1);
+        app.start_processing(None, true);
+        finish(&mut app);
+        assert_eq!(warnings(&mut app), [TWO_TOO_LARGE]);
+        let kept = [format!("Last result · {TWO_TOO_LARGE}")];
+
+        app.bm3d_params.sigma_data = Some(1000.0);
+        app.start_processing(None, true);
+        app.processing_manager.request_cancel();
+        finish(&mut app);
+        assert_eq!(app.processing_manager.state(), &ProcessingState::Cancelled);
+        assert_eq!(warnings(&mut app), kept);
+
+        let input = app.volume.take().unwrap();
+        let small = crate::data::Bounds {
+            start: [0; 3],
+            end: [7, 40, 24],
+        };
+        app.volume = Some(input.crop(small).unwrap());
+        app.start_processing(None, true);
+        finish(&mut app);
+        assert!(matches!(
+            app.processing_manager.state(),
+            ProcessingState::Error(_)
+        ));
+        assert_eq!(warnings(&mut app), kept);
+
+        app.volume = Some(input);
+        app.start_processing(None, true);
+        finish(&mut app);
+        assert_eq!(app.processing_manager.state(), &ProcessingState::Completed);
+        assert_eq!(warnings(&mut app), Vec::<String>::new());
+        assert!(!panel_text(&mut app).contains("Last result"));
     }
 
     #[test]

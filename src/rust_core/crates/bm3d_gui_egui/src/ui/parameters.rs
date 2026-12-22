@@ -7,6 +7,7 @@ pub(crate) use sigma::rounds_to_zero;
 use super::method_info::show_method_info;
 use crate::processing::PlaneFilter;
 use eframe::egui;
+use std::fmt::{Display, LowerExp};
 use std::ops::RangeInclusive;
 
 /// The unit of the manual sigma in the Generic and Streak methods.
@@ -36,7 +37,7 @@ pub struct Bm3dParameters {
     pub mode: RingRemovalMode,
 
     // Common parameters
-    /// Manual sigma in slice-range fractions or multiscale log-data units.
+    /// Manual sigma as a fraction of the slice range, or in the log units of Multiscale Streak.
     pub sigma_random: f32,
     /// Manual sigma in the units of the loaded data, once the user or a file sets it.
     pub sigma_data: Option<f32>,
@@ -73,7 +74,7 @@ fn sigma_tooltip(mode: RingRemovalMode, units: SigmaUnits) -> &'static str {
     match (mode, units) {
         (RingRemovalMode::Generic, SigmaUnits::Data) => {
             "Noise standard deviation in the units of the loaded data.\n\
-             Every slice is filtered at this same level.\n\
+             Slices whose gray range suits it are filtered at this level.\n\
              Set it by hand for this mode: Auto measures streak amplitude,\n\
              which is too low to remove white noise.\n\
              Too high a value removes sample detail.\n\
@@ -88,14 +89,16 @@ fn sigma_tooltip(mode: RingRemovalMode, units: SigmaUnits) -> &'static str {
              Supports scientific notation (e.g., 5e-3)"
         }
         (RingRemovalMode::MultiscaleStreak, _) => {
-            "Streak level in log-data units (GUI limit: 0.5 log units).\n\
+            "Streak level in log-data units, from 0 to 0.5.\n\
+             With automatic Scales, planes under 80 pixels wide have no\n\
+             coarse scale. It is then a fraction of the logged plane's range.\n\
              Auto, or a manual value of 0, estimates it from the data.\n\
              A manual value sets the streak-detection thresholds.\n\
              Supports scientific notation (e.g., 5e-3)"
         }
         (_, SigmaUnits::Data) => {
             "Noise standard deviation in the units of the loaded data.\n\
-             Every slice is filtered at this same level.\n\
+             Slices whose gray range suits it are filtered at this level.\n\
              Auto, or a manual value of 0, estimates it from the data.\n\
              A manual value also denoises the image itself;\n\
              too high a value removes sample detail.\n\
@@ -114,7 +117,7 @@ fn sigma_tooltip(mode: RingRemovalMode, units: SigmaUnits) -> &'static str {
 
 /// A `sigma_random` at or below this value is estimated from the data.
 pub(crate) const AUTO_SIGMA_MAX: f32 = 1e-6;
-/// Half the gray range is the largest standard deviation the data can show.
+/// Data cannot show a standard deviation above half its range, though the noise can be larger.
 pub(crate) const MAX_SIGMA_FRACTION: f32 = 0.5;
 
 /// Format sigma in data units using the input volume span.
@@ -127,13 +130,19 @@ fn sigma_in_data_units(sigma: f32, intensity_span: f64) -> String {
     }
 }
 
-/// Format a value so that the sigma field reads back the same number.
-fn exact(value: f32) -> String {
-    if value == 0.0 || (1e-3..1e6).contains(&value) {
+/// Format every digit of `value`, so that the sigma field reads back the same number.
+fn exact<T: Display + LowerExp + Copy + Into<f64>>(value: T) -> String {
+    let size: f64 = value.into();
+    if size == 0.0 || (1e-3..1e6).contains(&size) {
         value.to_string()
     } else {
         format!("{value:e}")
     }
+}
+
+/// Format a volume range to seven significant digits.
+fn volume_range(span: f64) -> String {
+    exact(format!("{span:.6e}").parse().unwrap_or(span))
 }
 
 impl Default for Bm3dParameters {
@@ -213,13 +222,13 @@ impl Bm3dParameters {
             .filter(|&sigma| sigma > 0.0 && !self.auto_sigma && self.uses_data_units())
     }
 
-    /// The data-unit sigma to store: a chosen value, or the zero in use.
+    /// The data-unit sigma to store: a set value, or the zero that the selected method shows.
     pub fn saved_data_sigma(&self) -> Option<f32> {
         if self.sigma_units == SigmaUnits::Fraction {
             return None;
         }
-        let in_use = !self.auto_sigma && self.uses_data_units();
-        self.sigma_data.or(in_use.then_some(0.0))
+        let shown = self.uses_data_units() && !(self.volumetric && self.auto_sigma);
+        self.sigma_data.or(shown.then_some(0.0))
     }
 
     /// Positive values that the sigma field accepts.
@@ -253,7 +262,7 @@ impl Bm3dParameters {
             )
         } else if limit < f32::MAX {
             format!(
-                "Enter a number from 0 to {} (half the volume range, the largest SD the data can show), or check Auto.",
+                "Enter a number from 0 to {} (half the volume range, the largest SD this data can show), or check Auto.",
                 exact(limit)
             )
         } else {
@@ -619,7 +628,7 @@ impl Bm3dParameters {
 
         let tooltip = sigma_tooltip(self.mode, self.sigma_units);
         let label = if self.uses_multiscale() {
-            "Sigma (log-data units)"
+            "Sigma (log scale)"
         } else {
             "Sigma (noise SD)"
         };
@@ -702,7 +711,7 @@ impl Bm3dParameters {
             });
         } else if !estimated && let Some(span) = volume_span {
             if self.uses_data_units() {
-                ui.weak(format!("Volume range {}", exact(span as f32)))
+                ui.weak(format!("Volume range {}", volume_range(span)))
                     .on_hover_text("Volume maximum − minimum");
             } else {
                 let value = sigma_in_data_units(self.sigma_random, span);
