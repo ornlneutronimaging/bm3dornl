@@ -39,7 +39,8 @@ def linked(package, targets, *options, **kwargs):
     crates = set()
     for target in targets:
         tree = run(
-            *("cargo", "tree", "--locked", "--package", package, "--target", target),
+            *("cargo", "tree", "--color", "never", "--locked", "--target", target),
+            *("--package", package),
             *("--edges", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}"),
             *options,
             **kwargs,
