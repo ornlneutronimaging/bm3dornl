@@ -77,7 +77,6 @@ jobs:
 
       - name: Build and sign the app, then create the disk image
         run: |
-          # Get version from tag or use default
           VERSION=${GITHUB_REF_NAME:-dev}
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             VERSION=${VERSION#v}

@@ -4,7 +4,7 @@
 set -euo pipefail
 
 version=${1:-dev}
-cd "$(dirname "$0")/../src/rust_core/crates/bm3d_gui_egui"
+CDPATH='' cd "$(dirname "$0")/../src/rust_core/crates/bm3d_gui_egui"
 
 # Exporting the resolved path makes cargo-bundle write where this script looks.
 metadata=$(cargo metadata --no-deps --format-version 1)
@@ -30,7 +30,8 @@ mnt=$(mktemp -d)
 cleanup() {
   status=$?
   hdiutil detach -force "$mnt" >/dev/null 2>&1 || true
-  rmdir "$mnt" 2>/dev/null || true
+  rmdir "$mnt" 2>/dev/null ||
+    echo "warning: cannot remove $mnt; the image may still be mounted" >&2
   exit "$status"
 }
 trap cleanup EXIT
