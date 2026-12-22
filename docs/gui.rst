@@ -154,7 +154,8 @@ BM4D for reconstructed volumes
    Esc requests a stop at the next slab or progress update. A batch can take time.
    A cancelled or failed run keeps the last completed result. Open
    **Details** on an error to see the full diagnostic.
-3. **Last result** shows the estimated or supplied sigma in input units.
+3. **Last result** shows the estimated, supplied or rounding sigma in input
+   units, with a note when **Rounded integer data** could not apply.
    Use **Compare** to check for loss of weak features near noisy columns.
    Try **Generic** for independent planes or strongly unequal voxel spacing.
    BM4D can be substantially slower. It uses all three axes.
@@ -169,6 +170,10 @@ BM4D for reconstructed volumes
    At 0.5, expect about twice the processing time of the default setting.
 5. Check the box beside any numerical override you want to set.
    Sigma is in input units. **Reset BM4D defaults** clears overrides.
+   With automatic sigma, **Rounded integer data** takes the noise as the
+   rounding error of smooth, noiseless data rounded to integers 0-255.
+   Noisy integers pass its check without warning and read low, so leave it
+   off for measured data. A manual sigma overrides it.
    The cube and search menus offer powers of two and odd widths respectively.
    If the cube edge is smaller than the default step of 3, check **Step**
    and choose a spacing that fits before processing. Hiding the controls
@@ -202,7 +207,9 @@ Coarser scales also measure their gray range locally, so a preview can
 differ from a full run. BM4D aligns the box to the reference and binning
 grids and expands it to retain the full run's scales. This can require
 much of a small volume. The preview trims the extra voxels before display
-and export.
+and export. With **Rounded integer data**, a crop can pass or fail the
+integer check differently from the full volume, and the context shows an
+upper bound on scales because an accepted estimate filters one.
 
 The **Region preview** compares the cropped original, processed result and
 difference. **Save crop…** or Cmd+S (Ctrl+S) exports only the selection.
@@ -269,7 +276,8 @@ Use ``generic``, ``streak``, ``multiscale-streak``, ``fourier-svd`` or
   and automatic overrides by default. Saved overrides use ``"auto"``
   to retain profile adaptation or a number to pin the value. The optional
   ``strength`` multiplier defaults to 1 and is omitted when unset. A positive
-  ``sigma`` requires strength 1.
+  ``sigma`` requires strength 1. ``rounded_integers = true`` selects the
+  rounding noise model and is omitted when off.
 * An optional ``[region]`` with ``start`` and ``end`` arrays in D0, D1, D2
   order, zero-based with an exclusive end.
 
@@ -395,11 +403,15 @@ the run and region fields described in *Test a region*.
 * ``profile`` selects the ``normal`` or ``modified`` stage defaults. ``detail``
   is the slider value from 0 to 1.
 * ``sigma`` is the global noise standard deviation in ``sigma_units``
-  (``input intensity``). ``sigma_source`` is ``estimated`` or ``supplied``.
+  (``input intensity``). ``sigma_source`` is ``estimated``, ``supplied`` or
+  ``rounding``. With **Rounded integer data**, ``rounded_integers`` is
+  ``true`` in TIFF metadata and 1 in HDF5 attributes, and
+  ``rounding_fallback`` gives the reason when the option could not apply.
   Entering the recorded value manually selects a white noise model.
   The recorded ``sigma`` precedes strength and detail scaling. To repeat an
   estimated run, keep automatic estimation on and reuse the recorded
-  ``strength``.
+  ``strength``. To repeat a rounding run, also check **Rounded integer
+  data** and reuse the other recorded settings.
 * ``strength`` multiplies the estimated noise standard deviation and defaults
   to 1.
 * ``step_size`` is the spacing between reference cubes in voxels.

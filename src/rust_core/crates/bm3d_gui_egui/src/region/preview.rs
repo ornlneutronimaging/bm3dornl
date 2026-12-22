@@ -109,6 +109,9 @@ impl Preview {
             }
             ui.label("Full result unchanged");
         });
+        if let Some(info) = &self.result.run_info {
+            crate::rounding_fallback_note(ui, info);
+        }
         ui.separator();
         if self.view.show_navigation(ui, &self.original) {
             self.windows

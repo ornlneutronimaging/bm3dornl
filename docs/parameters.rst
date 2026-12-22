@@ -39,6 +39,15 @@ Check low-contrast structures for excessive smoothing.
      - 1.0
      - Finite positive multiplier for automatically estimated noise SD.
        A positive ``sigma`` requires ``strength=1``.
+   * - ``rounded_integers``
+     - ``False``
+     - Use for smooth, noiseless data rounded to integers 0-255: automatic
+       sigma becomes the rounding error at boundaries. Noisy integers can pass
+       without warning and give a low estimate. With automatic sigma, finite
+       values outside that integer grid in working precision trigger a
+       ``RuntimeWarning`` and ordinary estimation. A float64 value of
+       255.000001 becomes 255 in float32. A positive ``sigma`` overrides the
+       request without a fallback warning.
    * - ``signal_range``
      - ``None``
      - Use percentiles 1 and 99, with full-range fallback. An explicit

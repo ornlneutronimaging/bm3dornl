@@ -12,6 +12,7 @@ use super::{
     noise::NoiseProfile,
     pyramid::{Recomposer, bin2},
     reference::{PairCorrelation, finite_estimate, multiscale_applies, report_progress},
+    rounding::rounding_sigma,
     stage::Stage,
 };
 
@@ -102,6 +103,10 @@ pub struct Bm4dRun<F: Bm3dFloat> {
     pub primary: Option<Bm4dConfig<F>>,
     /// Additional Wiener cube edge for a blend of both detail endpoints.
     pub fine_wiener_cube_size: Option<usize>,
+    /// Whether the global noise SD is the rounding estimate.
+    pub rounding: bool,
+    /// Why requested rounding gave way to the ordinary estimate.
+    pub rounding_fallback: Option<String>,
 }
 
 /// Stream BM4D and return the noise level and adapted full-resolution parameters.
@@ -192,6 +197,23 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
     if min != max && (!normalize(min).is_finite() || !normalize(max).is_finite()) {
         return Err("normalized volume intensities must be finite".into());
     }
+    let (rounding, rounding_fallback) = if config.sigma == F::zero() && config.rounded_integers {
+        match rounding_sigma(shape, &mut read)? {
+            Ok(sigma) => (Some(F::from_f64_c(sigma)), None),
+            Err(reason) => (None, Some(reason)),
+        }
+    } else {
+        (None, None)
+    };
+    // An accepted rounding estimate filters one level, as a supplied sigma does.
+    let adaptation = Bm4dAdaptation {
+        binned_levels: if rounding.is_some() {
+            0
+        } else {
+            adaptation.binned_levels
+        },
+        ..adaptation
+    };
     let mut read_normalized = |planes| -> Result<Array3<F>, String> {
         let mut slab = read(planes)?;
         slab.mapv_inplace(normalize);
@@ -201,9 +223,11 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
         Ok(slab)
     };
     let mut run = Bm4dRun {
-        sigma: config.sigma.to_f64().unwrap(),
+        sigma: rounding.unwrap_or(config.sigma).to_f64().unwrap(),
         primary: None,
         fine_wiener_cube_size: None,
+        rounding: rounding.is_some(),
+        rounding_fallback,
     };
     if min == max {
         for planes in slabs(depth, slab_depth) {
@@ -213,22 +237,23 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
         report_progress(progress, total, total)?;
         return Ok(run);
     }
-    let mut noise = if config.sigma > F::zero() {
-        NoiseProfile::white(
-            depth,
-            config.sigma / span,
-            config.hard.cube_size,
-            config.wiener.cube_size,
-        )
-    } else {
-        NoiseProfile::estimate_streaming(
-            shape,
-            slab_depth,
-            config.hard.cube_size,
-            config.wiener.cube_size,
-            &mut read_normalized,
-        )?
-    };
+    let mut noise =
+        if let Some(sigma) = rounding.or((config.sigma > F::zero()).then_some(config.sigma)) {
+            NoiseProfile::white(
+                depth,
+                sigma / span,
+                config.hard.cube_size,
+                config.wiener.cube_size,
+            )
+        } else {
+            NoiseProfile::estimate_streaming(
+                shape,
+                slab_depth,
+                config.hard.cube_size,
+                config.wiener.cube_size,
+                &mut read_normalized,
+            )?
+        };
     check_nonnegative(noise.sigma_global, "normalized sigma")?;
     if noise.sigma_global == F::zero() {
         for planes in slabs(depth, slab_depth) {
@@ -297,8 +322,10 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
             report_progress(progress, done, total + count)
         };
         let coarser = adaptation.for_binned_level();
+        // The binned guide is not rounded data, so it always uses the ordinary estimate.
         let guide = Bm4dConfig {
             detail: 0.0,
+            rounded_integers: false,
             ..*config
         };
         let coarse =

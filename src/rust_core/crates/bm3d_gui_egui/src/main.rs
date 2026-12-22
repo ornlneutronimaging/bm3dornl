@@ -162,6 +162,16 @@ fn is_tiff(path: &std::path::Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
 }
 
+/// Warn under a result whose requested rounding estimate was not applied.
+pub(crate) fn rounding_fallback_note(ui: &mut egui::Ui, info: &serde_json::Value) {
+    if let Some(reason) = info["rounding_fallback"].as_str() {
+        ui.colored_label(
+            ui::colors::warning(ui),
+            format!("⚠ Rounded integer data not applied: {reason}"),
+        );
+    }
+}
+
 fn main() -> eframe::Result<()> {
     diagnostics::install();
     if std::env::args_os().skip(1).any(|arg| arg == "--batch") {
@@ -753,10 +763,10 @@ impl App {
                     .and_then(|v| v.run_info.as_ref())
                 && let Some(sigma) = info["sigma"].as_f64()
             {
-                let source = if info["sigma_source"] == "estimated" {
-                    "Estimated"
-                } else {
-                    "Supplied"
+                let source = match info["sigma_source"].as_str() {
+                    Some("estimated") => "Estimated",
+                    Some("rounding") => "Rounding",
+                    _ => "Supplied",
                 };
                 let value = if sigma == 0.0 || (1e-3..1e6).contains(&sigma) {
                     egui::emath::format_with_decimals_in_range(sigma, 0..=5)
@@ -766,6 +776,7 @@ impl App {
                 ui.label(format!(
                     "Last result · {source} sigma {value} (input units)"
                 ));
+                rounding_fallback_note(ui, info);
             }
             ui.add_space(8.0);
             match self.processing_manager.state() {

@@ -77,6 +77,15 @@ pub fn bm4d_metadata<F: Bm3dFloat>(options: Bm4dOptions<F>, run: Bm4dRun<F>) -> 
     if let Some(size) = run.fine_wiener_cube_size {
         info["fine_wiener_cube_size"] = json!(size);
     }
+    if options.rounded_integers {
+        info["rounded_integers"] = json!(true);
+        if run.rounding {
+            info["sigma_source"] = json!("rounding");
+        }
+        if let Some(reason) = run.rounding_fallback {
+            info["rounding_fallback"] = json!(reason);
+        }
+    }
     info
 }
 

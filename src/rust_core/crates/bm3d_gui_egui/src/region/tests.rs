@@ -669,3 +669,24 @@ fn crop_sequence_save_keeps_a_destination_that_appears() {
     assert!(staged[0].join("scan_004.tif").is_file());
     assert_eq!(staged[0].read_dir().unwrap().count(), 3);
 }
+
+#[test]
+fn rounded_integer_context_reports_an_upper_scale_bound() {
+    let mut p = App::default().bm3d_params;
+    p.volumetric = true;
+    let size = [32, 128, 128];
+    assert_eq!(
+        context_label(&p, size),
+        "Filtering context [32, 128, 128] · 2 scale(s)"
+    );
+    p.volume_options.rounded_integers = true;
+    assert_eq!(
+        context_label(&p, size),
+        "Filtering context [32, 128, 128] · up to 2 scale(s)"
+    );
+    p.volume_options.sigma = Some(1.0);
+    assert_eq!(
+        context_label(&p, size),
+        "Filtering context [32, 128, 128] · 1 scale(s)"
+    );
+}

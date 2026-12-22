@@ -115,10 +115,10 @@ pub(super) fn filter_with_progress(
     let run = status?;
     let mapped = output.finish(source.dim()).map_err(storage_error)?;
     let mut volume = Volume3D::new(mapped);
-    let levels = if run.primary.is_some() {
-        config.binned_levels(adaptation, source.dim().into()) + 1
-    } else {
-        0
+    let levels = match (&run.primary, run.rounding) {
+        (None, _) => 0,
+        (Some(_), true) => 1,
+        (Some(_), false) => config.binned_levels(adaptation, source.dim().into()) + 1,
     };
     let mut info = bm3d_io::bm4d_metadata(options, run);
     info[super::SCALE_COUNT] = levels.into();
@@ -183,6 +183,35 @@ mod tests {
         assert!(crate::scan_label(10, 8).contains("total unknown"));
         assert!(
             matches!(updates.last(), Some(ProcessingProgress::Volume { done, total }) if done==total && total>0)
+        );
+    }
+
+    #[test]
+    fn rounded_integer_setting_reaches_the_run_information() {
+        let data = Array3::from_shape_fn((8, 6, 7), |(z, y, x)| {
+            ((31 * z + 23 * y + 11 * x) % 37) as f32
+        });
+        let info = |data: &Array3<f32>, rounded_integers| {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let options = Bm4dOptions {
+                rounded_integers,
+                ..Default::default()
+            };
+            let input = Volume3D::from_input(data.clone());
+            let result = filter(&input, options, &AtomicBool::new(false), &tx);
+            result.unwrap().unwrap().run_info.unwrap()
+        };
+        let default = info(&data, false);
+        assert_eq!(default["sigma_source"], "estimated");
+        assert!(default.get("rounded_integers").is_none());
+        let rounded = info(&data, true);
+        assert_eq!(rounded["sigma_source"], "rounding");
+        assert_eq!(rounded["rounded_integers"], true);
+        let fallback = info(&(&data + 0.5), true);
+        assert_eq!(fallback["sigma_source"], "estimated");
+        assert_eq!(
+            fallback["rounding_fallback"],
+            "values are not all integers from 0 to 255"
         );
     }
 

@@ -9,6 +9,20 @@
   The Windows BM4D crash (#230) is not confirmed fixed.
 - Adjust BM4D smoothing with `strength` in Python or **Strength** in GUI
   Expert mode while keeping automatic noise estimation. The default is 1.
+- Opt in to a rounding noise model with `rounded_integers=True` in
+  `bm4d_denoise` and `bm3d_rust.estimate_noise_sigma_3d_rust`,
+  `Bm4dOptions::rounded_integers` and `estimate_noise_sigma_3d_with` in
+  Rust, or **Rounded integer data** in GUI Expert mode. Use it for smooth,
+  noiseless data rounded to integers 0-255: automatic sigma then becomes the
+  rounding error of boundary voxels and their plateau neighbors. The check
+  tests only the working values, so noisy integers can pass without warning
+  and give a low estimate. Rings or gradients also read low, and small crops
+  can read high. With automatic sigma, finite values outside that integer
+  grid in working precision trigger a warning and ordinary estimation;
+  filtering still rejects empty or non-finite volumes. A positive sigma
+  overrides the request without a fallback warning. To repeat a rounding
+  run, keep sigma automatic and reuse the option and strength. Results
+  without the option are unchanged.
 - Save and load versioned TOML settings in the GUI or run the same filters over many inputs with `--batch`, `--dry-run` and optional `--use-region`.
 - **Test region** lets you choose a box on three mean projections, compare a filtered preview and save the crop with its input coordinates.
 - The GUI can adjust Original and Processed contrast separately, save float TIFF slices with their original names, and orient TIFF input with `--detector`.
@@ -21,6 +35,10 @@
   from walls alongside unstriped controls, retaining the 3.5 default (#116).
 
 ### Changed
+
+- Rust: `Bm4dOptions`, `Bm4dConfig` and `Bm4dRun` have new public fields
+  (`rounded_integers`, `rounding`, `rounding_fallback`). Exhaustive struct
+  literals and patterns must add them or use `..`.
 
 - BM4D runs about 8 to 9% faster with the same output (#223).
 - BM4D frees each slab before combining scales, lowering peak memory by up

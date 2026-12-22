@@ -174,6 +174,88 @@ fn bm4d_exports_record_the_finished_run() {
 }
 
 #[test]
+fn rounded_integer_runs_export_and_read_back_in_both_formats() {
+    use bm3d_core::bm4d::Bm4dOptions;
+    use hdf5_metno::types::VarLenUnicode;
+    use tiff::{decoder::Decoder, tags::Tag};
+
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let integers = Array3::from_shape_fn((6, 6, 6), |(a, b, c)| {
+        ((31 * a + 23 * b + 11 * c) % 37) as f32
+    });
+    for (offset, source, fallback) in [
+        (0.0, "rounding", None),
+        (
+            0.5,
+            "estimated",
+            Some("values are not all integers from 0 to 255"),
+        ),
+    ] {
+        let input = Volume3D::new(&integers + offset);
+        let mut manager = crate::processing::ProcessingManager::new();
+        manager.start_bm4d(
+            input.clone(),
+            Bm4dOptions {
+                rounded_integers: true,
+                ..Default::default()
+            },
+        );
+        let start = std::time::Instant::now();
+        while manager.is_processing() {
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            manager.poll_progress();
+        }
+        let result = manager.take_processed_result().unwrap();
+        let save = |format: SaveFormat| {
+            let path = dir.path().join(format!("{offset}.{}", format.extension()));
+            let req = SaveRequest::new(
+                path.clone(),
+                SaveDataType::Processed,
+                format,
+                "/data".into(),
+            )
+            .unwrap();
+            export(req, &input, Some(&result), &Progress::default()).unwrap();
+            path
+        };
+        let mut reader =
+            Decoder::new(std::fs::File::open(save(SaveFormat::Tiff)).unwrap()).unwrap();
+        let info: serde_json::Value =
+            serde_json::from_str(&reader.get_tag_ascii_string(Tag::ImageDescription).unwrap())
+                .unwrap();
+        assert_eq!(info["rounded_integers"], true);
+        assert_eq!(info["sigma_source"], source);
+        assert_eq!(info["rounding_fallback"].as_str(), fallback);
+        let ds = hdf5_metno::File::open(save(SaveFormat::Hdf5))
+            .unwrap()
+            .dataset("data")
+            .unwrap();
+        let text = |name: &str| {
+            ds.attr(name)
+                .unwrap()
+                .read_scalar::<VarLenUnicode>()
+                .unwrap()
+        };
+        assert_eq!(
+            ds.attr("rounded_integers")
+                .unwrap()
+                .read_scalar::<u64>()
+                .unwrap(),
+            1
+        );
+        assert_eq!(text("sigma_source").as_str(), source);
+        let sigma = ds.attr("sigma").unwrap().read_scalar::<f64>().unwrap();
+        assert_eq!(sigma, info["sigma"].as_f64().unwrap());
+        match fallback {
+            Some(reason) => assert_eq!(text("rounding_fallback").as_str(), reason),
+            None => assert!(ds.attr("rounding_fallback").is_err()),
+        }
+    }
+}
+
+#[test]
 fn background_difference_counts_written_planes_in_both_formats() {
     let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();

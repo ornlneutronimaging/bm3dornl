@@ -107,6 +107,65 @@ fn leave_fields(app: &mut App, method: &str) {
 }
 
 #[test]
+fn batch_hdf5_records_accepted_and_fallback_rounding() {
+    use hdf5_metno::types::VarLenUnicode;
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cases = [
+        ("one", 0.0, "rounding", None),
+        (
+            "two",
+            0.5,
+            "estimated",
+            Some("values are not all integers from 0 to 255"),
+        ),
+    ];
+    for (name, offset, ..) in cases {
+        let data = Array3::from_shape_fn((8, 8, 8), |(i, j, k)| {
+            ((3 * i + 11 * j + 5 * k) % 29) as f32 + offset
+        });
+        hdf5_metno::File::create(dir.join(format!("{name}.h5")))
+            .unwrap()
+            .new_dataset_builder()
+            .with_data(data.view())
+            .create("scan")
+            .unwrap();
+    }
+    let mut a = args(dir, "bm4d");
+    a.inputs = vec![dir.join("one.h5"), dir.join("two.h5")];
+    let text = std::fs::read_to_string(&a.settings).unwrap();
+    let text = text.replace("[region]", "[bm4d]\nrounded_integers = true\n[region]");
+    std::fs::write(&a.settings, text).unwrap();
+    assert_eq!(execute(&a, &AtomicBool::new(false)), 0);
+    for (name, _, source, fallback) in cases {
+        let path = a.output.join(format!("{name}_processed.h5"));
+        let ds = hdf5_metno::File::open(path)
+            .unwrap()
+            .dataset("data")
+            .unwrap();
+        let text = |key: &str| {
+            ds.attr(key)
+                .unwrap()
+                .read_scalar::<VarLenUnicode>()
+                .unwrap()
+        };
+        assert_eq!(
+            ds.attr("rounded_integers")
+                .unwrap()
+                .read_scalar::<u64>()
+                .unwrap(),
+            1
+        );
+        assert_eq!(text("sigma_source").as_str(), source);
+        match fallback {
+            Some(reason) => assert_eq!(text("rounding_fallback").as_str(), reason),
+            None => assert!(ds.attr("rounding_fallback").is_err()),
+        }
+    }
+}
+
+#[test]
 fn gui_and_batch_match_bit_for_bit_for_all_methods() {
     let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
     let tmp = tempfile::tempdir().unwrap();

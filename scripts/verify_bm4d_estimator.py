@@ -73,16 +73,16 @@ def volumes(shape):
     }
 
 
-def check(clean, noisy, limit, denoise=True):
+def check(clean, noisy, limit, denoise=True, rounded=False):
     for precision, estimate in [
         ("float32", bm3d_rust.estimate_noise_sigma_3d_rust),
         ("float64", bm3d_rust.estimate_noise_sigma_3d_rust_f64),
     ]:
         v = noisy.astype(precision)
-        sigma = estimate(v)
+        sigma = estimate(v, rounded_integers=rounded)
         assert limit[0] <= sigma <= limit[1], (precision, sigma, limit)
         if denoise:
-            out = bm4d_denoise(v, precision=precision)
+            out = bm4d_denoise(v, precision=precision, rounded_integers=rounded)
             if limit[1] == 0:
                 np.testing.assert_array_equal(out, v)
             else:
@@ -112,8 +112,22 @@ def materials():
         for sd in (0.0, 0.2, 0.35):
             print(blur, sd, flush=True)
             noisy = np.rint(clean + rng.normal(0, sd, clean.shape))
+            if blur == 1.5 and sd == 0.0:
+                # The default estimate on the opt-in input equals next's.
+                for precision, expected in [
+                    ("float32", 0.3706449270248413),
+                    ("float64", 0.37064492216456635),
+                ]:
+                    estimate = bm3d_rust.estimate_noise_sigma_3d_rust
+                    if precision == "float64":
+                        estimate = bm3d_rust.estimate_noise_sigma_3d_rust_f64
+                    assert estimate(noisy.astype(precision)) == expected, precision
             check(
-                clean, noisy, {0.0: (0.0, 0.2), 0.2: (0.08, 0.4), 0.35: (0.25, 1.6)}[sd]
+                clean,
+                noisy,
+                {0.0: (0.0, 0.2), 0.2: (0.08, 0.4), 0.35: (0.25, 1.6)}[sd],
+                # Rounding is the only error in this case.
+                rounded=blur == 1.5 and sd == 0.0,
             )
     for clean in (255 * phantom(), phantom((96, 128, 128), levels)):
         noisy = np.rint(clean + rng.normal(0, 0.2, clean.shape)).clip(0, 255)
