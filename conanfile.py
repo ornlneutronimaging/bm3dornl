@@ -87,9 +87,8 @@ class Bm3dornl(ConanFile):
                         f"bm3dornl needs macOS {MACOS_ARM64_MINIMUM} or newer, not {target}"
                     )
         elif settings.os == "Linux":
-            libc = settings.get_safe("os.libc") or self.conf.get(
-                "tools.gnu:host_triplet", default=""
-            )
+            libc = settings.get_safe("os.libc") or ""
+            libc += self.conf.get("tools.gnu:host_triplet", default="")
             if not libc and not cross_building(self):
                 libc = running_libc()
             if "musl" in libc:
