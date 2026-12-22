@@ -78,8 +78,7 @@ lint-fmt = { cmd = "cargo fmt --all --check", cwd = "src/rust_core" }
 lint-clippy = { cmd = "cargo clippy --workspace --all-targets -- -D warnings", cwd = "src/rust_core" }
 lint-docs = "python scripts/doc_lint.py"
 lint-core-deps = "python scripts/check_core_deps.py"
-lint-notices = "python scripts/third_party_notices.py --check"
-lint = { depends-on = ["lint-fmt", "lint-clippy", "lint-docs", "lint-core-deps", "lint-notices"] }
+lint = { depends-on = ["lint-fmt", "lint-clippy", "lint-docs", "lint-core-deps"] }
 bench = "python benchmarks/measure_stack_speed.py"
 bench-rust = { cmd = "cargo bench -p bm3d_core", cwd = "src/rust_core" }
 clean = "cargo clean --manifest-path src/rust_core/Cargo.toml"

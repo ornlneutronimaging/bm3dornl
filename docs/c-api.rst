@@ -8,9 +8,10 @@ It is outside this interface. The library has no Python or GUI runtime dependenc
 Install with Conan
 ------------------
 
-Releases after 0.15.0 carry one Conan 2 archive per system on the `releases page
-<https://github.com/ornlneutronimaging/bm3dornl/releases>`_. An archive holds the
-shared and the static library, so you need no Rust and no clone.
+From release 0.16.0 on, the `releases page
+<https://github.com/ornlneutronimaging/bm3dornl/releases>`_ has one Conan 2 archive
+per system. It holds the shared and the static library, so you need no Rust and no
+clone. Download only the archive for your system.
 
 ============================================== ====================================
 Archive                                        Tested with
@@ -20,9 +21,10 @@ Archive                                        Tested with
 ============================================== ====================================
 
 The Linux archive needs glibc, so it does not work on musl systems such as
-Alpine. The oldest glibc it supports has not been established. Conan does not check
-this, and on an older system linking or starting your program fails. The macOS
-archive targets macOS 11. Archives for Windows x64 and ARM64 have not been tested.
+Alpine. The oldest glibc it supports has not been established. Conan cannot detect
+that your system has an older glibc: the install succeeds, and linking or starting
+your program fails. The macOS archive targets macOS 11. Archives for Windows x64 and
+ARM64 have not been tested.
 
 You need these tools:
 
@@ -42,7 +44,7 @@ on Linux, ``shasum -a 256`` on macOS or ``Get-FileHash`` in PowerShell.
 .. code-block:: ini
 
     [requires]
-    bm3dornl/<version>
+    bm3dornl/0.16.0
 
     [options]
     bm3dornl/*:shared=True
@@ -57,6 +59,9 @@ on Linux, ``shasum -a 256`` on macOS or ``Get-FileHash`` in PowerShell.
 
 .. code-block:: cmake
 
+    cmake_minimum_required(VERSION 3.23)
+    project(my_program LANGUAGES CXX)
+    add_executable(my_program main.cpp)
     find_package(bm3dornl CONFIG REQUIRED)
     target_link_libraries(my_program PRIVATE bm3dornl::bm3dornl)
 
@@ -67,10 +72,14 @@ have a default profile.
 
     pip install conan==2.35.0
     conan profile detect
-    conan cache restore bm3dornl-<version>-conan-linux-x86_64.tgz
+    conan cache restore bm3dornl-0.16.0-conan-linux-x86_64.tgz
     conan install . --no-remote
     cmake --preset conan-release
     cmake --build --preset conan-release
+
+Restoring replaces the same bm3dornl version in your Conan cache and leaves other
+packages alone. ``--no-remote`` keeps the install offline, so check and restore the
+archive of each new version before you change ``conanfile.txt`` to it.
 
 For a debug build add ``-s build_type=Debug`` to ``conan install`` and use the
 ``conan-debug`` presets. After changing the version or the linkage, delete the

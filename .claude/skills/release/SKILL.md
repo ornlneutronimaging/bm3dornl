@@ -153,13 +153,20 @@ curl -fsSL https://bm3dornl.readthedocs.io/en/stable/ | grep -F 'X.Y.Z'
 
 A failed Conan build turns the Release run red but blocks no other destination.
 List the jobs that did not pass. If they are only `Build Conan packages / ...` and
-`Attach Conan packages`, rerun them. The set is complete when the release lists
-four `bm3dornl-X.Y.Z-conan-*.tgz` files.
+`Attach Conan packages`, rerun them.
 
 ```sh
 gh run view RUN_ID --json jobs --jq '.jobs[] | select(.conclusion != "success") | .name'
 gh run rerun RUN_ID --failed
 ```
+
+The attach job checks all four archives first, then uploads them one by one. If an
+upload fails it removes the files it added, so the release holds four
+`bm3dornl-X.Y.Z-conan-*.tgz` files or none. If its log says `remove by hand`, or the
+job was cancelled, delete the leftover files with `gh release delete-asset` after
+authorization and rerun. If it stops because the release already holds a different
+file, someone may have downloaded that file. Stop for a decision and do not
+replace it.
 
 A defect in the recipe or workflow cannot be fixed under the same tag. Ship the
 archives with the next release.
