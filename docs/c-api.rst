@@ -13,18 +13,20 @@ From release 0.16.0 on, the `releases page
 per system. It holds the shared and the static library, so you need no Rust and no
 clone. Download only the archive for your system.
 
-============================================== ====================================
-Archive                                        Tested with
-============================================== ====================================
-``bm3dornl-<version>-conan-linux-x86_64.tgz``  GCC 11 and 15, Clang 22, glibc 2.34
-``bm3dornl-<version>-conan-macos-arm64.tgz``   Apple Clang 21, Clang 23, GCC 16
-============================================== ====================================
+=============================================== ======================================
+Archive                                         Tested with
+=============================================== ======================================
+``bm3dornl-<version>-conan-linux-x86_64.tgz``   GCC 11, 14 and 15, Clang 22
+``bm3dornl-<version>-conan-macos-arm64.tgz``    Apple Clang 21, Clang 23, GCC 16
+``bm3dornl-<version>-conan-windows-x64.tgz``    Visual Studio 2026, ``/MD`` and ``/MDd``
+``bm3dornl-<version>-conan-windows-arm64.tgz``  Visual Studio 2026, ``/MD`` and ``/MDd``
+=============================================== ======================================
 
-The Linux archive needs glibc, so it does not work on musl systems such as
-Alpine. The oldest glibc it supports has not been established. Conan cannot detect
-that your system has an older glibc: the install succeeds, and linking or starting
-your program fails. The macOS archive targets macOS 11. Archives for Windows x64 and
-ARM64 have not been tested.
+The Linux archive needs glibc 2.28 or newer and does not work on musl systems such
+as Alpine. Conan cannot detect that your system has an older glibc: the install
+succeeds, and linking or starting your program fails. The macOS archive targets
+macOS 11. On Windows, Conan accepts Visual Studio 2017 and newer, but only 2026 has
+been tested.
 
 You need these tools:
 
