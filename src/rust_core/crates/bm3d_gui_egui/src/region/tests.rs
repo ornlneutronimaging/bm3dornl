@@ -697,7 +697,7 @@ fn rounded_integer_context_reports_an_upper_scale_bound() {
 }
 
 #[test]
-fn supplied_sigma_context_keeps_the_levels_and_search_width_of_the_volume() {
+fn supplied_sigma_context_covers_the_guide_and_the_wide_finer_filter() {
     let input = Volume3D::new(Array3::zeros((40, 400, 400)));
     let b = Bounds {
         start: [20, 200, 200],
@@ -707,18 +707,17 @@ fn supplied_sigma_context_keeps_the_levels_and_search_width_of_the_volume() {
     p.volumetric = true;
     let automatic = filter::context(&input, b, &p).unwrap();
     p.volume_options.sigma = Some(1.0);
-    assert_eq!(filter::context(&input, b, &p).unwrap(), automatic);
-    // A single 7-wide level needs a context large enough to stay 7 wide.
+    for detail in [0.0, 0.5] {
+        p.volume_options.detail = detail;
+        assert_eq!(filter::context(&input, b, &p).unwrap(), automatic);
+    }
+    // One 11-wide scale needs a halo of 13 voxels per stage and the reference grid of 3.
     p.volume_options.detail = 1.0;
     let sharp = filter::context(&input, b, &p).unwrap();
-    let (cfg, adaptation) = p.volume_options.resolve();
-    assert_eq!(cfg.binned_levels(adaptation, sharp.size()), 0);
-    assert_eq!(cfg.search_windows(adaptation, sharp.size()), [7, 7]);
-    assert!(sharp.size()[1] < automatic.size()[1]);
-    // A typed width is independent of the context.
-    p.volume_options.search_window = Some(3);
-    let typed = filter::context(&input, b, &p).unwrap();
-    assert!(typed.size()[1] < sharp.size()[1]);
+    assert_eq!((sharp.start[1], sharp.end[1]), (174, 228));
+    for a in [1, 2] {
+        assert!(automatic.start[a] <= sharp.start[a] && automatic.end[a] >= sharp.end[a]);
+    }
 }
 
 #[test]
@@ -731,7 +730,9 @@ fn supplied_sigma_preview_matches_the_full_result_across_scales() {
         start: [17, 10, 60],
         end: [20, 14, 70],
     };
-    for (detail, scales) in [(0.0, 2), (0.5, 2), (1.0, 1)] {
+    for (detail, scales, width, finer) in
+        [(0.0, 2, 7, None), (0.5, 2, 7, Some(11)), (1.0, 1, 11, None)]
+    {
         let mut app = App::default();
         app.setup_volume(source.clone());
         app.bm3d_params.volumetric = true;
@@ -765,6 +766,7 @@ fn supplied_sigma_preview_matches_the_full_result_across_scales() {
         );
         let info = preview.run_info.unwrap();
         assert_eq!(info["scale_count"], scales);
-        assert_eq!(info["effective_search_window"], 7);
+        assert_eq!(info["effective_search_window"], width);
+        assert_eq!(info["fine_search_window"], serde_json::json!(finer));
     }
 }

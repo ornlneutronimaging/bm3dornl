@@ -172,8 +172,8 @@ With ``detail=1``, you can try ``strength=0.95`` alongside the default
 results with the original volume.
 
 Use a positive ``sigma`` when you know the SD of white noise in input units.
-It requires ``strength=1`` and uses the same binned levels and search width
-as automatic estimation. The mean of 2 × 2 × 2 voxels divides the SD of white
+It requires ``strength=1``. The smoother filter uses the same binned levels
+and search width as automatic estimation. The mean of 2 × 2 × 2 voxels divides the SD of white
 noise by √8, so each binned level takes the SD of the level above over √8.
 This holds only for independent noise with equal variance in every voxel.
 Correlated noise falls more slowly, so more of it remains on the binned
@@ -188,15 +188,18 @@ Versions up to 0.15.0 filtered a supplied ``sigma`` at a single scale with an
 11-voxel search. On volumes large enough for a binned level, Python and
 the GUI cannot repeat such a run. Install the version named in its run
 information, or in Rust set ``Bm4dAdaptation::binned_levels`` to 0.
-The modified profile and smaller volumes give the same result as before.
+The modified profile, smaller volumes and ``detail=1`` give the same result
+as before.
 
 **Detail.** The default (``detail=0``) uses the full noise model. Raise
 ``detail`` if fine structures look too smooth and more grain is acceptable. At
 ``detail=1``, the filter uses a flat spectrum and omits coarse recomposition.
 It uses 90% of the strength-scaled noise SD or, if you supply a positive
 ``sigma``, 90% of that value. For example, with ``sigma=10`` the smoother
-filter uses 10 and the finer filter uses 9. With a positive ``sigma``,
-``detail=1`` filters a single scale.
+filter uses 10 and the finer filter uses 9.
+
+With a positive ``sigma``, the finer filter works at a single scale and keeps
+the 11-voxel search. Raising ``detail`` is then slower than the default.
 
 With the ordinary automatic estimate, both filters keep relative plane levels
 and use the binned guide to locate noisy columns. The smoother filter spares
@@ -255,7 +258,8 @@ full output is allocated in RAM. The GUI also uses temporary files for
 input and processing results. See :doc:`gui` for disk requirements.
 
 The normal profile searches 7 voxels wide on each level large enough to be
-binned and 11 elsewhere, unless ``search_window`` is given. The output defaults to float32. Automatic intensity
+binned and 11 elsewhere, unless ``search_window`` is given. With a positive
+``sigma``, the finer filter always searches 11 voxels wide by default. The output defaults to float32. Automatic intensity
 normalization uses the 1st and 99th percentiles. If they coincide or the
 volume has 100 voxels or fewer, normalization subtracts the volume minimum
 and divides by the full intensity span. A supplied ``signal_range`` sets the

@@ -174,10 +174,12 @@ BM4D for reconstructed volumes
    where increasing detail can suppress them. The finer result gets the
    slider value squared as its weight, or 25% at 0.5. Most of the change
    happens in the upper half. Intermediate settings run both filters.
-   At 0.5, expect about twice the processing time of the default setting.
+   At 0.5, expect about twice the processing time of the default setting,
+   and more with a manual Sigma.
 5. Check the box beside any numerical override you want to set.
    Sigma is in input units. A value above the real noise fades small features.
-   For fine detail in independent noise, try the **Detail** slider.
+   For fine detail in independent noise, try the **Detail** slider. It runs
+   slower with a manual Sigma.
    **Reset BM4D defaults** clears overrides.
    With automatic sigma, **Rounded integer data** takes the noise as the
    rounding error of smooth, noiseless data rounded to integers 0-255.
@@ -418,8 +420,8 @@ the run and region fields described in *Test a region*.
   ``rounding_fallback`` gives the reason when the option could not apply.
   Entering a positive recorded value manually selects a white noise model.
   Versions up to 0.15.0 filtered a supplied sigma at one scale. To repeat such
-  a run on a volume large enough for a binned level, use the recorded
-  ``version``.
+  a run with detail below 1 on a volume large enough for a binned level, use
+  the recorded ``version``.
   The recorded ``sigma`` precedes strength and detail scaling. To repeat an
   estimated run, keep automatic estimation on and reuse the recorded
   ``strength``. To repeat a rounding run, also check **Rounded integer
@@ -448,6 +450,8 @@ for the primary filter (the smoother filter when blending).
 * ``scale_count`` counts filtered scales including full resolution.
 * ``fine_wiener_cube_size`` gives the finer filter's Wiener cube edge in
   voxels only when the run blends both filters (0 < detail < 1).
+* ``fine_search_window`` gives the finer filter's search cube edge for the
+  same runs. With a supplied sigma it can exceed ``effective_search_window``.
 
 Keyboard Shortcuts
 ------------------

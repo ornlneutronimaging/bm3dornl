@@ -222,7 +222,7 @@ mod tests {
             ((31 * z + 23 * y + 11 * x) % 37) as f32
         });
         let input = Volume3D::from_input(data);
-        for (detail, scales) in [(0.0, 2), (1.0, 1)] {
+        for (detail, scales, width, finer) in [(0.5, 2, 7, Some(11)), (1.0, 1, 11, None)] {
             let (tx, _rx) = std::sync::mpsc::channel();
             let options = Bm4dOptions {
                 sigma: Some(2.0),
@@ -235,7 +235,8 @@ mod tests {
             let info = result.unwrap().unwrap().run_info.unwrap();
             assert_eq!(info["sigma_source"], "supplied");
             assert_eq!(info[super::super::SCALE_COUNT], scales);
-            assert_eq!(info["effective_search_window"], 7);
+            assert_eq!(info["effective_search_window"], width);
+            assert_eq!(info["fine_search_window"], serde_json::json!(finer));
         }
     }
 

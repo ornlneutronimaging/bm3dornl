@@ -27,7 +27,8 @@ Check low-contrast structures for excessive smoothing.
        or 25% at 0.5.
        Expect most of the change above 0.5. Even strong features can fade
        inside a detected noisy column. Intermediate settings run both filters.
-       At 0.5, expect about twice the processing time of the default setting.
+       At 0.5, expect about twice the processing time of the default setting,
+       and more with a positive ``sigma``.
    * - ``sigma``
      - ``None``
      - Estimate noise, as for zero. A positive value specifies white noise
@@ -62,7 +63,8 @@ Check low-contrast structures for excessive smoothing.
        Step cannot exceed the smaller edge.
    * - ``search_window``
      - ``None``
-     - Odd edge 11, reduced to 7 on levels large enough to be binned.
+     - Odd edge 11, reduced to 7 on levels large enough to be binned. The finer
+       filter keeps 11 with a positive ``sigma``.
    * - ``max_matches``, ``threshold``
      - Both ``None``
      - Normal starts at 16 and 32 matches and multiplier 2.7. At normalized

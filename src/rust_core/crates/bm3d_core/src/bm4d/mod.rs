@@ -32,7 +32,7 @@ pub use streaming::{
     bm4d_denoise_with_adaptation,
 };
 
-/// Search window edge where the policy and shape admit a binned level.
+/// Search window edge on a level whose coarse scales come from a binned level.
 const FINE_SEARCH_WINDOW: usize = 7;
 const MEDIUM_NOISE: f64 = 0.08;
 
@@ -51,7 +51,7 @@ pub struct Bm4dAdaptation {
     pub escalate_threshold: bool,
     /// Number of successive 2x binned levels. A one-level policy has no edge protection.
     pub binned_levels: u8,
-    /// Search at most 7 voxels wide where the policy and shape admit a binned level.
+    /// Search at most 7 voxels wide on a level that takes coarse scales from a binned level.
     pub narrow_search: bool,
     /// Scale Stage 1 match threshold with local noise variance.
     pub adapt_hard_match_threshold: bool,
@@ -226,9 +226,13 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
     }
 
     /// Search window edges of the hard-threshold and Wiener stages for a volume of this shape.
-    pub fn search_windows(&self, adaptation: Bm4dAdaptation, shape: [usize; 3]) -> [usize; 2] {
+    pub(super) fn search_windows(
+        &self,
+        adaptation: Bm4dAdaptation,
+        shape: [usize; 3],
+    ) -> [usize; 2] {
         let narrow = adaptation.narrow_search
-            && reference::binned_level_fits(self, adaptation, shape.into());
+            && reference::multiscale_applies(self, adaptation, shape.into());
         [self.hard.search_window, self.wiener.search_window].map(|window| {
             if narrow {
                 window.min(FINE_SEARCH_WINDOW)

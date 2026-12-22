@@ -143,58 +143,76 @@ fn phases<F: Bm3dFloat>(
     let hard_size = config.hard.cube_size;
     let mut size = config.wiener.cube_size;
     let mut hard_matches = config.hard.max_matches;
-    let [hard_window, wiener_window] = config.search_windows(adaptation, [depth, rows, cols]);
+    let shape = [depth, rows, cols];
+    let windows = config.search_windows(adaptation, shape);
     // Only correlated noise, which needs an estimate, enlarges the cube.
     if estimated && adaptation.escalate_wiener_cube_size && config.detail != 1.0 {
         size = size.max(5);
     }
-    if adaptation.escalate_max_matches {
+    // A single scale with a supplied SD counts the configured cap.
+    if (estimated || multiscale) && adaptation.escalate_max_matches {
         hard_matches = hard_matches.max(32);
     }
-    let radius = (hard_window / 2).max(wiener_window / 2);
-    // Each stage reads its search halo on both sides of the planes it filters.
-    let halo = |window: usize, cube: usize| (window / 2 * 2).saturating_add(cube.saturating_sub(1));
-    let (hard_halo, wiener_halo) = (halo(hard_window, hard_size), halo(wiener_window, size));
-    let pilot = slab
-        .saturating_add(wiener_halo)
-        .saturating_mul(2)
-        .min(depth);
-    let input = slab
-        .saturating_add(hard_halo.max(wiener_halo).saturating_mul(2))
-        .min(depth);
-    let batch = super::tiling::batch_voxel_bound(
-        [slab, rows, cols],
-        config.wiener.step_size,
-        size,
-        radius,
-        threads,
-    );
-    let accumulators = batch.saturating_mul(size_of::<(F, F)>() as u64);
-    let shape = [depth, rows, cols];
     let mixed = config.detail > 0. && config.detail < 1.;
     let worker_depth = if mixed && multiscale {
         super::pyramid::max_pass_depth(depth, slab)
     } else {
         slab
     };
-    let workers = super::tiling::active_workers(
-        shape,
-        worker_depth,
-        config.hard.step_size,
-        config.hard.cube_size,
-        radius,
-        threads,
-    );
-    let scratch =
-        worker_bytes(shape, config, size, radius, hard_matches).saturating_mul(workers as u64);
-    // A reader that converts dtype or layout holds a second copy until the stage starts.
-    let stage = planes(input).saturating_add(
-        planes(input).max(
-            planes(slab)
-                .saturating_add(accumulators)
-                .saturating_add(scratch),
-        ),
-    );
+    // Pilot planes and stage bytes of one filter with the given search windows.
+    let filter = |[hard_window, wiener_window]: [usize; 2]| {
+        let radius = (hard_window / 2).max(wiener_window / 2);
+        // Each stage reads its search halo on both sides of the planes it filters.
+        let halo =
+            |window: usize, cube: usize| (window / 2 * 2).saturating_add(cube.saturating_sub(1));
+        let (hard_halo, wiener_halo) = (halo(hard_window, hard_size), halo(wiener_window, size));
+        let pilot = slab
+            .saturating_add(wiener_halo)
+            .saturating_mul(2)
+            .min(depth);
+        let input = slab
+            .saturating_add(hard_halo.max(wiener_halo).saturating_mul(2))
+            .min(depth);
+        let batch = super::tiling::batch_voxel_bound(
+            [slab, rows, cols],
+            config.wiener.step_size,
+            size,
+            radius,
+            threads,
+        );
+        let accumulators = batch.saturating_mul(size_of::<(F, F)>() as u64);
+        let workers = super::tiling::active_workers(
+            shape,
+            worker_depth,
+            config.hard.step_size,
+            hard_size,
+            radius,
+            threads,
+        );
+        let scratch =
+            worker_bytes(shape, config, size, radius, hard_matches).saturating_mul(workers as u64);
+        // A reader that converts dtype or layout holds a second copy until the stage starts.
+        let stage = planes(input).saturating_add(
+            planes(input).max(
+                planes(slab)
+                    .saturating_add(accumulators)
+                    .saturating_add(scratch),
+            ),
+        );
+        (pilot, stage)
+    };
+    let (pilot, mut stage) = filter(windows);
+    // The filters of a blend run in turn, each with its own pilot.
+    let mut fine_pilot = 0;
+    if mixed {
+        let finer = Bm4dConfig {
+            detail: 1.0,
+            ..*config
+        };
+        let (finer_pilot, finer_stage) = filter(finer.search_windows(adaptation, shape));
+        fine_pilot = finer_pilot;
+        stage = stage.max(finer_stage);
+    }
     let (retained, recompose) = if multiscale && config.detail < 1.0 {
         let pass = super::pyramid::max_pass_depth(depth, slab);
         // The slab joined with up to two held planes, the result and its correction.
@@ -228,8 +246,8 @@ fn phases<F: Bm3dFloat>(
             })
         };
         let wiener_matches = config.wiener.max_matches;
-        pair(&config.hard, hard_size, hard_window, hard_matches)
-            .saturating_add(pair(&config.wiener, size, wiener_window, wiener_matches))
+        pair(&config.hard, hard_size, windows[0], hard_matches)
+            .saturating_add(pair(&config.wiener, size, windows[1], wiener_matches))
             .saturating_mul(1 + u64::from(mixed))
     } else {
         0
@@ -245,7 +263,7 @@ fn phases<F: Bm3dFloat>(
         .saturating_add(columns)
         .saturating_add(stage.max(recompose));
     if mixed {
-        fine = fine.saturating_add(planes(pilot.saturating_add(slab)));
+        fine = fine.saturating_add(planes(fine_pilot.saturating_add(slab)));
     }
     if !multiscale {
         return Phases {
@@ -491,7 +509,7 @@ mod tests {
             sigma: Some(1.0),
             ..Default::default()
         };
-        let scratch = worker_bytes([32; 3], &options.resolve().0, 4, 5, 32);
+        let scratch = worker_bytes([32; 3], &options.resolve().0, 4, 5, 16);
         assert_eq!(
             options.buffer_bytes([32; 3], 1),
             640 * 1024 + 3 * 32 * 4 + scratch
@@ -531,20 +549,33 @@ mod tests {
         options.sigma = Some(0.1);
         let sharp = default_phases(options, shape, 8);
         assert_eq!((sharp.noise, sharp.binning, sharp.level), (0, 0, 0));
+        let fine = 10 * 1024 * 1024;
+        let scratch = 8 * worker_bytes(shape, &options.resolve().0, 4, 5, 16);
+        assert_eq!(options.buffer_bytes(shape, 8), fine + 3 * 32 * 4 + scratch);
         options.detail = 0.0;
         let supplied = default_phases(options, shape, 8);
-        assert!(supplied.full >= sharp.full + correction);
         // The binned input and its estimate stay live beside the guide's own buffers.
         assert!(supplied.level > 2 * correction && supplied.binning > correction);
+    }
 
-        let (config, mut adaptation) = options.resolve();
-        adaptation.binned_levels = 0;
-        let fine = 10 * 1024 * 1024;
-        let scratch = 8 * worker_bytes(shape, &config, 4, 5, 32);
-        assert_eq!(
-            phases(&config, adaptation, shape, 8).peak(),
-            fine + 3 * 32 * 4 + scratch
-        );
+    #[test]
+    fn a_blend_counts_the_wider_pilot_of_the_finer_filter() {
+        let plane = 512 * 512 * 4;
+        let added = |search_window| {
+            let full = |detail| {
+                let options = Bm4dOptions::<f32> {
+                    sigma: Some(0.1),
+                    detail,
+                    search_window,
+                    ..Default::default()
+                };
+                default_phases(options, [512; 3], 4).full
+            };
+            full(0.5) - full(0.0)
+        };
+        // Pilots of 2 x (32 + 10 + 3) and 2 x (32 + 6 + 3) planes beside one slab.
+        assert!(added(None) >= (90 + 32) * plane);
+        assert_eq!(added(Some(7)), (82 + 32) * plane);
     }
 
     #[test]

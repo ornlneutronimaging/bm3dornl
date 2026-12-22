@@ -103,6 +103,8 @@ pub struct Bm4dRun<F: Bm3dFloat> {
     pub primary: Option<Bm4dConfig<F>>,
     /// Additional Wiener cube edge for a blend of both detail endpoints.
     pub fine_wiener_cube_size: Option<usize>,
+    /// Search window edge of the finer filter for a blend of both detail endpoints.
+    pub fine_search_window: Option<usize>,
     /// Whether the global noise SD is the rounding estimate.
     pub rounding: bool,
     /// Why requested rounding gave way to the ordinary estimate.
@@ -226,6 +228,7 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
         sigma: rounding.unwrap_or(config.sigma).to_f64().unwrap(),
         primary: None,
         fine_wiener_cube_size: None,
+        fine_search_window: None,
         rounding: rounding.is_some(),
         rounding_fallback,
     };
@@ -285,6 +288,7 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
             ..*config
         });
         run.fine_wiener_cube_size = Some(fine.wiener.cube_size);
+        run.fine_search_window = Some(fine.hard.search_window);
         Some(FinePass::new(
             shape,
             fine,

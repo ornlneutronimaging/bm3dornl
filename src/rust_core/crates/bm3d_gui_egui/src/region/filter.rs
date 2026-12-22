@@ -29,7 +29,6 @@ pub fn context(
         }
         let (config, adaptation) = params.volume_options.resolve();
         let levels = config.binned_levels(adaptation, shape);
-        let windows = config.search_windows(adaptation, shape);
         let bin = 1usize << levels;
         let grid = config.hard.step_size * bin;
         let halo = config.hard.halo() + config.wiener.halo();
@@ -41,9 +40,7 @@ pub fn context(
                 b.start[a] = b.start[a] / grid * grid;
                 b.end[a] = (b.end[a].div_ceil(grid) * grid).min(n);
             }
-            let same_filter = config.binned_levels(adaptation, b.size()) == levels
-                && config.search_windows(adaptation, b.size()) == windows;
-            if same_filter || b.size() == shape {
+            if config.binned_levels(adaptation, b.size()) == levels || b.size() == shape {
                 break b;
             }
             margin += grid;

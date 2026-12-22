@@ -817,7 +817,8 @@ def test_supplied_sigma_takes_coarse_scales_from_a_binned_guide(precision):
     assert info["search_window"] == "auto"
     assert info["effective_search_window"] == 7
 
-    # Full detail filters one 7-wide level at 90% of sigma.
+    # Full detail filters one level at 90% of sigma. One cube per group makes the
+    # result independent of the search width.
     fine = bm4d_denoise(noisy, sigma=0.05 / 0.9, detail=1, **options).astype(float)
     tolerance = 1e-5 if precision == "float32" else 1e-12
 
@@ -863,6 +864,41 @@ def test_supplied_sigma_detail_uses_the_guide_only_below_one(precision):
     np.testing.assert_allclose(
         mixed, 0.75 * smooth + 0.25 * fine, rtol=0, atol=tolerance
     )
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_supplied_sigma_finer_filter_keeps_the_wide_search(precision):
+    noisy = np.random.default_rng(241).normal(0.5, 0.05, (32, 128, 128))
+    noisy[:, 40:90, 50:100] += 0.3
+
+    def run(detail, search_window=None):
+        return bm4d_denoise(
+            noisy,
+            sigma=0.05,
+            detail=detail,
+            precision=precision,
+            step_size=4,
+            search_window=search_window,
+            return_info=True,
+        )
+
+    smooth, info = run(0)
+    assert info["effective_search_window"] == 7
+    assert "fine_search_window" not in info
+    fine, info = run(1)
+    assert info["effective_search_window"] == 11
+    assert "fine_search_window" not in info
+    np.testing.assert_array_equal(fine, run(1, 11)[0])
+    assert not np.array_equal(fine, run(1, 7)[0])
+
+    mixed, info = run(0.5)
+    assert info["effective_search_window"] == 7
+    assert info["fine_search_window"] == 11
+    weight = np.dtype(precision).type(0.25)
+    np.testing.assert_array_equal(mixed, (1 - weight) * smooth + weight * fine)
+
+    _, info = run(0.5, 5)
+    assert (info["effective_search_window"], info["fine_search_window"]) == (5, 5)
 
 
 def test_explicit_cube_size_is_preserved_under_high_colored_noise():

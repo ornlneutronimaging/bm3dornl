@@ -238,7 +238,7 @@ fn guide_and_search_width_are_separate_decisions() {
         )
     };
     assert_eq!(decide(&base, POLICY, shape), (2, [7, 7]));
-    assert_eq!(decide(&full, POLICY, shape), (0, [7, 7]));
+    assert_eq!(decide(&full, POLICY, shape), (0, [11, 11]));
     let mixed = Bm4dConfig {
         detail: 0.5,
         ..base
@@ -342,7 +342,8 @@ fn full_detail_skips_the_guide_and_mixed_detail_keeps_it() {
         });
         let full = (32, 128, 128);
         let guide = ((16, 64, 64), 11, 0.3 / 8f64.sqrt() / 2.0);
-        let (smooth, fine) = ((full, 7, 0.1), (full, 7, 0.09));
+        // The smoother filter searches 7 voxels wide, the finer one 11.
+        let (smooth, fine) = ((full, 7, 0.1), (full, 11, 0.09));
         for (detail, expected) in [
             (0.0, vec![guide, smooth]),
             (0.5, vec![guide, smooth, fine]),
@@ -368,41 +369,49 @@ fn full_detail_skips_the_guide_and_mixed_detail_keeps_it() {
 
 #[test]
 #[ignore = "both engines on a multiscale volume; run with --ignored"]
-fn detail_endpoints_blend_and_full_detail_skips_the_guide() {
+fn the_finer_filter_is_one_wide_scale_and_the_blend_uses_it() {
     fn check<F: Bm3dFloat>() {
-        let volume = noisy::<F>((32, 128, 128), 0.2);
-        let at = |detail| Bm4dConfig {
-            detail,
-            ..single_cubes::<F>(0.2)
+        let volume = noisy::<F>((33, 129, 131), 0.2);
+        // Several cubes per group make the output depend on the search width.
+        let at = |detail| {
+            let mut config = Bm4dConfig {
+                detail,
+                ..single_cubes::<F>(0.2)
+            };
+            config.hard.max_matches = 4;
+            config.wiener.max_matches = 4;
+            config
         };
-        let (smooth, _, smooth_count) = streamed(volume.view(), &at(0.0), pinned());
-        let (fine, run, fine_count) = streamed(volume.view(), &at(1.0), pinned());
-        // 8 x 32 x 32 reference cubes for each stage and a guide of 4 x 16 x 16.
-        assert_eq!(fine_count, 2 * 8 * 32 * 32);
-        assert_eq!(smooth_count, fine_count + 2 * 4 * 16 * 16);
-        assert_eq!(run.primary.unwrap().hard.search_window, 7);
-
-        // The finer filter is a single 7-wide level at 90% of the supplied SD.
         let single = Bm4dAdaptation {
             binned_levels: 0,
             ..pinned()
         };
-        let mut plain = at(0.0);
-        plain.sigma *= F::from_f64_c(0.9);
-        plain.hard.search_window = 7;
-        plain.wiener.search_window = 7;
-        assert!(same(&fine, &streamed(volume.view(), &plain, single).0));
+        let (smooth, ..) = streamed(volume.view(), &at(0.0), pinned());
+        let (fine, run, _) = streamed(volume.view(), &at(1.0), pinned());
+        assert_eq!(run.primary.unwrap().hard.search_window, 11);
+        assert_eq!(run.fine_search_window, None);
+        assert_eq!(fine, streamed(volume.view(), &at(1.0), single).0);
+        let mut narrow = at(1.0);
+        narrow.hard.search_window = 7;
+        narrow.wiener.search_window = 7;
+        assert_ne!(fine, streamed(volume.view(), &narrow, single).0);
 
+        let (mixed, run, _) = streamed(volume.view(), &at(0.5), pinned());
+        assert_eq!(run.primary.unwrap().hard.search_window, 7);
+        assert_eq!(run.fine_search_window, Some(11));
         let mut expected = smooth;
         blend(&mut expected, &fine, 0.5);
-        let (mixed, _, mixed_count) = streamed(volume.view(), &at(0.5), pinned());
-        assert!(same(&mixed, &expected));
-        assert_eq!(mixed_count, smooth_count + fine_count);
-        for (detail, stream) in [(0.5, &mixed), (1.0, &fine)] {
-            let reference =
-                bm4d_denoise_with_adaptation(volume.view(), &at(detail), pinned(), None).unwrap();
-            assert!(same(&reference, stream));
-        }
+        assert_eq!(mixed, expected);
+
+        let reference = |detail, policy| {
+            bm4d_denoise_with_adaptation(volume.view(), &at(detail), policy, None).unwrap()
+        };
+        let sharp = reference(1.0, pinned());
+        assert_eq!(sharp, reference(1.0, single));
+        assert!(same(&sharp, &fine));
+        let mut expected = reference(0.0, pinned());
+        blend(&mut expected, &sharp, 0.5);
+        assert_eq!(reference(0.5, pinned()), expected);
     }
     check::<f32>();
     check::<f64>();

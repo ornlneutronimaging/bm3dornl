@@ -10,16 +10,18 @@
   same binned levels and 7-voxel search as automatic estimation, with a
   white-noise model. At the default detail it is about two to three times
   faster, and often cleaner. A sigma set above the real noise fades small
-  features more than before. `detail=1` uses no binned level and leaves more
-  grain than before.
+  features more than before. The finer filter keeps its single scale and
+  11-voxel search, so `detail=1` is unchanged, and raising detail with a
+  hand-set sigma is slower than the default detail.
   Automatic sigma, accepted `rounded_integers` data, the modified profile,
   smaller volumes and Rust calls without `Bm4dAdaptation` are unchanged (#239).
 - A typed BM4D `search_window` is used as typed with a hand-set sigma, on
   every binned level.
 - To repeat a run with a hand-set sigma from 0.15.0 or earlier, install the
   recorded version. Rust callers can set `Bm4dAdaptation::binned_levels` to 0.
-- Rust: `Bm4dConfig::search_windows` returns the search width of both stages
-  for a volume shape.
+- BM4D run information gives the finer filter's search width as
+  `fine_search_window` when a run blends both filters. Rust: `Bm4dRun` has the
+  new public field `fine_search_window`.
 
 ## 0.15.0 - 2026-12-21
 

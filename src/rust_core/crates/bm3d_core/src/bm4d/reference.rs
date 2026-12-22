@@ -499,28 +499,20 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
 }
 
 /// Whether a 2x binned level is filtered first and contributes to the result.
-pub(super) fn multiscale_applies<F: Bm3dFloat>(
-    config: &Bm4dConfig<F>,
-    adaptation: Bm4dAdaptation,
-    shape: (usize, usize, usize),
-) -> bool {
-    // At full detail the guide only locates noisy columns, which a white model does not have.
-    let unused = config.sigma > F::zero() && config.detail == 1.0;
-    !unused && binned_level_fits(config, adaptation, shape)
-}
-
-/// Whether the policy and shape admit a 2x binned level.
 ///
 /// Requires at least 32 voxels per input axis, room for the stage cubes after binning
 /// and at least 256 disjoint 4×4 blocks per output plane of the 2× binning.
-pub(super) fn binned_level_fits<F: Bm3dFloat>(
+pub(super) fn multiscale_applies<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     adaptation: Bm4dAdaptation,
     (depth, rows, cols): (usize, usize, usize),
 ) -> bool {
+    // At full detail the guide only locates noisy columns, which a white model does not have.
+    let unused = config.sigma > F::zero() && config.detail == 1.0;
     let edge = depth.min(rows).min(cols);
     let cube = config.hard.cube_size.max(config.wiener.cube_size).max(5);
-    adaptation.binned_levels > 0
+    !unused
+        && adaptation.binned_levels > 0
         && edge >= MIN_PYRAMID_EDGE
         && edge / 2 >= cube
         && (rows / 8) * (cols / 8) >= MIN_PLANE_BLOCKS

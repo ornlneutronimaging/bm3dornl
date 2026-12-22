@@ -96,7 +96,8 @@ def bm4d_denoise(
         Reference cube spacing, from 1 through the smallest stage cube size.
     search_window : int or None
         Positive odd edge length of the search cube. None uses 11, and 7
-        on levels large enough for the 2× binned volume.
+        on levels large enough for the 2× binned volume. The finer filter
+        keeps 11 with a positive sigma.
     max_matches : int or None
         Positive group cap. None selects 16 and 32 for normal, raising the
         first cap to 32 at normalized sigma ≥ 0.08 before strength scaling.
