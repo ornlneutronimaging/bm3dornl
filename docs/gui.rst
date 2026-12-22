@@ -337,8 +337,12 @@ Use ``generic``, ``streak``, ``multiscale-streak``, ``fourier-svd`` or
   and ``log_domain_input``. Version 1 defaults to automatic sigma, a
   manual sigma of 0, patch size 8, search width 24, 16 matches,
   FFT alpha 1, notch width 2 and automatic scales. Fast mode and
-  log-domain input are off. To use a positive manual sigma, set
-  ``auto_sigma = false`` as well as ``sigma_random``.
+  log-domain input are off.
+  For a manual sigma in ``generic`` or ``streak``, set ``auto_sigma = false``.
+  Then either set a positive ``sigma_data`` for data units, or remove
+  ``sigma_data`` and set ``sigma_random`` for the fraction. With
+  ``sigma_data = 0.0`` left in the file the noise is still estimated.
+  For ``multiscale-streak``, set ``auto_sigma = false`` and ``sigma_random``.
   ``sigma_random`` is a fraction of the slice range, or in log units for
   ``multiscale-streak`` with a coarse scale. The optional ``sigma_data`` is
   in data units and replaces ``sigma_random`` in ``generic`` and ``streak``,

@@ -57,7 +57,8 @@ pub(super) fn editor(
         .custom_formatter(|v, _| format!("{:?}", v as f32))
         .custom_parser(|text| {
             let parsed = parse(text, &positive);
-            if parsed.is_some() || text.trim().parse() != Ok(current) {
+            let unchanged = text.trim().parse() == Ok(current) && !rounds_to_zero(text.trim());
+            if parsed.is_some() || !unchanged {
                 rejected.set(Some(parsed.is_none()));
             }
             parsed.map(f64::from)
@@ -565,6 +566,50 @@ mod tests {
         screen.enter_sigma("250");
         assert_eq!(screen.values().0, 250.0);
         assert!(screen.error().unwrap().contains("too large for this data"));
+    }
+
+    #[test]
+    fn a_vanishing_entry_over_a_stored_zero_blocks_until_corrected() {
+        use RingRemovalMode::{Generic, MultiscaleStreak, Streak};
+        for (mode, units) in [
+            (Generic, SigmaUnits::Data),
+            (Streak, SigmaUnits::Data),
+            (Generic, SigmaUnits::Fraction),
+            (MultiscaleStreak, SigmaUnits::Data),
+        ] {
+            for text in ["1e-90", "-1e-90", "1e-999"] {
+                let mut screen = Screen::new(mode, units);
+                screen.app.bm3d_params.sigma_data = Some(0.0);
+                screen.app.bm3d_params.sigma_random = 0.0;
+                screen.enter_sigma(text);
+                assert_eq!(screen.values(), (0.0, 0.0));
+                assert!(screen.error().is_some(), "{mode:?} {units:?} {text}");
+                let blocked = |screen: &mut Screen, name| {
+                    let tree = screen.frame(vec![]);
+                    let (_, node) = tree
+                        .nodes
+                        .iter()
+                        .find(|(_, n)| n.label() == Some(name))
+                        .unwrap();
+                    node.is_disabled()
+                };
+                assert!(blocked(&mut screen, "Process"));
+                assert!(blocked(&mut screen, "Test region…"));
+                screen.app.start_processing(None, true);
+                assert!(!screen.app.processing_manager.is_processing());
+                screen.app.open_region();
+                assert!(screen.app.region.is_none());
+                screen.app.save_parameters();
+                assert!(screen.app.settings_job.is_none());
+                assert!(screen.app.error.take().is_some());
+
+                screen.enter_sigma("0");
+                assert_eq!(screen.values(), (0.0, 0.0));
+                assert_eq!(screen.error(), None);
+                assert!(!blocked(&mut screen, "Process"));
+                assert!(!blocked(&mut screen, "Test region…"));
+            }
+        }
     }
 
     #[test]
