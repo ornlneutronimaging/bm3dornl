@@ -216,6 +216,30 @@ mod tests {
     }
 
     #[test]
+    fn supplied_sigma_records_the_scales_and_width_of_the_run() {
+        // Every group is one cube, which keeps the multiscale volume cheap.
+        let data = Array3::from_shape_fn((32, 128, 128), |(z, y, x)| {
+            ((31 * z + 23 * y + 11 * x) % 37) as f32
+        });
+        let input = Volume3D::from_input(data);
+        for (detail, scales) in [(0.0, 2), (1.0, 1)] {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let options = Bm4dOptions {
+                sigma: Some(2.0),
+                detail,
+                step_size: Some(4),
+                max_matches: Some(1),
+                ..Default::default()
+            };
+            let result = filter(&input, options, &AtomicBool::new(false), &tx);
+            let info = result.unwrap().unwrap().run_info.unwrap();
+            assert_eq!(info["sigma_source"], "supplied");
+            assert_eq!(info[super::super::SCALE_COUNT], scales);
+            assert_eq!(info["effective_search_window"], 7);
+        }
+    }
+
+    #[test]
     fn cancel_at_a_read_stops_the_worker() {
         let input = Volume3D::new(Array3::zeros((5, 5, 5)));
         let (tx, _rx) = std::sync::mpsc::channel();

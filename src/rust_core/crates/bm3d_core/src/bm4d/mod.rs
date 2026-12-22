@@ -32,7 +32,7 @@ pub use streaming::{
     bm4d_denoise_with_adaptation,
 };
 
-/// Search window edge on a level whose coarse scales come from a binned level.
+/// Search window edge where the policy and shape admit a binned level.
 const FINE_SEARCH_WINDOW: usize = 7;
 const MEDIUM_NOISE: f64 = 0.08;
 
@@ -51,7 +51,7 @@ pub struct Bm4dAdaptation {
     pub escalate_threshold: bool,
     /// Number of successive 2x binned levels. A one-level policy has no edge protection.
     pub binned_levels: u8,
-    /// Search at most 7 voxels wide on a level that takes coarse scales from a binned level.
+    /// Search at most 7 voxels wide where the policy and shape admit a binned level.
     pub narrow_search: bool,
     /// Scale Stage 1 match threshold with local noise variance.
     pub adapt_hard_match_threshold: bool,
@@ -147,7 +147,7 @@ impl<F: Bm3dFloat> Bm4dStageParams<F> {
 /// Settings for both BM4D stages.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bm4dConfig<F: Bm3dFloat> {
-    /// Noise standard deviation in input units. Zero selects automatic estimation.
+    /// White-noise standard deviation in input units. Zero selects automatic estimation.
     pub sigma: F,
     /// Positive multiplier for estimated noise standard deviations.
     pub strength: F,
@@ -220,16 +220,43 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
         {
             adapted.wiener.cube_size = 5;
         }
-        if policy.narrow_search && reference::multiscale_applies(self, policy, (depth, rows, cols))
-        {
-            for stage in [&mut adapted.hard, &mut adapted.wiener] {
-                stage.search_window = stage.search_window.min(FINE_SEARCH_WINDOW);
-            }
-        }
+        [adapted.hard.search_window, adapted.wiener.search_window] =
+            self.search_windows(policy, [depth, rows, cols]);
         adapted
     }
 
-    /// Count the binned levels supported by the shape and noise policy.
+    /// Search window edges of the hard-threshold and Wiener stages for a volume of this shape.
+    pub fn search_windows(&self, adaptation: Bm4dAdaptation, shape: [usize; 3]) -> [usize; 2] {
+        let narrow = adaptation.narrow_search
+            && reference::binned_level_fits(self, adaptation, shape.into());
+        [self.hard.search_window, self.wiener.search_window].map(|window| {
+            if narrow {
+                window.min(FINE_SEARCH_WINDOW)
+            } else {
+                window
+            }
+        })
+    }
+
+    /// Settings for filtering the 2x binned volume in input units.
+    pub(super) fn binned_guide(&self) -> Self {
+        // A mean of eight voxels divides the SD of white noise with equal variance by √8.
+        let binned = self.sigma / F::from_f64_c(8.0_f64.sqrt());
+        Self {
+            detail: 0.0,
+            // A supplied SD that underflowed to zero would select automatic estimation.
+            sigma: if binned > F::zero() {
+                binned
+            } else {
+                self.sigma
+            },
+            // Means of rounded integers are not rounded integers.
+            rounded_integers: false,
+            ..*self
+        }
+    }
+
+    /// Count the binned levels that contribute to the result for a volume of this shape.
     pub fn binned_levels(&self, mut adaptation: Bm4dAdaptation, mut shape: [usize; 3]) -> usize {
         let mut count = 0;
         while reference::multiscale_applies(self, adaptation, shape.into()) {

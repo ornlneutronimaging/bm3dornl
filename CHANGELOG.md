@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Behavior change** — BM4D results with a hand-set sigma change on volumes
+  large enough for a binned level: at least 32 voxels on every axis and, for
+  square planes, 128 pixels wide. A positive `sigma` now uses the
+  same binned levels and 7-voxel search as automatic estimation, with a
+  white-noise model. At the default detail it is about two to three times
+  faster, and often cleaner. A sigma set above the real noise fades small
+  features more than before. `detail=1` uses no binned level and leaves more
+  grain than before.
+  Automatic sigma, accepted `rounded_integers` data, the modified profile,
+  smaller volumes and Rust calls without `Bm4dAdaptation` are unchanged (#239).
+- A typed BM4D `search_window` is used as typed with a hand-set sigma, on
+  every binned level.
+- To repeat a run with a hand-set sigma from 0.15.0 or earlier, install the
+  recorded version. Rust callers can set `Bm4dAdaptation::binned_levels` to 0.
+- Rust: `Bm4dConfig::search_windows` returns the search width of both stages
+  for a volume shape.
+
 ## 0.15.0 - 2026-12-21
 
 ### Added

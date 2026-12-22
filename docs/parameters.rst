@@ -31,8 +31,9 @@ Check low-contrast structures for excessive smoothing.
    * - ``sigma``
      - ``None``
      - Estimate noise, as for zero. A positive value specifies white noise
-       standard deviation in input units and skips automatic binning and
-       column detection. The finer filter uses 90% of this value.
+       standard deviation in input units, equal in every voxel, and skips
+       column detection. A value above the real noise fades small features.
+       The finer filter uses 90% of this value.
        Below 88 planes on axis 0, even automatic estimates omit column
        detection. BM4D still runs.
    * - ``strength``
@@ -61,7 +62,7 @@ Check low-contrast structures for excessive smoothing.
        Step cannot exceed the smaller edge.
    * - ``search_window``
      - ``None``
-     - Odd edge 11, reduced to 7 on levels with a binned guide.
+     - Odd edge 11, reduced to 7 on levels large enough to be binned.
    * - ``max_matches``, ``threshold``
      - Both ``None``
      - Normal starts at 16 and 32 matches and multiplier 2.7. At normalized

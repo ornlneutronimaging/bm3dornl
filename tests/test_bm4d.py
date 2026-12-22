@@ -789,6 +789,82 @@ def test_explicit_max_matches_and_threshold_are_preserved_in_high_noise():
     assert not np.array_equal(auto, fixed_thresh)
 
 
+def _bin2(v):
+    d, h, w = (n // 2 for n in v.shape)
+    return v[: 2 * d, : 2 * h, : 2 * w].reshape(d, 2, h, 2, w, 2).mean((1, 3, 5))
+
+
+def _upsample2(coarse, shape):
+    # Trilinear weights 3/4 and 1/4 between cell centers, edges replicated.
+    for axis, n in enumerate(shape):
+        i = np.arange(n)
+        last = coarse.shape[axis] - 1
+        near = np.minimum(i // 2, last)
+        far = np.where(i // 2 > last, last, np.clip(i // 2 + 2 * (i % 2) - 1, 0, last))
+        coarse = 0.75 * coarse.take(near, axis) + 0.25 * coarse.take(far, axis)
+    return coarse
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_supplied_sigma_takes_coarse_scales_from_a_binned_guide(precision):
+    shape = (33, 129, 131)
+    noisy = np.random.default_rng(239).normal(0.5, 0.05, shape)
+    noisy[:, 40:90, 50:100] += 0.3
+    noisy = noisy.astype(precision)
+    options = dict(precision=precision, signal_range=4.0, step_size=4, max_matches=1)
+    result, info = bm4d_denoise(noisy, sigma=0.05, return_info=True, **options)
+    assert info["sigma_source"] == "supplied"
+    assert info["search_window"] == "auto"
+    assert info["effective_search_window"] == 7
+
+    # Full detail filters one 7-wide level at 90% of sigma.
+    fine = bm4d_denoise(noisy, sigma=0.05 / 0.9, detail=1, **options).astype(float)
+    tolerance = 1e-5 if precision == "float32" else 1e-12
+
+    def combine(sigma):
+        guide = bm4d_denoise(_bin2(noisy), sigma=sigma, **options)
+        return fine + _upsample2(guide - _bin2(fine), shape)
+
+    np.testing.assert_allclose(
+        result, combine(0.05 / np.sqrt(8)), rtol=0, atol=tolerance
+    )
+    assert np.abs(result - combine(0.05)).max() > 100 * tolerance
+
+    _, info = bm4d_denoise(
+        noisy, sigma=0.05, search_window=11, return_info=True, **options
+    )
+    assert info["effective_search_window"] == 11
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_supplied_sigma_detail_uses_the_guide_only_below_one(precision):
+    noisy = np.random.default_rng(240).normal(0.5, 0.05, (32, 128, 128))
+
+    def run(detail):
+        totals = set()
+        out = bm4d_denoise(
+            noisy,
+            sigma=0.05,
+            detail=detail,
+            precision=precision,
+            step_size=4,
+            max_matches=1,
+            progress=lambda _, total: totals.add(total),
+        )
+        return out, max(totals)
+
+    smooth, smooth_total = run(0)
+    fine, fine_total = run(1)
+    mixed, mixed_total = run(0.5)
+    assert fine_total == 2 * 8 * 32 * 32
+    assert smooth_total == fine_total + 2 * 4 * 16 * 16
+    assert mixed_total == smooth_total + fine_total
+    tolerance = 1e-6 if precision == "float32" else 1e-12
+    np.testing.assert_allclose(
+        mixed, 0.75 * smooth + 0.25 * fine, rtol=0, atol=tolerance
+    )
+
+
 def test_explicit_cube_size_is_preserved_under_high_colored_noise():
     raw = np.random.default_rng(77).normal(0.0, 0.25, (18, 18, 18))
     colored = 0.5 * raw[1:-1, 1:-1, 1:-1] + 0.35 * (

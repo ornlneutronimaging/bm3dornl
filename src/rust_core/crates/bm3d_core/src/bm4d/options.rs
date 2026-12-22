@@ -143,23 +143,13 @@ fn phases<F: Bm3dFloat>(
     let hard_size = config.hard.cube_size;
     let mut size = config.wiener.cube_size;
     let mut hard_matches = config.hard.max_matches;
-    // Effective search windows; a level with a binned guide searches narrower.
-    let narrow = estimated && multiscale && adaptation.narrow_search;
-    let window = |stage: &super::Bm4dStageParams<F>| {
-        if narrow {
-            stage.search_window.min(super::FINE_SEARCH_WINDOW)
-        } else {
-            stage.search_window
-        }
-    };
-    let (hard_window, wiener_window) = (window(&config.hard), window(&config.wiener));
-    if estimated {
-        if adaptation.escalate_wiener_cube_size && config.detail != 1.0 {
-            size = size.max(5);
-        }
-        if adaptation.escalate_max_matches {
-            hard_matches = hard_matches.max(32);
-        }
+    let [hard_window, wiener_window] = config.search_windows(adaptation, [depth, rows, cols]);
+    // Only correlated noise, which needs an estimate, enlarges the cube.
+    if estimated && adaptation.escalate_wiener_cube_size && config.detail != 1.0 {
+        size = size.max(5);
+    }
+    if adaptation.escalate_max_matches {
+        hard_matches = hard_matches.max(32);
     }
     let radius = (hard_window / 2).max(wiener_window / 2);
     // Each stage reads its search halo on both sides of the planes it filters.
@@ -216,7 +206,7 @@ fn phases<F: Bm3dFloat>(
         (0, 0)
     };
     // Paired column weights and means on the four-voxel grid, one set per detail endpoint.
-    let columns = if multiscale && adaptation.binned_levels >= 2 {
+    let columns = if estimated && multiscale && adaptation.binned_levels >= 2 {
         bytes(depth / 4, rows / 4, cols / 4).saturating_mul(2 + 2 * u64::from(mixed))
     } else {
         0
@@ -273,10 +263,7 @@ fn phases<F: Bm3dFloat>(
             .saturating_mul(2)
             .saturating_add(planes(chunk) / 8),
     );
-    let guide = Bm4dConfig {
-        detail: 0.0,
-        ..*config
-    };
+    let guide = config.binned_guide();
     // The binned input and its estimate stay live while the binned level runs in memory.
     let level = stream_peak(&guide, adaptation.for_binned_level(), half, threads)
         .max(columns.saturating_add(binned / 8));
@@ -504,15 +491,24 @@ mod tests {
             sigma: Some(1.0),
             ..Default::default()
         };
-        let scratch = worker_bytes([32; 3], &options.resolve().0, 4, 5, 16);
+        let scratch = worker_bytes([32; 3], &options.resolve().0, 4, 5, 32);
         assert_eq!(
             options.buffer_bytes([32; 3], 1),
             640 * 1024 + 3 * 32 * 4 + scratch
         );
         let bytes = 32 * 512 * 512 * 4;
-        let peak = options.buffer_bytes([32, 512, 512], 1);
+        let shape = [32, 512, 512];
+        let single = Bm4dOptions {
+            detail: 1.0,
+            ..options
+        };
+        let peak = single.buffer_bytes(shape, 1);
         assert!(peak >= 3 * bytes + 4 * 24 * 48 * 48 * 8);
         assert!(peak < 4 * bytes);
+        // The guide and its recomposition: the pilot, 98 planes and one eighth of the volume.
+        let peak = options.buffer_bytes(shape, 1);
+        assert!(peak >= bytes + 98 * 512 * 512 * 4 + bytes / 8);
+        assert!(peak < 9 * bytes / 2);
     }
 
     fn default_phases<F: Bm3dFloat>(
@@ -532,11 +528,44 @@ mod tests {
         let smooth = default_phases(options, shape, 8).full;
         options.detail = 1.0;
         assert!(smooth >= default_phases(options, shape, 8).full + correction);
-        options.detail = 0.0;
         options.sigma = Some(0.1);
+        let sharp = default_phases(options, shape, 8);
+        assert_eq!((sharp.noise, sharp.binning, sharp.level), (0, 0, 0));
+        options.detail = 0.0;
+        let supplied = default_phases(options, shape, 8);
+        assert!(supplied.full >= sharp.full + correction);
+        // The binned input and its estimate stay live beside the guide's own buffers.
+        assert!(supplied.level > 2 * correction && supplied.binning > correction);
+
+        let (config, mut adaptation) = options.resolve();
+        adaptation.binned_levels = 0;
         let fine = 10 * 1024 * 1024;
-        let scratch = 8 * worker_bytes(shape, &options.resolve().0, 4, 5, 16);
-        assert_eq!(options.buffer_bytes(shape, 8), fine + 3 * 32 * 4 + scratch);
+        let scratch = 8 * worker_bytes(shape, &config, 4, 5, 32);
+        assert_eq!(
+            phases(&config, adaptation, shape, 8).peak(),
+            fine + 3 * 32 * 4 + scratch
+        );
+    }
+
+    #[test]
+    fn a_supplied_sigma_takes_no_estimation_buffers_on_any_level() {
+        let shape = [64, 256, 256];
+        let peaks = |sigma| {
+            let options = Bm4dOptions::<f32> {
+                sigma,
+                ..Default::default()
+            };
+            default_phases(options, shape, 4)
+        };
+        let (automatic, supplied) = (peaks(None), peaks(Some(0.1)));
+        assert_eq!(supplied.noise, 0);
+        for (a, s) in [
+            (automatic.level, supplied.level),
+            (automatic.binning, supplied.binning),
+            (automatic.full, supplied.full),
+        ] {
+            assert!(s > 0 && s < a, "{s} vs {a}");
+        }
     }
 
     #[test]

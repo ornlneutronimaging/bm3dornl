@@ -687,6 +687,84 @@ fn rounded_integer_context_reports_an_upper_scale_bound() {
     p.volume_options.sigma = Some(1.0);
     assert_eq!(
         context_label(&p, size),
+        "Filtering context [32, 128, 128] · 2 scale(s)"
+    );
+    p.volume_options.detail = 1.0;
+    assert_eq!(
+        context_label(&p, size),
         "Filtering context [32, 128, 128] · 1 scale(s)"
     );
+}
+
+#[test]
+fn supplied_sigma_context_keeps_the_levels_and_search_width_of_the_volume() {
+    let input = Volume3D::new(Array3::zeros((40, 400, 400)));
+    let b = Bounds {
+        start: [20, 200, 200],
+        end: [21, 202, 202],
+    };
+    let mut p = App::default().bm3d_params;
+    p.volumetric = true;
+    let automatic = filter::context(&input, b, &p).unwrap();
+    p.volume_options.sigma = Some(1.0);
+    assert_eq!(filter::context(&input, b, &p).unwrap(), automatic);
+    // A single 7-wide level needs a context large enough to stay 7 wide.
+    p.volume_options.detail = 1.0;
+    let sharp = filter::context(&input, b, &p).unwrap();
+    let (cfg, adaptation) = p.volume_options.resolve();
+    assert_eq!(cfg.binned_levels(adaptation, sharp.size()), 0);
+    assert_eq!(cfg.search_windows(adaptation, sharp.size()), [7, 7]);
+    assert!(sharp.size()[1] < automatic.size()[1]);
+    // A typed width is independent of the context.
+    p.volume_options.search_window = Some(3);
+    let typed = filter::context(&input, b, &p).unwrap();
+    assert!(typed.size()[1] < sharp.size()[1]);
+}
+
+#[test]
+#[ignore = "multiscale volume; run with --ignored"]
+fn supplied_sigma_preview_matches_the_full_result_across_scales() {
+    let source = Volume3D::new(Array3::from_shape_fn((36, 300, 132), |(z, y, x)| {
+        ((z * 53 + y * 17 + x * 11) % 71) as f32 + if y > 150 { 90. } else { 0. }
+    }));
+    let b = Bounds {
+        start: [17, 10, 60],
+        end: [20, 14, 70],
+    };
+    for (detail, scales) in [(0.0, 2), (0.5, 2), (1.0, 1)] {
+        let mut app = App::default();
+        app.setup_volume(source.clone());
+        app.bm3d_params.volumetric = true;
+        let options = &mut app.bm3d_params.volume_options;
+        options.sigma = Some(20.);
+        // Every scale then shares one gray range in the preview and the full run.
+        options.signal_range = Some(200.);
+        options.detail = detail;
+        options.step_size = Some(4);
+        options.max_matches = Some(2);
+        app.start_processing(None, true);
+        while app.processing_manager.is_processing() {
+            app.poll_processing();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut job = Run::start(&source, b, &app.bm3d_params).unwrap();
+        assert!(job.context.size()[1] < 300);
+        let (_, preview) = loop {
+            if let Some(pair) = job.poll(&source).unwrap() {
+                break pair;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let expected = app.processed_volume.unwrap().crop(b).unwrap();
+        assert!(
+            preview
+                .raw_data()
+                .iter()
+                .zip(expected.raw_data())
+                .all(|(a, b)| (a - b).abs() < 1e-3)
+        );
+        let info = preview.run_info.unwrap();
+        assert_eq!(info["scale_count"], scales);
+        assert_eq!(info["effective_search_window"], 7);
+    }
 }

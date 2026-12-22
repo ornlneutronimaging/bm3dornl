@@ -57,8 +57,8 @@ def bm4d_denoise(
 ):
     """Denoise a 3D volume by matching and filtering cubes with CPU BM4D.
 
-    With ordinary estimated sigma, including a rounding fallback, the normal
-    profile can first filter and store a 2×
+    Unless a rounded_integers estimate is accepted, the normal profile can
+    first filter and store a 2×
     binned volume if each input axis spans ≥32 voxels, both stage cubes fit
     after binning and each binned plane holds ≥256 disjoint 4×4 blocks.
 
@@ -78,6 +78,10 @@ def bm4d_denoise(
         Compact clusters of about five or more voxels at an existing intensity
         can look like real inclusions and go unfiltered. Supply a positive
         sigma in input units to bypass estimation.
+
+        A positive value means independent noise with equal variance in every
+        voxel. Each 2× binned level divides it by √8. A value above the real
+        noise fades small features.
     profile : {"normal", "modified"}
         Selects the stage defaults from Table I of Maggioni et al. (2013).
         For strength-scaled correlated noise SD ≥ 0.08 of the working span,
@@ -92,7 +96,7 @@ def bm4d_denoise(
         Reference cube spacing, from 1 through the smallest stage cube size.
     search_window : int or None
         Positive odd edge length of the search cube. None uses 11, and 7
-        where the 2x binned volume is filtered first.
+        on levels large enough for the 2× binned volume.
     max_matches : int or None
         Positive group cap. None selects 16 and 32 for normal, raising the
         first cap to 32 at normalized sigma ≥ 0.08 before strength scaling.

@@ -205,7 +205,7 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
     } else {
         (None, None)
     };
-    // An accepted rounding estimate filters at most one level, as a supplied sigma does.
+    // An accepted rounding estimate filters at most one level.
     let adaptation = Bm4dAdaptation {
         binned_levels: if rounding.is_some() {
             0
@@ -322,12 +322,7 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
             report_progress(progress, done, total + count)
         };
         let coarser = adaptation.for_binned_level();
-        // The binned guide is not rounded data, so it always uses the ordinary estimate.
-        let guide = Bm4dConfig {
-            detail: 0.0,
-            rounded_integers: false,
-            ..*config
-        };
+        let guide = config.binned_guide();
         let coarse =
             bm4d_denoise_with_adaptation(binned.view(), &guide, coarser, Some(&report_coarse))?;
         let coarse = coarse.mapv_into(normalize);
