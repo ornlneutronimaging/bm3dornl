@@ -35,6 +35,9 @@ jobs:
       - name: Check core dependencies
         run: python3 scripts/check_core_deps.py
 
+      - name: Check third-party notices
+        run: python3 scripts/third_party_notices.py --check
+
       - name: Run core, GUI, IO and C ABI tests
         working-directory: src/rust_core
         run: cargo test --locked -p bm3d_core -p bm3d_gui_egui -p bm3d_io -p bm3d_capi

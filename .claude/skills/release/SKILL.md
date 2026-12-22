@@ -126,8 +126,8 @@ gh run list --commit "${RELEASE_SHA:?set the verified release SHA}" --event push
 - Build Wheels (`build.yml`) builds the library wheels and source archive.
 - Release (`release.yml`) calls Build Wheels and publishes the Python library,
   the stable core crate and the GitHub release, whose notes are the
-  `CHANGELOG.md` section for the tag. It also attaches four Conan archives
-  built by Conan Packages (`conan.yml`).
+  `CHANGELOG.md` section for the tag. It also builds four Conan archives with
+  `conan.yml` and attaches them only as a complete set.
 - GUI Build (`gui.yml`) publishes GUI wheels to PyPI, attaches desktop assets
   to GitHub and updates the Homebrew tap for stable releases.
 
@@ -150,6 +150,19 @@ gh release download vX.Y.Z --dir "$scratch" --pattern bm3dornl-X.Y.Z-macos-arm64
 shasum -a 256 "$scratch/bm3dornl-X.Y.Z-macos-arm64.dmg"
 curl -fsSL https://bm3dornl.readthedocs.io/en/stable/ | grep -F 'X.Y.Z'
 ```
+
+A failed Conan build turns the Release run red but blocks no other destination.
+List the jobs that did not pass. If they are only `Build Conan packages / ...` and
+`Attach Conan packages`, rerun them. The set is complete when the release lists
+four `bm3dornl-X.Y.Z-conan-*.tgz` files.
+
+```sh
+gh run view RUN_ID --json jobs --jq '.jobs[] | select(.conclusion != "success") | .name'
+gh run rerun RUN_ID --failed
+```
+
+A defect in the recipe or workflow cannot be fixed under the same tag. Ship the
+archives with the next release.
 
 If publication is partial, record exactly which artifacts landed and stop
 for a recovery decision. Never move a published tag or assume a package

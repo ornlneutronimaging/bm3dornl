@@ -10,6 +10,8 @@ on:
       - CMakeLists.txt
       - cmake/**
       - conanfile.py
+      - .github/scripts/check_windows_arch.py
+      - src/rust_core/crates/bm3d_capi/THIRD-PARTY-NOTICES.txt
 
 permissions:
   contents: read
@@ -25,7 +27,7 @@ jobs:
         include:
           - system: linux-x86_64
             runner: ubuntu-latest
-            container: quay.io/pypa/manylinux_2_28_x86_64 # glibc 2.28 is the oldest supported
+            container: quay.io/pypa/manylinux_2_28_x86_64
           - system: macos-arm64
             runner: macos-latest
           - system: windows-x64
@@ -35,6 +37,8 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      BM3DORNL_SYSTEM: ${{ matrix.system }}
     steps:
       # The recipe revision hashes file contents, so every system needs the same line endings.
       - run: git config --global core.autocrlf false
@@ -52,20 +56,46 @@ jobs:
       - name: Build the archive
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' src/rust_core/Cargo.toml)
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "BM3DORNL_VERSION=$version" >> "$GITHUB_ENV"
           export CONAN_HOME="$RUNNER_TEMP/conan-build"
           conan profile detect
           for shared in True False; do
             conan create . --no-remote -o "&:shared=$shared"
           done
-          conan cache save "bm3dornl/*:*" --no-source --file "bm3dornl-$version-conan-${{ matrix.system }}.tgz"
+          archive="bm3dornl-$version-conan-$BM3DORNL_SYSTEM.tgz"
+          conan cache save "bm3dornl/*:*" --no-source --file "$archive"
+          tar -tzf "$archive" > "$RUNNER_TEMP/contents.txt"
+          for notice in THIRD-PARTY-NOTICES.txt RUST-STANDARD-LIBRARY-NOTICES.html; do
+            test "$(grep -c "/share/licenses/bm3dornl/$notice" "$RUNNER_TEMP/contents.txt")" -eq 2
+          done
       - name: Use the archive from an empty cache
         run: |
           export CONAN_HOME="$RUNNER_TEMP/conan-use"
           conan profile detect
-          conan cache restore bm3dornl-*-conan-${{ matrix.system }}.tgz
+          conan cache restore "bm3dornl-$BM3DORNL_VERSION-conan-$BM3DORNL_SYSTEM.tgz"
           for shared in True False; do
-            conan test test_package "bm3dornl/$VERSION" --no-remote -s build_type=Debug -o "bm3dornl/*:shared=$shared"
+            for build in Release Debug; do
+              conan test test_package "bm3dornl/$BM3DORNL_VERSION" --no-remote -s build_type=$build \
+                -o "bm3dornl/*:shared=$shared" -c tools.cmake.cmake_layout:test_folder="$RUNNER_TEMP/use-$shared-$build"
+            done
+          done
+      - name: Check the glibc floor
+        if: matrix.container
+        run: |
+          floor=$(find "$RUNNER_TEMP/conan-use/p" -name libbm3dornl_abi1.so -exec objdump -T {} + | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+          echo "Newest glibc symbol version: $floor"
+          test "$(printf '%s\n' "$floor" GLIBC_2.28 | sort -V | tail -1)" = GLIBC_2.28
+      - name: Check the architecture and C runtime
+        if: startsWith(matrix.system, 'windows')
+        run: |
+          python .github/scripts/check_windows_arch.py "$RUNNER_TEMP/conan-use/p" --arch "${BM3DORNL_SYSTEM#windows-}"
+          for shared in True False; do
+            for build in Release Debug; do
+              if [ $build = Debug ]; then want=vcruntime140d.dll; else want=vcruntime140.dll; fi
+              got=$(find "$RUNNER_TEMP/use-$shared-$build" -name sinogram.exe -exec grep -ahoiE 'vcruntime140d?\.dll' {} + | tr A-Z a-z | sort -u)
+              echo "shared=$shared $build: $got"
+              test "$got" = "$want"
+            done
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

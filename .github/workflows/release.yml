@@ -110,6 +110,12 @@ jobs:
           pattern: conan-*
           path: conan
           merge-multiple: true
+      - name: Check that the set is complete for this tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          printf "bm3dornl-${TAG#v}-conan-%s.tgz\n" linux-x86_64 macos-arm64 windows-arm64 windows-x64 |
+            diff - <(LC_ALL=C ls conan)
       - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           files: conan/*.tgz

@@ -8,26 +8,44 @@ It is outside this interface. The library has no Python or GUI runtime dependenc
 Install with Conan
 ------------------
 
-Each release after 0.15.0 carries one Conan 2 archive per system. It holds the
-shared and the static library, so you need no Rust and no clone. Download the
-archive for your system from the `releases page
-<https://github.com/ornlneutronimaging/bm3dornl/releases>`_.
+Releases after 0.15.0 carry one Conan 2 archive per system on the `releases page
+<https://github.com/ornlneutronimaging/bm3dornl/releases>`_. An archive holds the
+shared and the static library, so you need no Rust and no clone.
 
-================================================ ==================================
-Archive                                          Runs on
-================================================ ==================================
-``bm3dornl-<version>-conan-linux-x86_64.tgz``    glibc 2.28 or newer
-``bm3dornl-<version>-conan-macos-arm64.tgz``     macOS 11 or newer
-``bm3dornl-<version>-conan-windows-x64.tgz``     Visual Studio 2017 or newer
-``bm3dornl-<version>-conan-windows-arm64.tgz``   Visual Studio 2017 or newer
-================================================ ==================================
+============================================== ====================================
+Archive                                        Tested with
+============================================== ====================================
+``bm3dornl-<version>-conan-linux-x86_64.tgz``  GCC 11 and 15, Clang 22, glibc 2.34
+``bm3dornl-<version>-conan-macos-arm64.tgz``   Apple Clang 21, Clang 23, GCC 16
+============================================== ====================================
 
-Put this ``conanfile.txt`` beside your ``CMakeLists.txt``:
+The Linux archive needs glibc, so it does not work on musl systems such as
+Alpine. The oldest glibc it supports has not been established. Conan does not check
+this, and on an older system linking or starting your program fails. The macOS
+archive targets macOS 11. Archives for Windows x64 and ARM64 have not been tested.
+
+You need these tools:
+
+* Conan 2.35.0, the tested version. Conan does not promise that other versions
+  can read an archive, although 2.4.1 and 2.36.0 did.
+* A C++ compiler with Make: GCC or Clang on Linux, or the Xcode command line
+  tools on macOS. On Windows install Visual Studio with the C++ workload.
+* CMake 3.23 or newer for the presets. Visual Studio 2026 needs CMake 4.2 or newer.
+
+**1. Check the download.** Compare the archive's SHA-256 with the value the releases
+page shows for that file, and restore it only if they match. Use ``sha256sum``
+on Linux, ``shasum -a 256`` on macOS or ``Get-FileHash`` in PowerShell.
+
+**2. Choose the linkage.** Put this ``conanfile.txt`` beside your
+``CMakeLists.txt``. Set ``shared`` to ``False`` for the static library.
 
 .. code-block:: ini
 
     [requires]
     bm3dornl/<version>
+
+    [options]
+    bm3dornl/*:shared=True
 
     [generators]
     CMakeToolchain
@@ -35,45 +53,41 @@ Put this ``conanfile.txt`` beside your ``CMakeLists.txt``:
     [layout]
     cmake_layout
 
-Link the imported target in ``CMakeLists.txt``:
+**3. Link the target** in ``CMakeLists.txt``.
 
 .. code-block:: cmake
 
     find_package(bm3dornl CONFIG REQUIRED)
     target_link_libraries(my_program PRIVATE bm3dornl::bm3dornl)
 
-Restore the archive once, then install, configure and build. The presets need
-CMake 3.23 or newer. Skip ``conan profile detect`` if you already have a
-default profile.
+**4. Restore, install and build.** Skip ``conan profile detect`` if you already
+have a default profile.
 
 .. code-block:: bash
 
-    pip install conan
+    pip install conan==2.35.0
     conan profile detect
     conan cache restore bm3dornl-<version>-conan-linux-x86_64.tgz
-    conan install .
+    conan install . --no-remote
     cmake --preset conan-release
     cmake --build --preset conan-release
 
-With Visual Studio the configure preset is ``conan-default``. Run
-``build\generators\conanrun.bat`` before a program that uses the DLL, or place
-the DLL beside it. The shared library is the default. For the static library add these lines to ``conanfile.txt``:
+For a debug build add ``-s build_type=Debug`` to ``conan install`` and use the
+``conan-debug`` presets. After changing the version or the linkage, delete the
+``build`` folder and start again from ``conan install``.
 
-.. code-block:: ini
+With Visual Studio the configure preset is ``conan-default``. Use the dynamic
+runtime (``/MD`` or ``/MDd``). Windows looks for the DLL beside the program, so
+copy it there when you link the shared library:
 
-    [options]
-    bm3dornl/*:shared=False
+.. code-block:: cmake
 
-One archive serves every GCC and Clang version on Linux, Apple Clang, Clang and
-GCC on macOS, and MSVC on Windows, in Release and Debug builds and with any C++
-standard or C++ library. The static Windows library needs the dynamic runtime
-(``/MD`` or ``/MDd``). Other compilers and systems, including musl Linux, must
-build from source. Conan does not check the C library, so an older glibc or musl
-fails only when you link or run the program.
+    add_custom_command(TARGET my_program POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:bm3dornl::bm3dornl> $<TARGET_FILE_DIR:my_program>)
 
-Archives are written with Conan 2.35.0 and also restore with 2.4 through 2.36.
-Conan does not promise that later versions can read them. If yours cannot,
-install 2.35.0.
+If Conan reports a missing or invalid binary, the archive does not cover your
+settings. Build from source instead.
 
 Build and link
 --------------
@@ -95,7 +109,8 @@ run them inside ``pixi shell``.
     ctest --test-dir example -C Release --output-on-failure
 
 The shared library is the default. For static linking add
-``-DBUILD_SHARED_LIBS=OFF`` to the first command and use a separate prefix.
+``-DBUILD_SHARED_LIBS=OFF`` to the first command. Use fresh ``build`` and
+``example`` folders and a separate prefix.
 In your own project link the imported target. Deploy the shared library
 with your executable, placing the DLL beside it on Windows.
 
@@ -104,11 +119,13 @@ with your executable, placing the DLL beside it on Windows.
     find_package(bm3dornl CONFIG REQUIRED)
     target_link_libraries(my_program PRIVATE bm3dornl::bm3dornl)
 
-To build the Conan package yourself, configure a native profile and run
-``conan create .`` from the repository root. Add ``-o "&:shared=False"`` for the static library.
-The recipe uses the workspace version, builds in the local cache and runs
-the same consumer. Use the CMakeToolchain generator and the installed
-package configuration.
+To build the Conan package yourself you need the tools above and Conan 2.35.0.
+From the repository root run ``conan create . --no-remote`` with a native profile.
+Add ``-o "&:shared=False"`` for the static library. The recipe uses the workspace
+version, builds in the local cache and runs the same consumer.
+
+Both kinds of package include ``share/licenses/bm3dornl`` with the license texts
+of the Rust crates linked into the library.
 
 A single sinogram
 -----------------

@@ -8,12 +8,16 @@ from conan.tools.cmake import CMake, CMakeToolchain, cmake_layout
 from conan.tools.env import Environment
 from conan.tools.scm import Version
 
-MACOS_MINIMUM = "11.0"
+MACOS_ARM64_MINIMUM = "11.0"
 C_ABI_COMPILERS = {
     "Linux": ("gcc", "clang"),
     "Macos": ("apple-clang", "clang", "gcc"),
     "Windows": ("msvc",),
 }
+
+
+def targets_apple_silicon(settings):
+    return settings.os == "Macos" and settings.arch == "armv8"
 
 
 class Bm3dornl(ConanFile):
@@ -53,16 +57,28 @@ class Bm3dornl(ConanFile):
                 raise ConanInvalidConfiguration(
                     "On Windows bm3dornl needs MSVC from Visual Studio 2017 or newer"
                 )
-            if not self.options.shared and settings.compiler.runtime != "dynamic":
+            if str(settings.get_safe("compiler.toolset")).endswith("_xp"):
                 raise ConanInvalidConfiguration(
-                    "The static bm3dornl library needs the dynamic MSVC runtime (/MD or /MDd)"
+                    "bm3dornl does not support Windows XP toolsets"
+                )
+            if settings.compiler.runtime != "dynamic":
+                raise ConanInvalidConfiguration(
+                    "bm3dornl needs the dynamic MSVC runtime (/MD or /MDd)"
                 )
         elif settings.os == "Macos":
+            if settings.get_safe("os.subsystem"):
+                raise ConanInvalidConfiguration("bm3dornl does not support Catalyst")
             target = settings.get_safe("os.version")
-            if target and Version(target) < MACOS_MINIMUM:
-                raise ConanInvalidConfiguration(
-                    f"bm3dornl needs macOS {MACOS_MINIMUM} or newer, not {target}"
-                )
+            if targets_apple_silicon(settings) and target:
+                if Version(target) < MACOS_ARM64_MINIMUM:
+                    raise ConanInvalidConfiguration(
+                        f"bm3dornl needs macOS {MACOS_ARM64_MINIMUM} or newer, not {target}"
+                    )
+        elif settings.os == "Linux":
+            libc = settings.get_safe("os.libc")
+            triplet = self.conf.get("tools.gnu:host_triplet", default="")
+            if "musl" in f"{libc} {triplet}":
+                raise ConanInvalidConfiguration("bm3dornl needs glibc, not musl")
 
     def validate_build(self):
         if cross_building(self):
@@ -72,8 +88,9 @@ class Bm3dornl(ConanFile):
         # Cargo builds the same C ABI library for every value of these settings.
         settings = self.info.settings
         settings.rm_safe("build_type")
-        for name in ("version", "sdk", "sdk_version"):
-            settings.rm_safe(f"os.{name}")
+        if targets_apple_silicon(settings):
+            for name in ("version", "sdk", "sdk_version"):
+                settings.rm_safe(f"os.{name}")
         if str(settings.compiler) in C_ABI_COMPILERS.get(str(settings.os), ()):
             settings.rm_safe("compiler")
 
@@ -85,9 +102,9 @@ class Bm3dornl(ConanFile):
         toolchain.variables["BUILD_SHARED_LIBS"] = bool(self.options.shared)
         toolchain.variables["CMAKE_INSTALL_LIBDIR"] = "lib"
         toolchain.generate()
-        if self.settings.os == "Macos":
+        if targets_apple_silicon(self.settings):
             env = Environment()
-            env.define("MACOSX_DEPLOYMENT_TARGET", MACOS_MINIMUM)
+            env.define("MACOSX_DEPLOYMENT_TARGET", MACOS_ARM64_MINIMUM)
             env.vars(self).save_script("bm3dornl_deployment_target")
 
     def build(self):
