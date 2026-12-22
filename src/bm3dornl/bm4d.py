@@ -57,7 +57,8 @@ def bm4d_denoise(
 ):
     """Denoise a 3D volume by matching and filtering cubes with CPU BM4D.
 
-    With estimated sigma, the normal profile first filters and stores a 2×
+    With ordinary estimated sigma, including a rounding fallback, the normal
+    profile first filters and stores a 2×
     binned volume if each input axis spans ≥32 voxels, both stage cubes fit
     after binning and each binned plane holds ≥256 disjoint 4×4 blocks.
 
@@ -71,7 +72,8 @@ def bm4d_denoise(
     sigma : float or None
         Noise SD in data units. None or zero estimates the noise level,
         spatial variation and 3D spectrum, using a scalar Haar white-noise
-        estimate for short volumes. A zero estimate returns the input unchanged.
+        estimate for short volumes. Accepted rounded_integers uses a scalar
+        white level. A zero estimate returns the input unchanged.
 
         Compact clusters of about five or more voxels at an existing intensity
         can look like real inclusions and go unfiltered. Supply a positive
@@ -134,7 +136,7 @@ def bm4d_denoise(
         to that precision.
     rounded_integers : bool
         Use for smooth, noiseless data rounded to integers 0-255. Noisy
-        integers can pass without warning and give a low estimate. With
+        integers can pass without warning and read low or high. With
         automatic sigma, finite values outside that integer grid in working
         precision trigger a RuntimeWarning and ordinary estimation.
 
@@ -151,7 +153,7 @@ def bm4d_denoise(
 
         Adaptive options use "auto" alongside effective full-resolution
         settings when filtering runs. To repeat an estimated run, leave
-        sigma unset. Supplying the recorded SD selects white noise.
+        sigma unset. Supplying a positive recorded SD selects white noise.
 
         To repeat a rounding run, keep sigma automatic and reuse
         rounded_integers and strength. A positive sigma overrides the

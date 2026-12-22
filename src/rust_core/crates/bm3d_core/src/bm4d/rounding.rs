@@ -21,7 +21,7 @@ pub struct NoiseEstimate<F> {
 /// Estimate noise SD, optionally as the rounding error of rounded integer data.
 ///
 /// Use `rounded_integers` for smooth, noiseless data rounded to integers 0 to 255. Noisy
-/// integers pass the check and read low. Values off that grid get the ordinary estimate
+/// integers pass the check and can read low or high. Values off that grid get the ordinary estimate
 /// and a fallback reason.
 ///
 /// # Arguments

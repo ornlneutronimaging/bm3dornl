@@ -103,11 +103,11 @@ For integers from 0 to 255 rounded from a smooth, noiseless volume, set
 ``rounded_integers=True`` in ``bm4d_denoise`` or
 ``bm3d_rust.estimate_noise_sigma_3d_rust``, or check **Rounded integer
 data** in the GUI. Automatic sigma then becomes the SD of unit-step rounding
-on the voxels off plateau levels and their neighbors, and BM4D filters one
-level without binning or column detection. Real noise, rings, gradients,
-fractional plateaus or hidden structure make it read low, so leave the
-option off for measured data. The check tests only the working values, so
-noisy integers can pass without warning and give a low estimate. With
+on the voxels off plateau levels and their neighbors, and BM4D filters at
+most one level without binning or column detection. Real noise, rings, gradients,
+fractional plateaus or hidden structure can make it read low or high, so
+leave the option off for measured data. The check tests only the working
+values, so noisy integers can pass without warning. With
 automatic sigma, finite values outside that integer grid in working
 precision trigger a ``RuntimeWarning`` and ordinary estimation. A float64
 value of 255.000001 becomes 255 in float32.

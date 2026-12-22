@@ -179,8 +179,8 @@ BM4D for reconstructed volumes
    Sigma is in input units. **Reset BM4D defaults** clears overrides.
    With automatic sigma, **Rounded integer data** takes the noise as the
    rounding error of smooth, noiseless data rounded to integers 0-255.
-   Noisy integers pass its check without warning and read low, so leave it
-   off for measured data. A manual sigma overrides it.
+   Noisy integers pass its check without warning and can read low or high,
+   so leave it off for measured data. A positive manual sigma overrides it.
    The cube and search menus offer powers of two and odd widths respectively.
    If the cube edge is smaller than the default step of 3, check **Step**
    and choose a spacing that fits before processing. Hiding the controls
@@ -216,7 +216,7 @@ grids and expands it to retain the full run's scales. This can require
 much of a small volume. The preview trims the extra voxels before display
 and export. With **Rounded integer data**, a crop can pass or fail the
 integer check differently from the full volume, and the context shows an
-upper bound on scales because an accepted estimate filters one.
+upper bound on scales because an accepted estimate filters at most one.
 
 The **Region preview** compares the cropped original, processed result and
 difference. **Save crop…** or Cmd+S (Ctrl+S) exports only the selection.
@@ -414,7 +414,7 @@ the run and region fields described in *Test a region*.
   ``rounding``. With **Rounded integer data**, ``rounded_integers`` is
   ``true`` in TIFF metadata and 1 in HDF5 attributes, and
   ``rounding_fallback`` gives the reason when the option could not apply.
-  Entering the recorded value manually selects a white noise model.
+  Entering a positive recorded value manually selects a white noise model.
   The recorded ``sigma`` precedes strength and detail scaling. To repeat an
   estimated run, keep automatic estimation on and reuse the recorded
   ``strength``. To repeat a rounding run, also check **Rounded integer

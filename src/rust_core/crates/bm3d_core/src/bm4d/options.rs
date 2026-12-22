@@ -328,7 +328,7 @@ impl<F: Bm3dFloat> Bm4dOptions<F> {
         if !config.rounded_integers || config.sigma != F::zero() {
             return ordinary;
         }
-        // Accepted rounding filters one level at the full search width; fallback is ordinary.
+        // Accepted rounding filters at most one level at full search width; fallback is ordinary.
         let single = Bm4dAdaptation {
             binned_levels: 0,
             ..adaptation

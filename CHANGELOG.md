@@ -5,9 +5,10 @@
 ### Added
 
 - Turn on **Diagnostics** in the GUI to save local error logs and Rust
-  panic reports for GUI and batch runs. Logs name the processor and its
-  instruction sets, and on Windows record the exception code and module of a
-  native crash. The app never uploads these files.
+  panic reports for GUI and batch runs. Logs name the processor model when
+  available and its instruction sets. On Windows the app attempts to record
+  unhandled native faults with the exception code and, when available, the
+  module. The app never uploads these files.
   The Windows BM4D crash (#230) is not confirmed fixed.
 - Adjust BM4D smoothing with `strength` in Python or **Strength** in GUI
   Expert mode while keeping automatic noise estimation. The default is 1.
@@ -16,11 +17,13 @@
   `Bm4dOptions::rounded_integers` and `estimate_noise_sigma_3d_with` in
   Rust, or **Rounded integer data** in GUI Expert mode. Use it for smooth,
   noiseless data rounded to integers 0-255: automatic sigma then becomes the
-  rounding error of boundary voxels and their plateau neighbors. The check
-  tests only the working values, so noisy integers can pass without warning
-  and give a low estimate. Rings or gradients also read low, and small crops
-  can read high. With automatic sigma, finite values outside that integer
-  grid in working precision trigger a warning and ordinary estimation;
+  rounding error of voxels off plateau levels and their face neighbors, or of
+  the whole volume without a plateau. The check tests only the working
+  values, so noisy integers can pass without warning and read low or high.
+  Rings or gradients can read low, and small crops can read high. With
+  automatic sigma, finite values outside that integer grid in working
+  precision trigger ordinary estimation, a warning in Python and a
+  `rounding_fallback` reason on Rust's `NoiseEstimate` and `Bm4dRun`;
   filtering still rejects empty or non-finite volumes. A positive sigma
   overrides the request without a fallback warning. To repeat a rounding
   run, keep sigma automatic and reuse the option and strength. Results
@@ -38,9 +41,13 @@
 
 ### Changed
 
-- Rust: `Bm4dOptions`, `Bm4dConfig` and `Bm4dRun` have new public fields
-  (`rounded_integers`, `rounding`, `rounding_fallback`). Exhaustive struct
-  literals and patterns must add them or use `..`.
+- Rust: `Bm4dOptions` and `Bm4dConfig` have new public fields `strength` and
+  `rounded_integers`, and `Bm4dRun` has `rounding` and `rounding_fallback`.
+  Exhaustive struct literals and patterns must add them or use `..`.
+- The GUI refuses to save over an input file, including a renamed or replaced
+  input and HDF5 files that supply linked or virtual datasets. It also keeps
+  the file names those links declare free, and disables saving when a nested
+  HDF5 source cannot be traced.
 
 - BM4D runs about 8 to 9% faster with the same output (#223).
 - BM4D frees each slab before combining scales, lowering peak memory by up
