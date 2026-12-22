@@ -7,8 +7,8 @@ version=${1:-dev}
 CDPATH='' cd "$(dirname "$0")/../src/rust_core/crates/bm3d_gui_egui"
 
 # Exporting the resolved path makes cargo-bundle write where this script looks.
-metadata=$(cargo metadata --no-deps --format-version 1)
-CARGO_TARGET_DIR=$(jq -er .target_directory <<<"$metadata")
+CARGO_TARGET_DIR=$(cargo metadata --no-deps --format-version 1 |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 export CARGO_TARGET_DIR
 bundle=$CARGO_TARGET_DIR/release/bundle
 app=$bundle/osx/bm3dornl.app
