@@ -25,9 +25,10 @@ Archive                                         Tested with
 On Linux the newest glibc symbol in the shared library is 2.28, and programs using
 the shared and the static library ran in a manylinux_2_28 container. Conan cannot
 detect an older glibc: the install succeeds, and linking or starting your program may
-fail. Conan refuses the archive on musl systems such as Alpine. When you cross-build
-for musl, name it in ``os.libc`` or ``tools.gnu:host_triplet``, because Conan cannot
-see it otherwise. The macOS archive targets macOS 11. On Windows, Conan accepts
+fail. Conan refuses the archive on musl systems such as Alpine, and where ``ldd`` does
+not identify glibc. On a glibc system without ``ldd``, set ``tools.gnu:host_triplet``,
+for example to ``x86_64-linux-gnu``. When you cross-build for musl, name it there or in
+``os.libc``, because Conan cannot see it otherwise. The macOS archive targets macOS 11. On Windows, Conan accepts
 Visual Studio 2017 and newer, but only 2026 has been tested.
 
 You need these tools:
@@ -85,11 +86,12 @@ have a default profile.
 ``--no-remote`` keeps the install offline, so check and restore the archive of each
 new version before you change ``conanfile.txt`` to it.
 
-If your cache already holds this version, for example from ``conan create``, both
-builds stay there and Conan uses the newest. ``conan install`` prints
-``bm3dornl/0.16.0#<recipe revision>:<package id>#<package revision>``. Compare both
-revisions with those that ``conan cache restore`` printed. If they differ, run
-``conan remove bm3dornl/0.16.0 -c`` and restore the archive again.
+Your cache can hold several builds of one version. ``conan install`` prints the one it
+uses as ``bm3dornl/0.16.0#<recipe revision>:<package id>#<package revision>``. Compare
+both revisions with those that ``conan cache restore`` printed. If the recipe revision
+differs, pin the restored one in ``[requires]`` as ``bm3dornl/0.16.0#<recipe revision>``.
+If only the package revision differs, Conan uses another build of the same recipe and
+sources, and pinning cannot choose between them.
 
 For a debug build add ``-s build_type=Debug`` to ``conan install`` and use the
 ``conan-debug`` presets. After changing the version or the linkage, delete the

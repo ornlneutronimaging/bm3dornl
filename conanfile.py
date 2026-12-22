@@ -89,10 +89,16 @@ class Bm3dornl(ConanFile):
         elif settings.os == "Linux":
             libc = settings.get_safe("os.libc") or ""
             libc += self.conf.get("tools.gnu:host_triplet", default="")
-            if not libc and not cross_building(self):
+            native_unnamed = not libc and not cross_building(self)
+            if native_unnamed:
                 libc = running_libc()
             if "musl" in libc:
                 raise ConanInvalidConfiguration("bm3dornl needs glibc, not musl")
+            if native_unnamed and "glibc" not in libc and "gnu libc" not in libc:
+                raise ConanInvalidConfiguration(
+                    "bm3dornl needs glibc, which ldd did not identify. On a glibc system "
+                    "set tools.gnu:host_triplet, for example to x86_64-linux-gnu"
+                )
 
     def validate_build(self):
         if cross_building(self):
