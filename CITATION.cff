@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: If you use this software, please cite the paper below.
 title: "BM3DORNL"
 type: software
-version: "0.14.0"
+version: "0.15.0"
 license: MIT
 repository-code: "https://github.com/ornlneutronimaging/bm3dornl"
 url: "https://bm3dornl.readthedocs.io"

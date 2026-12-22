@@ -22,7 +22,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-bm3d_core = "0.14.0"
+bm3d_core = "0.15.0"
 ```
 
 ## Quick Start

@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "bm3d_capi"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bm3d_core",
  "ndarray",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "bm3d_core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "criterion",
  "libc",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "bm3d_gui_egui"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bm3d_core",
  "bm3d_io",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "bm3d_io"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bm3d_core",
  "bytemuck",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "bm3d_python"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bm3d_core",
  "bm3d_io",

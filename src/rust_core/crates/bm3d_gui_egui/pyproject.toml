@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "bm3dornl-gui"
-version = "0.14.0"
+version = "0.15.0"
 description = "BM3D volume denoising and ring removal for neutron imaging"
 readme = "README.md"
 requires-python = ">=3.12"
