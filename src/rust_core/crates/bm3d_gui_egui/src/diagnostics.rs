@@ -11,6 +11,8 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod cpu;
+mod crash;
 #[cfg(test)]
 mod tests;
 
@@ -49,6 +51,7 @@ pub fn install() {
 }
 
 fn install_at(root: PathBuf) {
+    crash::set_main_thread();
     let diagnostics = DIAGNOSTICS.get_or_init(|| Diagnostics::load(root));
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
@@ -85,10 +88,11 @@ fn timestamp() -> u64 {
 
 fn header() -> String {
     format!(
-        "bm3dornl {} {} {}\n",
+        "bm3dornl {} {} {}\n{}\n",
         env!("CARGO_PKG_VERSION"),
         env::consts::OS,
-        env::consts::ARCH
+        env::consts::ARCH,
+        cpu::summary()
     )
 }
 
@@ -219,6 +223,7 @@ impl Diagnostics {
             self.start_session(token, "Diagnostics enabled");
         } else {
             *self.session.write().unwrap_or_else(|e| e.into_inner()) = None;
+            crash::disarm();
             if let Ok(mut log) = self.log.try_lock() {
                 *log = None;
             }
@@ -256,10 +261,15 @@ impl Diagnostics {
         let Some(_permit) = self.recording_permit(&session)? else {
             return Ok(());
         };
-        if log.is_none() {
+        let opened = log.is_none();
+        if opened {
             *log = Some(self.new_file("gui", ".log")?.keep()?.0);
         }
         let file = log.as_mut().unwrap();
+        if opened || !crash::armed_for(&session) {
+            // If arming fails, logging goes on and later appends retry.
+            let _ = crash::arm(file, &self.marker(), &session, || self.current(&session));
+        }
         let mut line = format!("{} {level} {message}\n", timestamp());
         if line.len() as u64 > MAX_BYTES - 128 {
             line = format!("{} {level} [oversized message omitted]\n", timestamp());
@@ -280,6 +290,7 @@ impl Diagnostics {
         }
         if let Err(error) = write_event(file, line.as_bytes()) {
             if file.set_len(start).is_err() || file.seek(SeekFrom::Start(start)).is_err() {
+                crash::disarm();
                 *log = None;
             }
             return Err(error);
