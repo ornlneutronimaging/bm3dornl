@@ -168,9 +168,14 @@ def remove(names, tag):
         subprocess.run(
             ["gh", "release", "delete-asset", tag, name, "--yes"], check=False
         )
-    left = sorted(release_digests(tag).keys() & set(names))
+    try:
+        left = sorted(release_digests(tag).keys() & set(names))
+    except subprocess.CalledProcessError:
+        left = names
     print(
-        f"remove by hand: {left}" if left else "removed the files this run added",
+        f"remove by hand if present: {left}"
+        if left
+        else "removed the files this run added",
         file=sys.stderr,
     )
 

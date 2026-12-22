@@ -163,7 +163,7 @@ gh run rerun RUN_ID --failed
 The attach job checks all four archives first, then uploads them one by one. If an
 upload fails it removes the files it added, so the release holds four
 `bm3dornl-X.Y.Z-conan-*.tgz` files or none. If its log says `remove by hand`, or the
-job was cancelled, delete the leftover files with `gh release delete-asset` after
+job was cancelled, list the release files and delete the leftover ones with `gh release delete-asset` after
 authorization and rerun. If it stops because the release already holds a different
 file, someone may have downloaded that file. Stop for a decision and do not
 replace it.
