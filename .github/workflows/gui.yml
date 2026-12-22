@@ -90,7 +90,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gui-macos-app
-          path: src/rust_core/target/release/bundle/dmg/*.dmg
+          path: src/rust_core/target/release/bundle/dmg/bm3dornl-*-macos-arm64.dmg
           if-no-files-found: error
 
   build-windows:

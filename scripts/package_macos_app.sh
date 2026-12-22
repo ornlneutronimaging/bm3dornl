@@ -17,7 +17,8 @@ dmg=$bundle/dmg/bm3dornl-$version-macos-arm64.dmg
 # The GUI links its own static HDF5.
 unset HDF5_DIR
 rm -rf "$app"
-cargo bundle --release
+# By default, some cargo-bundle versions also write a disk image with an unsigned app.
+cargo bundle --release --format osx
 
 # The linker signs only the executable. This seals Info.plist and Resources,
 # so it must follow the last change to the bundle.
