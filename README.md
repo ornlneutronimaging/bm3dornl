@@ -41,7 +41,7 @@ How to install
 For the standalone GUI, download an asset from
 [Releases](https://github.com/ornlneutronimaging/bm3dornl/releases).
 See the [installation guide](https://bm3dornl.readthedocs.io/en/latest/installation.html)
-for unsigned app warnings. Use pip for Python packages and
+for security warnings. Use pip for Python packages and
 [Pixi](https://prefix.dev) for a clone.
 
 Do not run `pip install -e .` in a clone. It is unsupported. `pixi run build`

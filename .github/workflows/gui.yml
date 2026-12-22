@@ -75,11 +75,14 @@ jobs:
           brew install cmake
           cargo install cargo-bundle
 
-      - name: Build, sign and check the disk image
+      - name: Build and sign the app, then create the disk image
         run: |
           # Get version from tag or use default
           VERSION=${GITHUB_REF_NAME:-dev}
-          VERSION=${VERSION#v}  # Remove 'v' prefix if present
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            VERSION=${VERSION#v}
+            [ -n "$VERSION" ] || { echo "::error::The tag has no version"; exit 1; }
+          fi
           VERSION=${VERSION//\//-}
 
           bash scripts/package_macos_app.sh "$VERSION"
@@ -318,6 +321,7 @@ jobs:
         id: version
         run: |
           VERSION=${GITHUB_REF_NAME#v}
+          [ -n "$VERSION" ] || { echo "::error::The tag has no version"; exit 1; }
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "Updating Homebrew tap for version $VERSION"
 

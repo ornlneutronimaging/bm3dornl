@@ -53,11 +53,12 @@ macOS (Apple Silicon)
 
       brew install --cask ornlneutronimaging/bm3dornl/bm3dornl
 
-The first time you open a downloaded copy, macOS says it cannot verify the
-app. Close the alert without moving the app to the Trash, then go to
+If macOS says it cannot verify the app, close the alert without moving the app
+to the Trash, then go to
 **System Settings → Privacy & Security** and scroll down to **Security**.
 Choose **Open Anyway** for bm3dornl, then confirm and enter your login password.
-The button appears for about an hour after you try to open the app. See
+The button appears for about an hour after you try to open the app. If a managed
+Mac does not show it, contact IT. See
 `Apple's guidance on opening apps <https://support.apple.com/en-us/102445>`_.
 
 Disk images up to 0.15.0 contain an incomplete app signature, so macOS can
