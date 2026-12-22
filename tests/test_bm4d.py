@@ -113,6 +113,36 @@ def test_rounded_integers_reaches_the_memory_estimate():
     assert needed(True) > needed(False)
 
 
+def test_memory_warning_counts_the_column_tails_of_a_blend():
+    # The last column join of a blend can hold 88 planes of 128 MiB.
+    message = bm3d_rust.bm4d_memory_warning(
+        (96, 4096, 4096), "float64", "normal", 0.5, False, 2, None, 11 << 30, 6, 1, 2, 1
+    )
+    assert "BM4D may need" in message
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize("sigma", [None, 0.1])
+def test_odd_blend_is_the_same_in_single_planes_and_in_one_slab(precision, sigma):
+    noisy = np.random.default_rng(33).normal(0.5, 0.1, (33, 128, 128))
+
+    def run(slab_depth):
+        return bm4d_denoise(
+            noisy,
+            sigma=sigma,
+            detail=0.5,
+            precision=precision,
+            signal_range=1.0,
+            cube_size=2,
+            step_size=2,
+            search_window=1,
+            max_matches=1,
+            slab_depth=slab_depth,
+        )
+
+    np.testing.assert_array_equal(run(1), run(33))
+
+
 def test_bm4d_one_batch_warns_with_mapped_output(monkeypatch, tmp_path):
     x = np.arange(32**3, dtype=np.float32).reshape((32,) * 3)
     out = np.memmap(tmp_path / "out", mode="w+", dtype=x.dtype, shape=x.shape)

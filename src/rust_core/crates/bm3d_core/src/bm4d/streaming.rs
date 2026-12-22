@@ -10,7 +10,7 @@ use crate::{
 use super::{
     Bm4dAdaptation, Bm4dConfig, Bm4dStageParams, ProgressCallback, check_nonnegative,
     noise::NoiseProfile,
-    pyramid::{Recomposer, bin2},
+    pyramid::{Recomposer, bin2, max_pass_depth},
     reference::{PairCorrelation, finite_estimate, multiscale_applies, report_progress},
     rounding::rounding_sigma,
     stage::Stage,
@@ -302,11 +302,17 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
         });
         run.fine_wiener_cube_size = Some(fine.wiener.cube_size);
         run.fine_search_window = Some(fine.hard.search_window);
+        let released = if multiscale_applies(config, adaptation, shape) {
+            max_pass_depth(depth, slab_depth)
+        } else {
+            slab_depth
+        };
         Some(FinePass::new(
             shape,
             fine,
             adaptation,
             noise.fine_profile(&fine),
+            released,
         )?)
     } else {
         None
@@ -367,7 +373,7 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
     if config.detail == 1.0 {
         noise = noise.fine_profile(&adapted);
     }
-    let mut primary = FinePass::new(shape, adapted, adaptation, noise)?;
+    let mut primary = FinePass::new(shape, adapted, adaptation, noise, slab_depth)?;
     let mut completed = coarse_count.get();
     let total = total + completed;
     if completed == 0 {
@@ -454,6 +460,7 @@ impl<F: Bm3dFloat> FinePass<F> {
         adapted: Bm4dConfig<F>,
         adaptation: Bm4dAdaptation,
         noise: NoiseProfile<F>,
+        output: usize,
     ) -> Result<Self, String> {
         #[cfg(test)]
         PASSES.with_borrow_mut(|passes| {
@@ -463,13 +470,9 @@ impl<F: Bm3dFloat> FinePass<F> {
         let (depth, rows, cols) = shape;
         let hard = Geometry::new(shape, &adapted.hard)?;
         let wiener = Geometry::new(shape, &adapted.wiener)?;
-        let pilot = RollingPilot::new(
-            rows,
-            cols,
-            depth,
-            adapted.slab_depth.min(depth),
-            wiener.halo,
-        );
+        let slab_depth = adapted.slab_depth.min(depth);
+        let planes = pilot_planes(depth, slab_depth, wiener.halo, output);
+        let pilot = RollingPilot::new(rows, cols, planes);
         let hard_pairs = PairCorrelation::for_stage(noise.colored, &noise.autocorr, &adapted.hard);
         let wiener_pairs =
             PairCorrelation::for_stage(noise.colored, &noise.autocorr, &adapted.wiener);
@@ -618,6 +621,16 @@ impl Geometry {
     }
 }
 
+/// Bound on the pilot planes of a filter that completes up to `output` planes at a time.
+///
+/// Its support reaches `halo` planes past both ends and is filled one slab at a time.
+pub(super) fn pilot_planes(depth: usize, slab_depth: usize, halo: usize, output: usize) -> usize {
+    output
+        .saturating_add(halo.saturating_mul(2))
+        .saturating_add(slab_depth)
+        .min(depth)
+}
+
 struct RollingPilot<F> {
     voxels: Vec<F>,
     // Reserved on first use, so a pass created early holds no planes meanwhile.
@@ -629,10 +642,7 @@ struct RollingPilot<F> {
 }
 
 impl<F: Bm3dFloat> RollingPilot<F> {
-    fn new(rows: usize, cols: usize, depth: usize, slab_depth: usize, halo: usize) -> Self {
-        let planes = (slab_depth.saturating_add(halo))
-            .saturating_mul(2)
-            .min(depth);
+    fn new(rows: usize, cols: usize, planes: usize) -> Self {
         Self {
             voxels: Vec::new(),
             capacity: planes * rows * cols,
@@ -669,6 +679,7 @@ impl<F: Bm3dFloat> RollingPilot<F> {
         if self.voxels.capacity() == 0 {
             self.voxels.reserve_exact(self.capacity);
         }
+        debug_assert!(self.voxels.len() + slab.len() <= self.capacity);
         self.voxels
             .extend_from_slice(slab.as_slice().expect("contiguous pilot slab"));
         self.end += slab.dim().0;
@@ -787,7 +798,8 @@ mod tests {
         };
         let check = |depth| {
             let wiener = Geometry::new((depth, rows, cols), &params).unwrap();
-            let mut pilot = RollingPilot::new(rows, cols, depth, slab_depth, wiener.halo);
+            let planes = pilot_planes(depth, slab_depth, wiener.halo, slab_depth);
+            let mut pilot = RollingPilot::new(rows, cols, planes);
             let mut peak = 0;
             for output in slabs(depth, slab_depth) {
                 let support = wiener.support(&output);
@@ -808,5 +820,46 @@ mod tests {
             peak
         };
         assert_eq!(check(35), check(10_000));
+    }
+
+    #[test]
+    fn released_planes_stay_within_the_reserved_pilot() {
+        for depth in [32, 33, 40, 63, 64, 65] {
+            for slab_depth in [1, 2, 3, 5, 6, 32, 64] {
+                for halo in [0, 1, 3, 13] {
+                    let slab_depth = slab_depth.min(depth);
+                    let planes =
+                        pilot_planes(depth, slab_depth, halo, max_pass_depth(depth, slab_depth));
+                    let mut pilot = RollingPilot::new(1, 1, planes);
+                    let mut recomposer =
+                        Recomposer::<f32>::new(Array3::zeros((depth / 2, 1, 1)), depth, false);
+                    let mut next = 0;
+                    for slab in slabs(depth, slab_depth) {
+                        let Some((range, _)) = recomposer.push(Array3::zeros((slab.len(), 2, 2)))
+                        else {
+                            continue;
+                        };
+                        assert_eq!(range.start, next);
+                        next = range.end;
+                        let support =
+                            range.start.saturating_sub(halo)..(range.end + halo).min(depth);
+                        pilot
+                            .advance(&support, depth, slab_depth, |planes| {
+                                Ok(Array3::from_shape_fn((planes.len(), 1, 1), |(z, _, _)| {
+                                    (planes.start + z) as f32
+                                }))
+                            })
+                            .unwrap();
+                        assert!(
+                            pilot.voxels.capacity() <= planes,
+                            "{depth} {slab_depth} {halo}"
+                        );
+                        let view = pilot.view(&support);
+                        assert!(support.zip(view).all(|(z, &value)| value == z as f32));
+                    }
+                    assert_eq!(next, depth);
+                }
+            }
+        }
     }
 }

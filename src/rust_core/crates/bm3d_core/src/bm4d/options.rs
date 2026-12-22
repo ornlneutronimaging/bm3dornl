@@ -160,10 +160,7 @@ fn phases<F: Bm3dFloat>(
         let halo =
             |window: usize, cube: usize| (window / 2 * 2).saturating_add(cube.saturating_sub(1));
         let (hard_halo, wiener_halo) = (halo(hard_window, hard_size), halo(wiener_window, size));
-        let pilot = slab
-            .saturating_add(wiener_halo)
-            .saturating_mul(2)
-            .min(depth);
+        let pilot = super::streaming::pilot_planes(depth, slab, wiener_halo, output);
         // The first stage fills the pilot slab by slab.
         let input = slab
             .saturating_add(hard_halo.saturating_mul(2))
@@ -231,11 +228,19 @@ fn phases<F: Bm3dFloat>(
     } else {
         (0, 0)
     };
-    // Paired column weights and means on the four-voxel grid, one set per detail endpoint.
-    let columns = if estimated && multiscale && adaptation.binned_levels >= 2 {
-        bytes(depth / 4, rows / 4, cols / 4).saturating_mul(2 + 2 * u64::from(mixed))
+    // Each filter keeps paired weights and means on the four-voxel grid and a tail of planes.
+    // The last join overlaps its inputs, every joined result and two recomposer planes.
+    let (columns, tails, joining) = if estimated && multiscale && adaptation.binned_levels >= 2 {
+        let filters = 1 + usize::from(mixed);
+        let released = super::pyramid::max_pass_depth(depth, slab);
+        let tail = super::columns::TAIL_PLANES.min(depth - slab);
+        (
+            bytes(depth / 4, rows / 4, cols / 4).saturating_mul(2 * filters as u64),
+            planes(filters * tail),
+            planes(filters * (released + tail) + released + 2),
+        )
     } else {
-        0
+        (0, 0, 0)
     };
     let (noise, kept) = if estimated {
         let sizes = [hard_size, size, config.wiener.cube_size];
@@ -269,7 +274,8 @@ fn phases<F: Bm3dFloat>(
         .saturating_add(planes(pilot))
         .saturating_add(retained)
         .saturating_add(columns)
-        .saturating_add(stage.max(recompose));
+        .saturating_add(tails)
+        .saturating_add(stage.max(recompose).max(joining));
     if !multiscale {
         return Phases {
             noise,
@@ -578,10 +584,16 @@ mod tests {
             };
             full(0.5) - full(0.0)
         };
-        // Recomposition holds 100 planes at detail 0. A blend adds its finer pilot and holds
-        // 33 joined planes beside the input of 33 output planes and its copy.
-        assert_eq!(added(None), (90 + 33 + 2 * 59 - 100) * plane);
-        assert_eq!(added(Some(7)), (82 + 33 + 2 * 51 - 100) * plane);
+        // Recomposition holds 100 planes at detail 0. A blend adds a pilot for 33 output planes
+        // and holds 33 joined planes beside the finer input and its copy.
+        assert_eq!(
+            added(None),
+            (33 + 26 + 32 + 33 + 2 * (33 + 26) - 100) * plane
+        );
+        assert_eq!(
+            added(Some(7)),
+            (33 + 18 + 32 + 33 + 2 * (33 + 18) - 100) * plane
+        );
     }
 
     #[test]
@@ -599,12 +611,33 @@ mod tests {
             assert_eq!(full % plane, 0);
             full / plane
         };
-        // Pilots of 2 x (3 + 9) and 2 x (3 + 13) planes, a coarse estimate of 8, five joined
-        // planes and the 4 + 2 x 13 input planes twice.
-        assert_eq!(full(64, 3), 24 + 32 + 8 + 5 + 2 * 30);
-        // The last push of 40 planes in slabs of 5 releases its slab and two held planes.
-        assert_eq!(crate::bm4d::pyramid::max_pass_depth(40, 5), 7);
-        assert_eq!(full(40, 5), 28 + 36 + 5 + 7 + 2 * 33);
+        // Both pilots, the coarse estimate, the joined planes and the finer input twice. The
+        // halos are 9 and 13 planes, and the longest releases 4, 7 and 3.
+        assert_eq!(full(64, 3), (3 + 18 + 3) + (4 + 26 + 3) + 8 + 5 + 2 * 30);
+        assert_eq!(full(40, 5), (5 + 18 + 5) + (7 + 26 + 5) + 5 + 7 + 2 * 33);
+        assert_eq!(full(33, 1), (1 + 18 + 1) + (3 + 26 + 1) + 4 + 3 + 2 * 29);
+    }
+
+    #[test]
+    fn column_correction_counts_both_tails_and_the_last_join() {
+        let options = Bm4dOptions::<f64> {
+            detail: 0.5,
+            cube_size: Some(2),
+            step_size: Some(2),
+            search_window: Some(1),
+            max_matches: Some(1),
+            slab_depth: Some(6),
+            ..Default::default()
+        };
+        let shape = [96, 4096, 4096];
+        // Halos are one plane and the longest release is 7. The last join holds both pilots,
+        // the coarse estimate, two tails, two joined results, one release and two held planes.
+        let live = (6 + 2 + 6) + (7 + 2 + 6) + 12 + 2 * 6 + 2 * (7 + 6) + 7 + 2;
+        assert_eq!(live, 88);
+        let live = live * 4096 * 4096 * 8;
+        assert!(live >= 11 << 30);
+        assert!(options.buffer_bytes(shape, 1) >= live);
+        assert!(options.peak_for_threads(shape, false, 1) >= live / 5 * 6);
     }
 
     #[test]
