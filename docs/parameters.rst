@@ -42,8 +42,9 @@ Check low-contrast structures for excessive smoothing.
    * - ``rounded_integers``
      - ``False``
      - Use for smooth, noiseless data rounded to integers 0-255: automatic
-       sigma becomes the rounding error at boundaries. Noisy integers can pass
-       without warning and give a low estimate. With automatic sigma, finite
+       sigma becomes the rounding error on voxels off plateau levels and their
+       face neighbors. Noisy integers can pass without warning and read low or
+       high. With automatic sigma, finite
        values outside that integer grid in working precision trigger a
        ``RuntimeWarning`` and ordinary estimation. A float64 value of
        255.000001 becomes 255 in float32. A positive ``sigma`` overrides the

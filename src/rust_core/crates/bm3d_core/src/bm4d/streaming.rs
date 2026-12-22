@@ -205,7 +205,7 @@ pub fn bm4d_denoise_streaming_in_range<F: Bm3dFloat>(
     } else {
         (None, None)
     };
-    // An accepted rounding estimate filters one level, as a supplied sigma does.
+    // An accepted rounding estimate filters at most one level, as a supplied sigma does.
     let adaptation = Bm4dAdaptation {
         binned_levels: if rounding.is_some() {
             0

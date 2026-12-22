@@ -271,7 +271,7 @@ fn bar(ui: &mut egui::Ui, done: usize, total: usize, unit: &str) {
     ui.add(egui::ProgressBar::new(done as f32 / total as f32).animate(false));
 }
 
-/// Context size and scale count; accepted rounding filters one scale, so others are an upper bound.
+/// Context size and scale count; with rounding requested the count is an upper bound.
 fn context_label(p: &Bm3dParameters, size: [usize; 3]) -> String {
     let (cfg, adaptation) = p.volume_options.resolve();
     let scales = cfg.binned_levels(adaptation, size) + 1;

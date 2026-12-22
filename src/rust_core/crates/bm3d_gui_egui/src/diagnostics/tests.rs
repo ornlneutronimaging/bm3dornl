@@ -617,7 +617,7 @@ fn swap_marker() {
     fs::rename(copy, settings.marker()).unwrap();
 }
 
-/// Records whether an opt-out could lock the marker immediately before writing.
+/// Records `busy` if an opt-out lock attempt would block, otherwise `free`.
 #[cfg(windows)]
 fn probe_opt_out() {
     let settings = DIAGNOSTICS.get().unwrap();

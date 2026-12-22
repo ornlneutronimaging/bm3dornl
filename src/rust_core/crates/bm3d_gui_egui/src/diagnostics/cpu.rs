@@ -11,7 +11,8 @@ pub(super) fn summary() -> &'static str {
 
 /// Formats the processor model when available, the estimated parallelism and detected instruction sets.
 ///
-/// Characters outside printable ASCII and path separators in `brand` become `?`.
+/// ASCII whitespace and NUL in `brand` separate words joined by single spaces. Other
+/// characters outside printable ASCII and path separators become `?`.
 pub(super) fn format_line(
     brand: Option<&str>,
     parallelism: usize,

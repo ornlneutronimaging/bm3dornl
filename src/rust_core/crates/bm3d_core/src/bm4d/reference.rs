@@ -138,7 +138,7 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
     } else {
         None
     };
-    // An accepted rounding estimate filters one level, as a supplied sigma does.
+    // An accepted rounding estimate filters at most one level, as a supplied sigma does.
     let adaptation = Bm4dAdaptation {
         binned_levels: if rounding.is_some() {
             0
