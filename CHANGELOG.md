@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Type the noise standard deviation in the units of your data for the GUI's
+  **Generic** and **Streak** methods (#193). Entering 3000 filters every slice
+  at 3000, whatever its gray range. **Fraction of slice range** stays available
+  in the units menu, and existing settings files keep their meaning and results.
+  New files store the value as `plane.sigma_data`, which 0.15.0 and earlier
+  cannot read. Slices whose range does not suit the value are copied unchanged
+  and counted after the run. NaN or infinite values stop the run.
+- Rust: `sigma_fraction` converts a noise level in image units to
+  `sigma_random` for one slice.
+
+### Changed
+
+- A plane-method sigma outside its limits keeps the last valid value and
+  explains the limit. It no longer jumps to 0.5.
+
 ## 0.15.0 - 2026-12-21
 
 ### Added

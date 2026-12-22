@@ -91,6 +91,54 @@ fn strength_round_trips_with_automatic_sigma() {
 }
 
 #[test]
+fn data_sigma_round_trips_and_only_its_presence_selects_data_units() {
+    let load = |plane: &str| {
+        let settings = Settings::parse(&format!("{BASE}[plane]\n{plane}")).unwrap();
+        let text = settings.encode().unwrap();
+        let p = Settings::parse(&text).unwrap().parameters();
+        let saved = Settings::capture(&p, Detector::AsIs, None);
+        assert_eq!(saved.encode().unwrap(), text);
+        (p, text)
+    };
+    for sigma in ["3000", "3000.0", "3e3"] {
+        let (p, text) = load(&format!("auto_sigma = false\nsigma_data = {sigma}"));
+        assert_eq!(p.data_sigma(), Some(3000.0));
+        assert!(text.contains("sigma_data = 3000.0"));
+    }
+    let (p, text) = load("auto_sigma = false\nsigma_random = 0.05");
+    assert_eq!(p.sigma_units, SigmaUnits::Fraction);
+    assert_eq!(p.data_sigma(), None);
+    assert_eq!(p.to_config().sigma_random, 0.05);
+    assert!(!text.contains("sigma_data"));
+    let (p, _) = load("auto_sigma = false\nsigma_random = 0.05\nsigma_data = 0");
+    assert_eq!(p.sigma_units, SigmaUnits::Data);
+    assert_eq!(p.to_config().sigma_random, 0.0);
+    for plane in ["", "auto_sigma = false"] {
+        let (p, text) = load(plane);
+        assert_eq!(p.data_sigma(), None);
+        assert_eq!(p.to_config().sigma_random, 0.0);
+        assert!(!text.contains("sigma_data"));
+    }
+}
+
+#[test]
+fn settings_with_a_sigma_beyond_the_open_volume_are_refused() {
+    let mut app = App::default();
+    let ramp = Array3::from_shape_fn((10, 11, 12), |(z, y, x)| (z + y + x) as f32);
+    app.setup_volume(Volume3D::from_input(ramp));
+    let before = Settings::capture(&app.bm3d_params, app.detector, None)
+        .encode()
+        .unwrap();
+    let text = format!("{BASE}[plane]\nauto_sigma = false\nsigma_data = 3000");
+    let error = app
+        .install_settings(Settings::parse(&text).unwrap())
+        .unwrap_err();
+    assert!(error.contains("Sigma is too large"), "{error}");
+    let after = Settings::capture(&app.bm3d_params, app.detector, None);
+    assert_eq!(after.encode().unwrap(), before);
+}
+
+#[test]
 fn rejects_unknown_missing_out_of_range_and_inactive_fields() {
     for (text, field) in [
         (
@@ -113,6 +161,10 @@ fn rejects_unknown_missing_out_of_range_and_inactive_fields() {
             "strength",
         ),
         (format!("{BASE}[plane]\nnotch_width = inf"), "notch_width"),
+        (format!("{BASE}[plane]\nsigma_data = nan"), "sigma_data"),
+        (format!("{BASE}[plane]\nsigma_data = -1"), "sigma_data"),
+        (format!("{BASE}[plane]\nsigma_data = 1e39"), "sigma_data"),
+        (format!("{BASE}[plane]\nsigma_data = 1e-90"), "sigma_data"),
         (
             format!("{BASE}[region]\nstart=[0,1,2]\nend=[1,1,8]"),
             "region.end[1]",

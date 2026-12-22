@@ -162,6 +162,19 @@ fn is_tiff(path: &std::path::Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
 }
 
+/// Warn under a result with slices that the data-unit sigma did not suit.
+pub(crate) fn unchanged_slices_note(result: &Volume3D) -> Option<String> {
+    let count = result.unchanged_slices;
+    let (noun, their) = if count == 1 {
+        ("slice", "its")
+    } else {
+        ("slices", "their")
+    };
+    (count > 0).then(|| {
+        format!("{count} {noun} left unchanged: {their} gray range is under 2 or at least 1,000,000 times sigma.")
+    })
+}
+
 /// Warn under a result whose requested rounding estimate was not applied.
 pub(crate) fn rounding_fallback_note(ui: &mut egui::Ui, info: &serde_json::Value) {
     if let Some(reason) = info["rounding_fallback"].as_str() {
@@ -550,7 +563,7 @@ impl App {
                 && message.starts_with("normalized sigma")
             {
                 "Sigma is too large for the signal range. Reduce Sigma in Expert mode."
-            } else if self.bm3d_params.volumetric && message.contains("finite") {
+            } else if message.contains("finite") {
                 "Check the input for NaN, infinity or extreme values."
             } else if self.bm3d_params.volumetric {
                 "Check the volume dimensions and Expert mode settings, then retry."
@@ -642,20 +655,8 @@ impl App {
                     .start_bm4d(vol.clone(), self.bm3d_params.volume_options);
                 return;
             }
-            let raw_data = vol.clone();
-            let mode = self.bm3d_params.mode;
-            let config = self.bm3d_params.to_multiscale_config();
-            let use_multiscale = self.bm3d_params.uses_multiscale();
-
-            let processing_axis = self.bm3d_params.processing_axis;
-
-            self.processing_manager.start_processing(
-                raw_data,
-                mode,
-                config,
-                use_multiscale,
-                processing_axis,
-            );
+            self.processing_manager
+                .start_processing(vol.clone(), self.bm3d_params.plane_filter());
         }
     }
 
@@ -782,6 +783,13 @@ impl App {
             match self.processing_manager.state() {
                 ProcessingState::Completed => {
                     ui.colored_label(colors::success(ui), "Processing complete");
+                    if let Some(note) = self
+                        .processed_volume
+                        .as_ref()
+                        .and_then(unchanged_slices_note)
+                    {
+                        ui.colored_label(colors::warning(ui), format!("⚠ {note}"));
+                    }
                 }
                 ProcessingState::Cancelled => {
                     ui.colored_label(colors::warning(ui), "Processing cancelled");

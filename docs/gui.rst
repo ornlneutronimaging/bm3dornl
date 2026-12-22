@@ -186,6 +186,51 @@ BM4D for reconstructed volumes
    and choose a spacing that fits before processing. Hiding the controls
    retains overrides. See :doc:`parameters`.
 
+Noise level for Generic and Streak
+----------------------------------
+
+Uncheck **Auto** to type the noise standard deviation (SD) as **Sigma**.
+With **Data units**, the default, it is in the units of the loaded values.
+Typing 3000 for 16-bit counts filters every slice for a noise SD of 3000.
+The filter scales each slice to its own gray range, so the GUI divides sigma
+by the range of each slice along the process axis. **Volume range** shows
+the maximum minus the minimum of the whole volume for comparison.
+
+**Fraction of slice range** in the same menu takes a value from 0 to 0.5
+instead, so the noise level follows the range of each slice. The menu keeps
+one value for each unit and never converts between them. Zero estimates
+the level in either unit, like **Auto**. That estimate measures streaks,
+so set a positive sigma to remove white noise with Generic.
+
+A rejected entry leaves the last valid value in place, says which values
+are allowed and holds **Process**, **Test region…** and **Save settings…**
+until you correct it. These rules apply to data units:
+
+- **Sigma over half the volume range:** Refused, because no data can have
+  a larger SD. The value is kept if you open a dataset with a smaller range,
+  and **Process** waits for a new one. Batch runs refuse such an input
+  before writing output, and settings with such a value do not load over
+  an open volume.
+- **Constant slice:** Copied unchanged.
+- **Slice range under twice sigma:** Copied unchanged. The noise cannot be
+  that large there, and filtering would pull the slice toward its minimum.
+- **Slice range at least a million times sigma:** Copied unchanged, because
+  the filter would replace so small a value with an automatic estimate.
+- **NaN or infinite values:** The run stops and names the slice, counted
+  from 1. The filter would skip the pixels around each NaN without warning.
+  A fraction run does not check for these values.
+- **Log-transformed data:** Sigma is still in the units of the loaded
+  values, so for attenuation data enter the SD of the attenuation.
+
+A note after the run counts the slices left unchanged because of their
+range. In Streak those slices also keep their streaks. The count excludes
+constant slices.
+
+**Multiscale Streak** has no units menu. It works on the logarithm of
+Transmission data, where one SD in data units has no single equivalent. Its
+sigma is in log units, which are the input units for Attenuation data.
+**Fourier-SVD** does not use sigma. **BM4D** always takes sigma in input units.
+
 Test a region
 -------------
 
@@ -233,6 +278,10 @@ are zero-based with an exclusive end. ``context_start_d0`` and
 ``context_end_d0`` include the extra voxels used for filtering.
 ``disk_offset_d0`` and ``disk_end_d0`` locate the saved crop in the
 original file orientation. TIFF sequences retain the selected source names.
+Generic and Streak runs with a sigma in data units record ``sigma`` with
+``sigma_units`` set to ``input intensity``. Other plane runs that use a noise
+level record ``sigma_random``. ``unchanged_slices`` counts selected slices left
+unchanged because of their range and is omitted when there are none.
 The ``scale_count`` field counts filtered scales including full resolution.
 A BM4D pass that skips filtering records zero.
 
@@ -268,7 +317,7 @@ Use ``generic``, ``streak``, ``multiscale-streak``, ``fourier-svd`` or
 ``bm4d``. The processing axis is 0, 1 or 2. The detector is ``as-is``,
 ``timepix``, ``ccd`` or ``qhy``. A saved file also contains:
 
-* ``[plane]`` with ``auto_sigma``, ``sigma_random``, ``patch_size``,
+* ``[plane]`` with ``auto_sigma``, ``sigma_random``, ``sigma_data``, ``patch_size``,
   ``search_window``, ``max_matches``, ``use_hadamard_fast_mode``,
   ``fft_alpha``, ``notch_width``, ``num_scales`` (0 for automatic)
   and ``log_domain_input``. Version 1 defaults to automatic sigma, a
@@ -276,6 +325,11 @@ Use ``generic``, ``streak``, ``multiscale-streak``, ``fourier-svd`` or
   FFT alpha 1, notch width 2 and automatic scales. Fast mode and
   log-domain input are off. To use a positive manual sigma, set
   ``auto_sigma = false`` as well as ``sigma_random``.
+  ``sigma_random`` is a fraction of the slice range, or log units for
+  ``multiscale-streak``. The optional ``sigma_data`` is in data units and
+  replaces ``sigma_random`` in ``generic`` and ``streak``, even at 0.
+  A file without it keeps the fraction. Version 0.15.0 and earlier cannot
+  read a file that contains it.
 * ``[bm4d]`` with ``profile`` (``normal`` or ``modified``), ``detail``
   and ``sigma``, ``signal_range``, ``threshold``,
   ``cube_size``, ``step_size``, ``search_window``, ``max_matches``
@@ -482,7 +536,8 @@ Workflow
 
    - Method: Streak for ring artifacts, Generic for separate planes or BM4D for a volume
    - Sigma: Leave "Auto" on for the streak modes. ``generic`` mode needs a
-     manual value, because "Auto" measures streak amplitude. In ``streak``
+     manual value, because "Auto" measures streak amplitude. Enter the noise
+     SD in the units of your data. In ``streak``
      and ``generic`` mode a manual value also denoises the image, and too
      high a value removes sample detail; check the Difference panel. In
      ``multiscale streak`` mode a manual value sets the streak-detection

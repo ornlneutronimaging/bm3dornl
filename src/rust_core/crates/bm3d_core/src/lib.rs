@@ -29,7 +29,7 @@ pub use multiscale::{
     MultiscaleConfig, multiscale_bm3d_streak_removal, multiscale_bm3d_streak_removal_with_plans,
 };
 pub use noise_estimation::estimate_noise_sigma;
-pub use orchestration::{Bm3dConfig, RingRemovalMode, bm3d_ring_artifact_removal};
+pub use orchestration::{Bm3dConfig, RingRemovalMode, bm3d_ring_artifact_removal, sigma_fraction};
 pub use pipeline::{
     Bm3dKernelConfig, Bm3dMode, Bm3dPlans, run_bm3d_kernel, run_bm3d_step, run_bm3d_step_stack,
     set_use_hadamard_fast_path, use_hadamard_fast_path,

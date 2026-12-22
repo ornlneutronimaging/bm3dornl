@@ -23,10 +23,10 @@ pub fn context(
     if !selected.fits(shape) {
         return Err("Select at least one voxel on each axis within the input.".into());
     }
+    if let Some(error) = params.validation_error(Some(input)) {
+        return Err(error);
+    }
     let padded = if params.volumetric {
-        if let Some(error) = params.validation_error(Some(input)) {
-            return Err(error);
-        }
         let (config, adaptation) = params.volume_options.resolve();
         let levels = config.binned_levels(adaptation, shape);
         let bin = 1usize << levels;
@@ -114,13 +114,19 @@ fn metadata(input: &Volume3D, selected: Bounds, padded: Bounds, p: &Bm3dParamete
             info["step_size"] = c.step_size.into();
             info["search_window"] = c.search_window.into();
             info["max_matches"] = c.max_matches.into();
-            info["sigma_random"] = c.sigma_random.into();
-            info["sigma_source"] = if c.sigma_random <= 1e-6 {
-                "estimated"
+            if let Some(sigma) = p.data_sigma() {
+                info["sigma"] = sigma.into();
+                info["sigma_units"] = "input intensity".into();
+                info["sigma_source"] = "supplied".into();
             } else {
-                "supplied"
+                info["sigma_random"] = c.sigma_random.into();
+                info["sigma_source"] = if c.sigma_random <= 1e-6 {
+                    "estimated"
+                } else {
+                    "supplied"
+                }
+                .into();
             }
-            .into();
             info["hadamard_fast_mode"] = u64::from(p.use_hadamard_fast_mode).into();
             if p.uses_multiscale() {
                 let width = if p.processing_axis == 2 {
@@ -156,13 +162,7 @@ impl Run {
         if p.volumetric {
             manager.start_bm4d(padded, p.volume_options);
         } else {
-            manager.start_processing(
-                padded,
-                p.mode,
-                p.to_multiscale_config(),
-                p.uses_multiscale(),
-                p.processing_axis,
-            );
+            manager.start_processing(padded, p.plane_filter());
         }
         Ok(Self {
             manager,
@@ -208,6 +208,9 @@ impl Run {
         let mut result = filtered.crop(self.selected.relative_to(self.context))?;
         result.set_axis_mapping(original.axis_mapping());
         let mut info = result.run_info.take().unwrap_or_else(|| json!({}));
+        if result.unchanged_slices > 0 {
+            info["unchanged_slices"] = result.unchanged_slices.into();
+        }
         for (k, v) in self.info.as_object().unwrap() {
             info[k] = v.clone();
         }

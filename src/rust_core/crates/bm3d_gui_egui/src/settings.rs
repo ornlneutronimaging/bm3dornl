@@ -3,7 +3,7 @@ pub use dialog::SettingsJob;
 
 use crate::{
     data::{Bounds, Detector, Volume3D},
-    ui::Bm3dParameters,
+    ui::{Bm3dParameters, MAX_SIGMA_FRACTION, SigmaUnits},
 };
 use bm3d_core::{
     RingRemovalMode,
@@ -110,11 +110,28 @@ struct Volume {
     rounded_integers: bool,
 }
 
+/// Reject a positive value that rounds to 0, which would select automatic estimation.
+fn nonzero_underflow<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f32>, D::Error> {
+    let value = f64::deserialize(deserializer)?;
+    if value != 0.0 && value as f32 == 0.0 {
+        return Err(serde::de::Error::custom("sigma_data is too small"));
+    }
+    Ok(Some(value as f32))
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Plane {
     auto_sigma: bool,
     sigma_random: f32,
+    /// Selects data units when present.
+    #[serde(
+        deserialize_with = "nonzero_underflow",
+        skip_serializing_if = "Option::is_none"
+    )]
+    sigma_data: Option<f32>,
     patch_size: usize,
     search_window: usize,
     max_matches: usize,
@@ -130,6 +147,10 @@ impl From<&Bm3dParameters> for Plane {
         Self {
             auto_sigma: p.auto_sigma,
             sigma_random: p.sigma_random,
+            // Omitted when neither unit holds a value, so other versions can read the file.
+            sigma_data: (p.sigma_units == SigmaUnits::Data
+                && (p.sigma_data != 0.0 || p.sigma_random != 0.0))
+                .then_some(p.sigma_data),
             patch_size: p.patch_size,
             search_window: p.search_window,
             max_matches: p.max_matches,
@@ -147,6 +168,7 @@ impl Default for Plane {
         Self {
             auto_sigma: true,
             sigma_random: 0.,
+            sigma_data: None,
             patch_size: 8,
             search_window: 24,
             max_matches: 16,
@@ -239,7 +261,10 @@ impl Settings {
             }
         }
         range("processing_axis", self.processing_axis, 0, 2)?;
-        range("plane.sigma_random", p.sigma_random, 0., 0.5)?;
+        range("plane.sigma_random", p.sigma_random, 0., MAX_SIGMA_FRACTION)?;
+        if let Some(sigma) = p.sigma_data {
+            range("plane.sigma_data", sigma, 0., f32::MAX)?;
+        }
         range("plane.patch_size", p.patch_size, 4, 16)?;
         range("plane.search_window", p.search_window, 16, 64)?;
         range("plane.max_matches", p.max_matches, 8, 64)?;
@@ -286,6 +311,12 @@ impl Settings {
         p.set_volume_options(self.bm4d);
         p.auto_sigma = self.plane.auto_sigma;
         p.sigma_random = self.plane.sigma_random;
+        p.sigma_data = self.plane.sigma_data.unwrap_or(0.0);
+        p.sigma_units = if self.plane.sigma_data.is_none() && p.sigma_random != 0.0 {
+            SigmaUnits::Fraction
+        } else {
+            SigmaUnits::Data
+        };
         p.patch_size = self.plane.patch_size;
         p.search_window = self.plane.search_window;
         p.max_matches = self.plane.max_matches;

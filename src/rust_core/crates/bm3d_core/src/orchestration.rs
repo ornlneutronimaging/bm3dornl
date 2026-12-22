@@ -343,6 +343,39 @@ fn subtract_streak_profile<F: Bm3dFloat>(
 // Main Entry Point
 // =============================================================================
 
+/// Convert a noise standard deviation in image units to a fraction of the image's gray range.
+///
+/// The fraction has the unit of [`Bm3dConfig::sigma_random`] in the generic and
+/// streak modes. It can exceed 1 or fall in the automatic-estimation range.
+///
+/// # Arguments
+///
+/// * `image` - The slice to be filtered.
+/// * `sigma` - Noise standard deviation in the units of `image`.
+///
+/// # Returns
+///
+/// `None` when the filter treats the image as constant.
+///
+/// # Errors
+///
+/// Returns an error if a value or the gray range is not finite.
+pub fn sigma_fraction<F: Bm3dFloat>(image: ArrayView2<F>, sigma: F) -> Result<Option<F>, String> {
+    let (mut min, mut max) = (F::infinity(), F::neg_infinity());
+    for &v in image.iter() {
+        if !v.is_finite() {
+            return Err("The image contains a NaN or infinite value.".into());
+        }
+        min = min.min(v);
+        max = max.max(v);
+    }
+    let range = max - min;
+    if !range.is_finite() {
+        return Err("The gray range of the image is not finite.".into());
+    }
+    Ok((range > F::from_f64_c(NORMALIZATION_EPSILON)).then(|| sigma / range))
+}
+
 /// Unified BM3D ring artifact removal with pre-computed plans (Internal/Advanced).
 ///
 /// See `bm3d_ring_artifact_removal` for the public API.
@@ -749,6 +782,27 @@ mod tests {
             ..Bm3dConfig::default()
         };
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn sigma_fraction_scales_by_the_image_range() {
+        fn check<F: Bm3dFloat>() {
+            let f = F::from_f64_c;
+            let image = |lo, hi| Array2::from_shape_fn((3, 4), |(r, _)| f([lo, hi, lo][r]));
+            let fraction = |lo, hi, sigma| sigma_fraction(image(lo, hi).view(), f(sigma));
+            assert_eq!(fraction(-2000.0, 10000.0, 3000.0), Ok(Some(f(0.25))));
+            assert_eq!(fraction(0.0, 2.0, 8.0), Ok(Some(f(4.0))));
+            assert_eq!(fraction(7.0, 7.0, 3.0), Ok(None));
+            assert_eq!(fraction(0.0, 1e-11, 3.0), Ok(None));
+            for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert!(fraction(0.0, bad, 1.0).is_err());
+            }
+            let half = F::max_value();
+            let extreme = ndarray::array![[-half, half]];
+            assert!(sigma_fraction(extreme.view(), F::one()).is_err());
+        }
+        check::<f32>();
+        check::<f64>();
     }
 
     #[test]

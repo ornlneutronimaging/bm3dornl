@@ -143,6 +143,9 @@ fn process(
     {
         progress!("Rounded integer data not applied: {reason}");
     }
+    if let Some(note) = crate::unchanged_slices_note(&result) {
+        progress!("{note}");
+    }
     stop(cancel)?;
     progress!("Writing {}", plan.output.display());
     let export = ExportJob::start(request, original, Some(result));

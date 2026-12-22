@@ -1,11 +1,12 @@
 mod bm4d;
 use crate::data::Volume3D;
+use crate::ui::{AUTO_SIGMA_MAX, MAX_SIGMA_FRACTION};
 use bm3d_core::bm4d::Bm4dOptions;
 use bm3d_core::orchestration::bm3d_ring_artifact_removal_with_plans;
 use bm3d_core::{
     Bm3dPlans, MultiscaleConfig, RingRemovalMode, bm3d_ring_artifact_removal, estimate_noise_sigma,
     fourier_svd::fourier_svd_removal, multiscale_bm3d_streak_removal,
-    multiscale_bm3d_streak_removal_with_plans,
+    multiscale_bm3d_streak_removal_with_plans, sigma_fraction,
 };
 use ndarray::{Array2, Array3, Axis};
 use std::sync::Arc;
@@ -52,6 +53,16 @@ pub enum ProcessingProgress {
     Cancelled,
     /// Error occurred
     Error(String),
+}
+
+/// A filter applied to each slice perpendicular to one axis.
+pub struct PlaneFilter {
+    pub mode: RingRemovalMode,
+    pub config: MultiscaleConfig<f32>,
+    pub use_multiscale: bool,
+    pub slice_axis: usize,
+    /// Noise standard deviation in input units, replacing `sigma_random` on every slice.
+    pub sigma_data: Option<f32>,
 }
 
 /// Processing state for UI.
@@ -149,22 +160,21 @@ impl ProcessingManager {
 
     /// Start processing the input volume.
     ///
-    /// `slice_axis` specifies which axis to iterate over for processing.
-    /// Each 2D slice perpendicular to this axis will be processed as a sinogram.
+    /// Each 2D slice perpendicular to `filter.slice_axis` will be processed as a sinogram.
     /// For tomography data [angles, Y, X], use slice_axis=1 (Y) to process
     /// each [angles, X] sinogram.
-    pub fn start_processing(
-        &mut self,
-        input: Volume3D,
-        mode: RingRemovalMode,
-        config: MultiscaleConfig<f32>,
-        use_multiscale: bool,
-        slice_axis: usize,
-    ) {
+    pub fn start_processing(&mut self, input: Volume3D, filter: PlaneFilter) {
         // Cancel any existing processing
         self.cancel();
+        let PlaneFilter {
+            mode,
+            config,
+            use_multiscale,
+            slice_axis,
+            sigma_data,
+        } = &filter;
         crate::diagnostics::info(format_args!(
-            "BM3D shape={:?} axis={slice_axis} mode={mode:?} multiscale={use_multiscale} {config:?}",
+            "BM3D shape={:?} axis={slice_axis} mode={mode:?} multiscale={use_multiscale} sigma_data={sigma_data:?} {config:?}",
             input.original_shape()
         ));
 
@@ -181,15 +191,7 @@ impl ProcessingManager {
 
         // Spawn worker thread
         let handle = thread::spawn(move || {
-            process_volume_worker(
-                input,
-                mode,
-                config,
-                use_multiscale,
-                slice_axis,
-                tx,
-                cancel_flag,
-            );
+            process_volume_worker(input, filter, tx, cancel_flag);
         });
 
         self.worker_handle = Some(handle);
@@ -305,14 +307,19 @@ impl ProcessingManager {
 /// Processes the volume by iterating over `slice_axis` and applying BM3D to each 2D slice.
 fn process_volume_worker(
     input: Volume3D,
-    mode: RingRemovalMode,
-    config: MultiscaleConfig<f32>,
-    use_multiscale: bool,
-    slice_axis: usize,
+    filter: PlaneFilter,
     tx: Sender<ProcessingProgress>,
     cancel_flag: Arc<AtomicBool>,
 ) {
-    let mut config = config;
+    let PlaneFilter {
+        mode,
+        mut config,
+        use_multiscale,
+        slice_axis,
+        sigma_data,
+    } = filter;
+    let nonfinite = input.first_nonfinite_slice(slice_axis);
+    let first_slice = input.first_slice(slice_axis);
     let full = input.full_data();
     let input = input.raw_data();
     let shape = input.shape();
@@ -326,6 +333,7 @@ fn process_volume_worker(
         None
     };
     if mode != RingRemovalMode::FourierSvd
+        && sigma_data.is_none()
         && config.bm3d_config.sigma_random <= 1e-6
         && num_slices > 0
         && resolve_reuse_volume_sigma()
@@ -333,6 +341,18 @@ fn process_volume_worker(
         let first_slice = full.index_axis(Axis(slice_axis), 0);
         let estimated = estimate_noise_sigma(first_slice).max(1e-3);
         config.bm3d_config.sigma_random = estimated;
+    }
+
+    let slice_error = |index: usize, error: String| {
+        let number = first_slice + index + 1;
+        ProcessingProgress::Error(format!("Failed to process slice {number}: {error}"))
+    };
+    if sigma_data.is_some()
+        && let Some(index) = nonfinite
+    {
+        let error = "The image contains a NaN or infinite value.".into();
+        let _ = tx.send(slice_error(index, error));
+        return;
     }
 
     // Send start message
@@ -354,6 +374,8 @@ fn process_volume_worker(
         Array2::<f32>::zeros((0, 0))
     };
 
+    let mut unchanged_slices = 0;
+
     // Process slice by slice along the specified axis
     for slice_idx in 0..num_slices {
         // Check for cancellation
@@ -367,6 +389,35 @@ fn process_volume_worker(
 
         slice_buffer.assign(&slice_2d);
         let slice_view = slice_buffer.view();
+
+        if let Some(sigma) = sigma_data {
+            let fraction = match sigma_fraction(slice_view, sigma) {
+                Ok(fraction) => fraction,
+                Err(error) => {
+                    let _ = tx.send(slice_error(slice_idx, error));
+                    return;
+                }
+            };
+            // Below this range the core estimates sigma. Above it the filter
+            // suppresses the slice mean.
+            match fraction.filter(|&f| f > AUTO_SIGMA_MAX && f <= MAX_SIGMA_FRACTION) {
+                Some(fraction) => config.bm3d_config.sigma_random = fraction,
+                None => {
+                    unchanged_slices += usize::from(fraction.is_some());
+                    output
+                        .index_axis_mut(Axis(slice_axis), slice_idx)
+                        .assign(&slice_view);
+                    let progress = ProcessingProgress::SliceComplete {
+                        slice_index: slice_idx,
+                        total_slices: num_slices,
+                    };
+                    if tx.send(progress).is_err() {
+                        return;
+                    }
+                    continue;
+                }
+            }
+        }
 
         // Process slice
         let result = match mode {
@@ -428,10 +479,7 @@ fn process_volume_worker(
                 out_slice.assign(&processed);
             }
             Err(e) => {
-                let _ = tx.send(ProcessingProgress::Error(format!(
-                    "Failed to process slice {}: {}",
-                    slice_idx, e
-                )));
+                let _ = tx.send(slice_error(slice_idx, e));
                 return;
             }
         }
@@ -449,20 +497,175 @@ fn process_volume_worker(
     }
 
     // Send completion
-    let _ = tx.send(ProcessingProgress::Finished {
-        result: Volume3D::new(output),
-    });
+    let mut result = Volume3D::new(output);
+    result.unchanged_slices = unchanged_slices;
+    let _ = tx.send(ProcessingProgress::Finished { result });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn test_config() -> MultiscaleConfig<f32> {
+    fn test_filter() -> PlaneFilter {
         let mut config = MultiscaleConfig::<f32>::default();
         // Explicit sigma: keep the worker off the auto-estimation path.
         config.bm3d_config.sigma_random = 0.1;
-        config
+        PlaneFilter {
+            mode: RingRemovalMode::Streak,
+            config,
+            use_multiscale: false,
+            slice_axis: 0,
+            sigma_data: None,
+        }
+    }
+
+    fn run(input: &Volume3D, filter: PlaneFilter) -> Result<Volume3D, String> {
+        let mut manager = ProcessingManager::new();
+        manager.start_processing(input.clone(), filter);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while manager.is_processing() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            manager.poll_progress();
+        }
+        match manager.state() {
+            ProcessingState::Error(message) => Err(message.clone()),
+            _ => Ok(manager.take_processed_result().unwrap()),
+        }
+    }
+
+    /// 16-bit counts with one gray range per slice along `axis`.
+    fn counts(axis: usize, ranges: &[f32]) -> Array3<f32> {
+        let mut shape = [20, 22, 24];
+        shape[axis] = ranges.len();
+        Array3::from_shape_fn(shape, |(z, y, x)| {
+            let level = (z * 7919 + y * 1047 + x * 31337 + z * y * x * 17) % 101;
+            (900.0 + ranges[[z, y, x][axis]] * level as f32 / 100.0).round()
+        })
+    }
+
+    fn data_params(mode: RingRemovalMode, axis: usize) -> crate::ui::Bm3dParameters {
+        let mut params = crate::ui::Bm3dParameters::default();
+        params.mode = mode;
+        params.auto_sigma = false;
+        params.sigma_random = 0.035;
+        params.sigma_data = 3000.0;
+        params.processing_axis = axis;
+        params
+    }
+
+    #[test]
+    fn data_sigma_is_the_same_level_on_slices_with_different_ranges() {
+        for mode in [RingRemovalMode::Generic, RingRemovalMode::Streak] {
+            for axis in 0..3 {
+                let data = counts(axis, &[60000.0, 24000.0, 7000.0]);
+                let input = Volume3D::from_input(data.clone());
+                let params = data_params(mode, axis);
+                let result = run(&input, params.plane_filter()).unwrap();
+                assert_eq!(result.unchanged_slices, 0);
+                for (i, slice) in data.axis_iter(Axis(axis)).enumerate() {
+                    let slice = slice.to_owned();
+                    let direct = |range: f32| {
+                        let mut config = params.to_config();
+                        config.sigma_random = 3000.0 / range;
+                        bm3d_ring_artifact_removal(slice.view(), mode, &config).unwrap()
+                    };
+                    let min = slice.iter().copied().fold(f32::INFINITY, f32::min);
+                    let max = slice.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let filtered = result.raw_data().index_axis_move(Axis(axis), i).to_owned();
+                    assert_eq!(
+                        filtered,
+                        direct(max - min),
+                        "{mode:?} axis={axis} slice={i}"
+                    );
+                    if i > 0 {
+                        assert_ne!(filtered, direct(60000.0));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_fraction_run_ignores_the_stored_data_sigma() {
+        let data = counts(0, &[60000.0, 7000.0]);
+        for mode in [RingRemovalMode::Generic, RingRemovalMode::Streak] {
+            let mut params = data_params(mode, 0);
+            params.sigma_units = crate::ui::SigmaUnits::Fraction;
+            let result = run(&Volume3D::from_input(data.clone()), params.plane_filter()).unwrap();
+            assert_eq!(params.to_config().sigma_random, 0.035);
+            for (slice, filtered) in data.outer_iter().zip(result.raw_data().outer_iter()) {
+                let expected = bm3d_ring_artifact_removal(slice, mode, &params.to_config());
+                assert_eq!(filtered, expected.unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn slices_that_sigma_does_not_suit_are_copied_and_counted() {
+        // 3000 is over half of 5000 and below one millionth of 4e9.
+        let data = counts(0, &[0.0, 5000.0, 60000.0, 4e9]);
+        let input = Volume3D::from_input(data.clone());
+        for mode in [RingRemovalMode::Generic, RingRemovalMode::Streak] {
+            let result = run(&input, data_params(mode, 0).plane_filter()).unwrap();
+            for (i, slice) in data.outer_iter().enumerate() {
+                let same = result.raw_data().index_axis(Axis(0), i) == slice;
+                assert_eq!(same, i != 2, "{mode:?} slice {i}");
+            }
+            assert_eq!(result.unchanged_slices, 2);
+            let note = crate::unchanged_slices_note(&result).unwrap();
+            assert!(note.starts_with("2 slices left unchanged"));
+        }
+        let slice = data.index_axis(Axis(0), 2);
+        let filtered = |sigma_random| {
+            let mut config = data_params(RingRemovalMode::Generic, 0).to_config();
+            config.sigma_random = sigma_random;
+            bm3d_ring_artifact_removal(slice, RingRemovalMode::Generic, &config).unwrap()
+        };
+        assert_eq!(filtered(AUTO_SIGMA_MAX), filtered(0.0));
+        assert_ne!(filtered(AUTO_SIGMA_MAX.next_up()), filtered(0.0));
+    }
+
+    #[test]
+    fn data_sigma_stops_at_nonfinite_slices_and_a_fraction_does_not() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut data = counts(1, &[60000.0; 4]);
+            data[[3, 2, 5]] = bad;
+            let mut params = data_params(RingRemovalMode::Generic, 1);
+            for input in [Volume3D::from_input(data.clone()), Volume3D::new(data)] {
+                let error = run(&input, params.plane_filter()).err().unwrap();
+                assert!(error.contains("slice 3:"), "{error}");
+                let bounds = crate::data::Bounds {
+                    start: [0, 1, 0],
+                    end: input.original_shape(),
+                };
+                let crop = input.crop(bounds).unwrap();
+                let cropped = run(&crop, params.plane_filter()).err().unwrap();
+                assert_eq!(cropped, error);
+                let clean = crate::data::Bounds {
+                    end: [20, 2, 24],
+                    ..bounds
+                };
+                let crop = input.crop(clean).unwrap();
+                assert!(run(&crop, params.plane_filter()).is_ok());
+                assert!(error.contains("NaN or infinite"), "{error}");
+            }
+            let mut app = crate::App {
+                bm3d_params: data_params(RingRemovalMode::Generic, 1),
+                ..Default::default()
+            };
+            let mut data = counts(1, &[60000.0; 4]);
+            data[[3, 2, 5]] = bad;
+            app.setup_volume(Volume3D::from_input(data.clone()));
+            app.start_processing(None, true);
+            while app.processing_manager.is_processing() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                app.poll_processing();
+            }
+            let step = "Check the input for NaN, infinity or extreme values.";
+            assert!(format!("{:?}", app.error).contains(step));
+            params.sigma_units = crate::ui::SigmaUnits::Fraction;
+            assert!(run(&Volume3D::from_input(data), params.plane_filter()).is_ok());
+        }
     }
 
     /// Cancelling mid-run must leave a state the UI can act on.
@@ -470,13 +673,7 @@ mod tests {
     fn cancel_leaves_an_actionable_state() {
         let volume = Array3::<f32>::from_elem((64, 64, 65), 0.5);
         let mut manager = ProcessingManager::new();
-        manager.start_processing(
-            Volume3D::new(volume),
-            RingRemovalMode::Streak,
-            test_config(),
-            false,
-            0,
-        );
+        manager.start_processing(Volume3D::new(volume), test_filter());
         manager.cancel();
         assert!(
             !manager.is_processing(),
@@ -495,13 +692,7 @@ mod tests {
     fn cancel_after_completion_keeps_the_result() {
         let volume = Array3::<f32>::from_elem((2, 32, 33), 0.5);
         let mut manager = ProcessingManager::new();
-        manager.start_processing(
-            Volume3D::new(volume),
-            RingRemovalMode::Streak,
-            test_config(),
-            false,
-            0,
-        );
+        manager.start_processing(Volume3D::new(volume), test_filter());
         // Wait for the worker to finish before cancelling, so the drain
         // decides the outcome.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -523,13 +714,7 @@ mod tests {
     fn poll_reaches_completed_and_delivers_result() {
         let volume = Array3::<f32>::from_elem((2, 32, 33), 0.5);
         let mut manager = ProcessingManager::new();
-        manager.start_processing(
-            Volume3D::new(volume),
-            RingRemovalMode::Streak,
-            test_config(),
-            false,
-            0,
-        );
+        manager.start_processing(Volume3D::new(volume), test_filter());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while manager.is_processing() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
