@@ -5,6 +5,76 @@ Use the C ABI for standard streak removal, multiscale streak removal and
 generic image denoising. BM4D is a prototype whose settings may change.
 It is outside this interface. The library has no Python or GUI runtime dependency.
 
+Install with Conan
+------------------
+
+Each release after 0.15.0 carries one Conan 2 archive per system. It holds the
+shared and the static library, so you need no Rust and no clone. Download the
+archive for your system from the `releases page
+<https://github.com/ornlneutronimaging/bm3dornl/releases>`_.
+
+================================================ ==================================
+Archive                                          Runs on
+================================================ ==================================
+``bm3dornl-<version>-conan-linux-x86_64.tgz``    glibc 2.28 or newer
+``bm3dornl-<version>-conan-macos-arm64.tgz``     macOS 11 or newer
+``bm3dornl-<version>-conan-windows-x64.tgz``     Visual Studio 2017 or newer
+``bm3dornl-<version>-conan-windows-arm64.tgz``   Visual Studio 2017 or newer
+================================================ ==================================
+
+Put this ``conanfile.txt`` beside your ``CMakeLists.txt``:
+
+.. code-block:: ini
+
+    [requires]
+    bm3dornl/<version>
+
+    [generators]
+    CMakeToolchain
+
+    [layout]
+    cmake_layout
+
+Link the imported target in ``CMakeLists.txt``:
+
+.. code-block:: cmake
+
+    find_package(bm3dornl CONFIG REQUIRED)
+    target_link_libraries(my_program PRIVATE bm3dornl::bm3dornl)
+
+Restore the archive once, then install, configure and build. The presets need
+CMake 3.23 or newer. Skip ``conan profile detect`` if you already have a
+default profile.
+
+.. code-block:: bash
+
+    pip install conan
+    conan profile detect
+    conan cache restore bm3dornl-<version>-conan-linux-x86_64.tgz
+    conan install .
+    cmake --preset conan-release
+    cmake --build --preset conan-release
+
+With Visual Studio the configure preset is ``conan-default``. Run
+``build\generators\conanrun.bat`` before a program that uses the DLL, or place
+the DLL beside it. The shared library is the default. For the static library add these lines to ``conanfile.txt``:
+
+.. code-block:: ini
+
+    [options]
+    bm3dornl/*:shared=False
+
+One archive serves every GCC and Clang version on Linux, Apple Clang, Clang and
+GCC on macOS, and MSVC on Windows, in Release and Debug builds and with any C++
+standard or C++ library. The static Windows library needs the dynamic runtime
+(``/MD`` or ``/MDd``). Other compilers and systems, including musl Linux, must
+build from source. Conan does not check the C library, so an older glibc or musl
+fails only when you link or run the program.
+
+Archives are written with Conan 2.35.0 and also restore with 2.4 through 2.36.
+Conan does not promise that later versions can read them. If yours cannot,
+install 2.35.0.
+
 Build and link
 --------------
 
@@ -34,8 +104,8 @@ with your executable, placing the DLL beside it on Windows.
     find_package(bm3dornl CONFIG REQUIRED)
     target_link_libraries(my_program PRIVATE bm3dornl::bm3dornl)
 
-With Conan 2, configure a native profile and run ``conan create .`` from
-the repository root. Add ``-o "&:shared=False"`` for the static library.
+To build the Conan package yourself, configure a native profile and run
+``conan create .`` from the repository root. Add ``-o "&:shared=False"`` for the static library.
 The recipe uses the workspace version, builds in the local cache and runs
 the same consumer. Use the CMakeToolchain generator and the installed
 package configuration.

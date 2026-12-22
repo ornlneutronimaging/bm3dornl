@@ -126,7 +126,8 @@ gh run list --commit "${RELEASE_SHA:?set the verified release SHA}" --event push
 - Build Wheels (`build.yml`) builds the library wheels and source archive.
 - Release (`release.yml`) calls Build Wheels and publishes the Python library,
   the stable core crate and the GitHub release, whose notes are the
-  `CHANGELOG.md` section for the tag.
+  `CHANGELOG.md` section for the tag. It also attaches four Conan archives
+  built by Conan Packages (`conan.yml`).
 - GUI Build (`gui.yml`) publishes GUI wheels to PyPI, attaches desktop assets
   to GitHub and updates the Homebrew tap for stable releases.
 

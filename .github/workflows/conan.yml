@@ -1,0 +1,74 @@
+name: Conan Packages
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    branches: [next, qa, main]
+    paths:
+      - .github/workflows/conan.yml
+      - CMakeLists.txt
+      - cmake/**
+      - conanfile.py
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    name: Conan ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: linux-x86_64
+            runner: ubuntu-latest
+            container: quay.io/pypa/manylinux_2_28_x86_64 # glibc 2.28 is the oldest supported
+          - system: macos-arm64
+            runner: macos-latest
+          - system: windows-x64
+            runner: windows-latest
+          - system: windows-arm64
+            runner: windows-11-arm
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The recipe revision hashes file contents, so every system needs the same line endings.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: stable
+      - if: matrix.container
+        run: echo /opt/python/cp312-cp312/bin >> "$GITHUB_PATH"
+      - if: ${{ !matrix.container }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install conan==2.35.0
+      - name: Build the archive
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' src/rust_core/Cargo.toml)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          export CONAN_HOME="$RUNNER_TEMP/conan-build"
+          conan profile detect
+          for shared in True False; do
+            conan create . --no-remote -o "&:shared=$shared"
+          done
+          conan cache save "bm3dornl/*:*" --no-source --file "bm3dornl-$version-conan-${{ matrix.system }}.tgz"
+      - name: Use the archive from an empty cache
+        run: |
+          export CONAN_HOME="$RUNNER_TEMP/conan-use"
+          conan profile detect
+          conan cache restore bm3dornl-*-conan-${{ matrix.system }}.tgz
+          for shared in True False; do
+            conan test test_package "bm3dornl/$VERSION" --no-remote -s build_type=Debug -o "bm3dornl/*:shared=$shared"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conan-${{ matrix.system }}
+          path: bm3dornl-*-conan-*.tgz
+          if-no-files-found: error
