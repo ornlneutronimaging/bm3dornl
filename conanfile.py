@@ -1,4 +1,5 @@
 import re
+import subprocess
 from pathlib import Path
 
 from conan import ConanFile
@@ -14,6 +15,17 @@ C_ABI_COMPILERS = {
     "Macos": ("apple-clang", "clang", "gcc"),
     "Windows": ("msvc",),
 }
+
+
+def running_libc():
+    """Return what ldd says about the C library of this system, or an empty string."""
+    try:
+        ldd = subprocess.run(
+            ["ldd", "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        )
+    except OSError:
+        return ""
+    return ldd.stdout.decode(errors="replace").lower()
 
 
 def targets_apple_silicon(settings):
@@ -75,9 +87,12 @@ class Bm3dornl(ConanFile):
                         f"bm3dornl needs macOS {MACOS_ARM64_MINIMUM} or newer, not {target}"
                     )
         elif settings.os == "Linux":
-            libc = settings.get_safe("os.libc")
-            triplet = self.conf.get("tools.gnu:host_triplet", default="")
-            if "musl" in f"{libc} {triplet}":
+            libc = settings.get_safe("os.libc") or self.conf.get(
+                "tools.gnu:host_triplet", default=""
+            )
+            if not libc and not cross_building(self):
+                libc = running_libc()
+            if "musl" in libc:
                 raise ConanInvalidConfiguration("bm3dornl needs glibc, not musl")
 
     def validate_build(self):

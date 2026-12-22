@@ -127,7 +127,7 @@ gh run list --commit "${RELEASE_SHA:?set the verified release SHA}" --event push
 - Release (`release.yml`) calls Build Wheels and publishes the Python library,
   the stable core crate and the GitHub release, whose notes are the
   `CHANGELOG.md` section for the tag. It also builds four Conan archives with
-  `conan.yml` and attaches them only as a complete set.
+  `conan.yml`, checks all four and attaches them.
 - GUI Build (`gui.yml`) publishes GUI wheels to PyPI, attaches desktop assets
   to GitHub and updates the Homebrew tap for stable releases.
 
@@ -160,17 +160,18 @@ gh run view RUN_ID --json jobs --jq '.jobs[] | select(.conclusion != "success") 
 gh run rerun RUN_ID --failed
 ```
 
-The attach job checks all four archives first, then uploads them one by one. If an
-upload fails it removes the files it added, so the release holds four
-`bm3dornl-X.Y.Z-conan-*.tgz` files or none. If its log says `remove by hand`, or the
-job was cancelled, list the release files and delete the leftover ones with `gh release delete-asset` after
-authorization and rerun. If it stops because the release already holds a different
-file, someone may have downloaded that file. Stop for a decision and do not
-replace it.
+The attach job checks all four archives, then uploads the ones the release lacks. It
+never replaces or deletes a release file. After a failed upload its log lists the
+archives on the release and the missing ones, and the rerun completes the set. Each
+archive works on its own, so a partial set does no harm in the meantime.
+
+If the job reports other content under an archive's name, stop for a decision. Only
+an asset whose `state` is not `uploaded` in the `gh release view` output is a broken
+upload. Delete that one after authorization and rerun.
 
 A defect in the recipe or workflow cannot be fixed under the same tag. Ship the
 archives with the next release.
 
-If publication is partial, record exactly which artifacts landed and stop
+If publication is partial in any other way, record exactly which artifacts landed and stop
 for a recovery decision. Never move a published tag or assume a package
 version can be overwritten.

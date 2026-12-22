@@ -22,11 +22,13 @@ Archive                                         Tested with
 ``bm3dornl-<version>-conan-windows-arm64.tgz``  Visual Studio 2026, ``/MD`` and ``/MDd``
 =============================================== ======================================
 
-The Linux archive needs glibc 2.28 or newer and does not work on musl systems such
-as Alpine. Conan cannot detect that your system has an older glibc: the install
-succeeds, and linking or starting your program fails. The macOS archive targets
-macOS 11. On Windows, Conan accepts Visual Studio 2017 and newer, but only 2026 has
-been tested.
+On Linux the newest glibc symbol in the shared library is 2.28, and programs using
+the shared and the static library ran in a manylinux_2_28 container. Conan cannot
+detect an older glibc: the install succeeds, and linking or starting your program may
+fail. Conan refuses the archive on musl systems such as Alpine. When you cross-build
+for musl, name it in ``os.libc`` or ``tools.gnu:host_triplet``, because Conan cannot
+see it otherwise. The macOS archive targets macOS 11. On Windows, Conan accepts
+Visual Studio 2017 and newer, but only 2026 has been tested.
 
 You need these tools:
 
@@ -41,7 +43,8 @@ page shows for that file, and restore it only if they match. Use ``sha256sum``
 on Linux, ``shasum -a 256`` on macOS or ``Get-FileHash`` in PowerShell.
 
 **2. Choose the linkage.** Put this ``conanfile.txt`` beside your
-``CMakeLists.txt``. Set ``shared`` to ``False`` for the static library.
+``CMakeLists.txt``. Set ``shared`` to ``False`` for the static library. Version 0.16.0
+is an example here and below.
 
 .. code-block:: ini
 
@@ -79,9 +82,14 @@ have a default profile.
     cmake --preset conan-release
     cmake --build --preset conan-release
 
-Restoring replaces the same bm3dornl version in your Conan cache and leaves other
-packages alone. ``--no-remote`` keeps the install offline, so check and restore the
-archive of each new version before you change ``conanfile.txt`` to it.
+``--no-remote`` keeps the install offline, so check and restore the archive of each
+new version before you change ``conanfile.txt`` to it.
+
+If your cache already holds this version, for example from ``conan create``, both
+builds stay there and Conan uses the newest. ``conan install`` prints
+``bm3dornl/0.16.0#<recipe revision>:<package id>#<package revision>``. Compare both
+revisions with those that ``conan cache restore`` printed. If they differ, run
+``conan remove bm3dornl/0.16.0 -c`` and restore the archive again.
 
 For a debug build add ``-s build_type=Debug`` to ``conan install`` and use the
 ``conan-debug`` presets. After changing the version or the linkage, delete the
@@ -135,8 +143,9 @@ From the repository root run ``conan create . --no-remote`` with a native profil
 Add ``-o "&:shared=False"`` for the static library. The recipe uses the workspace
 version, builds in the local cache and runs the same consumer.
 
-Both kinds of package include ``share/licenses/bm3dornl`` with the license texts
-of the Rust crates linked into the library.
+Both kinds of package install license texts in ``share/licenses/bm3dornl``. They
+cover the crates in ``Cargo.lock`` and the standard library of the Rust release that
+builds the archives, so a build with another Rust release may differ.
 
 A single sinogram
 -----------------

@@ -5,8 +5,8 @@
 ### Added
 
 - Install the C and C++ library with Conan 2 from an archive on the GitHub
-  release, without Rust or a clone, on Linux x86_64 with glibc 2.28 or newer,
-  macOS ARM64 and Windows x64 and ARM64 (#197).
+  release, without Rust or a clone. Archives for Linux x86_64 (run with glibc
+  2.28 and 2.34), macOS ARM64, Windows x64 and Windows ARM64 (#197).
 - The C and C++ library installs the license texts of its third-party crates.
 
 ## 0.15.0 - 2026-12-21

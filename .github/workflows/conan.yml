@@ -13,7 +13,9 @@ on:
       - .github/scripts/check_windows_arch.py
       - .github/scripts/conan_archives.py
       - scripts/third_party_notices.py
-      - src/rust_core/Cargo.lock
+      - src/rust_core/Cargo.*
+      - src/rust_core/crates/bm3d_core/Cargo.toml
+      - src/rust_core/crates/bm3d_capi/Cargo.toml
       - src/rust_core/crates/bm3d_capi/THIRD-PARTY-NOTICES.txt
 
 permissions:

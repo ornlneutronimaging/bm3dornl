@@ -1,4 +1,4 @@
-"""Check the Conan archives of a release and attach them as one set.
+"""Check the Conan archives of a release and attach the ones it lacks.
 
 Usage:
   conan_archives.py check <archive> --version <x.y.z> --system <system>
@@ -16,9 +16,10 @@ import sys
 import tarfile
 from pathlib import Path
 
-NOTICES = (
-    Path(__file__).resolve().parents[2]
-    / "src/rust_core/crates/bm3d_capi/THIRD-PARTY-NOTICES.txt"
+ROOT = Path(__file__).resolve().parents[2]
+LICENSES = (
+    ROOT / "LICENSE",
+    ROOT / "src/rust_core/crates/bm3d_capi/THIRD-PARTY-NOTICES.txt",
 )
 LICENSE_FOLDER = "share/licenses/bm3dornl"
 PLATFORMS = {
@@ -44,7 +45,7 @@ def digest(path):
 
 
 def check(archive, version, system):
-    """Check the name, package list and license files of one archive.
+    """Check one archive and return its recipe revision.
 
     Raises
     ------
@@ -62,12 +63,13 @@ def check(archive, version, system):
             list(recipes) == [f"bm3dornl/{version}"],
             f"{archive.name} holds {list(recipes)}",
         )
-        revisions = list(recipes[f"bm3dornl/{version}"]["revisions"].values())
+        revisions = recipes[f"bm3dornl/{version}"]["revisions"]
         require(
             len(revisions) == 1,
             f"{archive.name} holds {len(revisions)} recipe revisions",
         )
-        packages = list(revisions[0]["packages"].values())
+        [(revision, recipe)] = revisions.items()
+        packages = list(recipe["packages"].values())
         linkages = sorted(package["info"]["options"]["shared"] for package in packages)
         require(
             linkages == ["False", "True"], f"{archive.name} holds shared={linkages}"
@@ -84,12 +86,13 @@ def check(archive, version, system):
                 f"{archive.name} holds {len(builds)} builds of one package",
             )
             folder = f"{builds[0]['package_folder']}/{LICENSE_FOLDER}"
-            notices = tar.extractfile(f"{folder}/THIRD-PARTY-NOTICES.txt").read()
-            require(
-                notices == NOTICES.read_bytes(), f"{folder} holds different notices"
-            )
+            for source in LICENSES:
+                name = f"{folder}/{source.name}"
+                content = tar.extractfile(name).read()
+                require(content == source.read_bytes(), f"{name} differs")
             rust = tar.getmember(f"{folder}/RUST-STANDARD-LIBRARY-NOTICES.html")
             require(rust.size > 0, f"{rust.name} is empty")
+    return revision
 
 
 def check_set(folder, version):
@@ -98,7 +101,7 @@ def check_set(folder, version):
     require(
         names == [f"conan-{system}" for system in PLATFORMS], f"found folders {names}"
     )
-    archives = []
+    archives, revisions = [], set()
     for system in PLATFORMS:
         archive = folder / f"conan-{system}" / archive_name(version, system)
         files = sorted(path.name for path in archive.parent.iterdir())
@@ -112,20 +115,17 @@ def check_set(folder, version):
             digest(archive) == recorded,
             f"{archive.name} does not match the digest of its job",
         )
-        check(archive, version, system)
+        revisions.add(check(archive, version, system))
         archives.append(archive)
+    require(len(revisions) == 1, f"recipe revisions differ: {sorted(revisions)}")
     return archives
-
-
-def gh(*args):
-    return subprocess.run(
-        ["gh", "release", *args], check=True, stdout=subprocess.PIPE, text=True
-    ).stdout
 
 
 def release_digests(tag):
     """Return the SHA-256 of each file on the release, or None where GitHub has none."""
-    assets = json.loads(gh("view", tag, "--json", "assets"))["assets"]
+    command = ["gh", "release", "view", tag, "--json", "assets"]
+    view = subprocess.run(command, check=True, stdout=subprocess.PIPE)
+    assets = json.loads(view.stdout)["assets"]
     return {
         asset["name"]: (asset.get("digest") or "").removeprefix("sha256:") or None
         for asset in assets
@@ -133,51 +133,26 @@ def release_digests(tag):
 
 
 def attach(archives, tag):
-    """Upload the archives missing from the release and remove them again on any failure.
+    """Upload the archives that the release lacks. Never replace or delete a release file.
 
     Raises
     ------
     ValueError
-        If the release already holds a different file under one of the names.
+        If the release holds other content under one of the names, or still lacks one.
     """
     wanted = {archive.name: digest(archive) for archive in archives}
     present = release_digests(tag)
-    for name in wanted.keys() & present.keys():
-        require(
-            present[name] == wanted[name],
-            f"the release already holds a different {name}",
-        )
-    started = []
-    try:
-        for archive in archives:
-            if archive.name not in present:
-                started.append(archive.name)
-                gh("upload", tag, str(archive))
-        uploaded = release_digests(tag)
-        for name, value in wanted.items():
-            require(uploaded.get(name) == value, f"the release holds a damaged {name}")
-    except BaseException:
-        remove(started, tag)
-        raise
-    print(f"{len(started)} attached, {len(wanted) - len(started)} already present")
-
-
-def remove(names, tag):
-    """Delete the named files from the release and report the ones that remain."""
-    for name in names:
-        subprocess.run(
-            ["gh", "release", "delete-asset", tag, name, "--yes"], check=False
-        )
-    try:
-        left = sorted(release_digests(tag).keys() & set(names))
-    except subprocess.CalledProcessError:
-        left = names
-    print(
-        f"remove by hand if present: {left}"
-        if left
-        else "removed the files this run added",
-        file=sys.stderr,
-    )
+    other = [name for name in wanted if present.get(name, wanted[name]) != wanted[name]]
+    require(not other, f"the release holds other content for {other}")
+    for archive in archives:
+        if archive.name not in present:
+            subprocess.run(["gh", "release", "upload", tag, str(archive)], check=False)
+    present = release_digests(tag)
+    done = [name for name in wanted if present.get(name) == wanted[name]]
+    missing = [name for name in wanted if name not in present]
+    other = [name for name in wanted if name not in done + missing]
+    print(f"on the release: {done}")
+    require(done == list(wanted), f"missing: {missing}, other content: {other}")
 
 
 def main():
