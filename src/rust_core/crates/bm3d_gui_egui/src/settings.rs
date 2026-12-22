@@ -3,7 +3,7 @@ pub use dialog::SettingsJob;
 
 use crate::{
     data::{Bounds, Detector, Volume3D},
-    ui::{Bm3dParameters, MAX_SIGMA_FRACTION, SigmaUnits},
+    ui::{Bm3dParameters, MAX_SIGMA_FRACTION, SigmaUnits, rounds_to_zero},
 };
 use bm3d_core::{
     RingRemovalMode,
@@ -110,15 +110,28 @@ struct Volume {
     rounded_integers: bool,
 }
 
-/// Reject a positive value that rounds to 0, which would select automatic estimation.
-fn nonzero_underflow<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<f32>, D::Error> {
-    let value = f64::deserialize(deserializer)?;
-    if value != 0.0 && value as f32 == 0.0 {
-        return Err(serde::de::Error::custom("sigma_data is too small"));
+/// Refuse a nonzero sigma that float32 rounds to 0, which selects the estimate.
+fn check_underflow(text: &str) -> Result<(), String> {
+    let table = toml::de::DeTable::parse(text).map_err(|e| e.to_string())?;
+    for (section, field) in [
+        ("plane", "sigma_random"),
+        ("plane", "sigma_data"),
+        ("bm4d", "sigma"),
+    ] {
+        let value = table
+            .get_ref()
+            .get(section)
+            .and_then(|v| v.get_ref().get(field));
+        if value
+            .and_then(|v| v.get_ref().as_float())
+            .is_some_and(|v| rounds_to_zero(&v.as_str().replace('_', "")))
+        {
+            return Err(format!(
+                "{section}.{field} is too small. Use 0 to estimate the noise."
+            ));
+        }
     }
-    Ok(Some(value as f32))
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -127,10 +140,7 @@ struct Plane {
     auto_sigma: bool,
     sigma_random: f32,
     /// Selects data units when present.
-    #[serde(
-        deserialize_with = "nonzero_underflow",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     sigma_data: Option<f32>,
     patch_size: usize,
     search_window: usize,
@@ -147,10 +157,7 @@ impl From<&Bm3dParameters> for Plane {
         Self {
             auto_sigma: p.auto_sigma,
             sigma_random: p.sigma_random,
-            // Omitted when neither unit holds a value, so other versions can read the file.
-            sigma_data: (p.sigma_units == SigmaUnits::Data
-                && (p.sigma_data != 0.0 || p.sigma_random != 0.0))
-                .then_some(p.sigma_data),
+            sigma_data: p.saved_data_sigma(),
             patch_size: p.patch_size,
             search_window: p.search_window,
             max_matches: p.max_matches,
@@ -230,6 +237,7 @@ impl Settings {
                 header.version
             ));
         }
+        check_underflow(text)?;
         let settings: Self = toml::from_str(text).map_err(|e| e.to_string())?;
         settings.validate()?;
         Ok(settings)
@@ -311,11 +319,10 @@ impl Settings {
         p.set_volume_options(self.bm4d);
         p.auto_sigma = self.plane.auto_sigma;
         p.sigma_random = self.plane.sigma_random;
-        p.sigma_data = self.plane.sigma_data.unwrap_or(0.0);
-        p.sigma_units = if self.plane.sigma_data.is_none() && p.sigma_random != 0.0 {
-            SigmaUnits::Fraction
-        } else {
-            SigmaUnits::Data
+        p.sigma_data = self.plane.sigma_data;
+        p.sigma_units = match p.sigma_data {
+            Some(_) => SigmaUnits::Data,
+            None => SigmaUnits::Fraction,
         };
         p.patch_size = self.plane.patch_size;
         p.search_window = self.plane.search_window;

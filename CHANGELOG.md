@@ -9,15 +9,17 @@
   at 3000, whatever its gray range. **Fraction of slice range** stays available
   in the units menu, and existing settings files keep their meaning and results.
   New files store the value as `plane.sigma_data`, which 0.15.0 and earlier
-  cannot read. Slices whose range does not suit the value are copied unchanged
-  and counted after the run. NaN or infinite values stop the run.
-- Rust: `sigma_fraction` converts a noise level in image units to
-  `sigma_random` for one slice.
+  cannot read. A slice is copied, and a note says why, when sigma is more than
+  half its range or at most one millionth of it. NaN or infinite values stop
+  the run.
 
 ### Changed
 
 - A plane-method sigma outside its limits keeps the last valid value and
-  explains the limit. It no longer jumps to 0.5.
+  explains the limit. It no longer jumps to 0.5, and a nonzero entry no longer
+  selects the automatic estimate. Settings files with a nonzero sigma that
+  float32 rounds to 0 are refused.
+- Slice numbers in the GUI's processing errors count from 1 in the full volume.
 
 ## 0.15.0 - 2026-12-21
 

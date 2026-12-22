@@ -1,54 +1,75 @@
 use eframe::egui;
+use std::cell::Cell;
+use std::ops::RangeInclusive;
 
-/// Read a finite sigma from 0 to `limit`.
-pub(super) fn parse(text: &str, limit: f32) -> Option<f64> {
-    let text = text.replace(char::is_whitespace, "").replace('−', "-");
-    let value = text.parse::<f32>().ok()?;
-    if !(0.0..=limit).contains(&value) {
-        return None;
-    }
-    // Underflow must not turn a nonzero entry into automatic estimation.
-    if value == 0.0 {
-        let mantissa = text.split(['e', 'E']).next()?;
-        if mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')) {
-            return None;
-        }
-    }
-    Some(f64::from(value))
+/// Smallest positive float32.
+pub(super) const SMALLEST: f32 = f32::from_bits(1);
+
+/// Whether `text` is a nonzero decimal number that float32 rounds to 0.
+pub(crate) fn rounds_to_zero(text: &str) -> bool {
+    let mantissa = text.split(['e', 'E']).next().unwrap_or_default();
+    text.parse::<f32>() == Ok(0.0) && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'))
 }
 
-/// Edit `sigma`, keeping its value and setting `invalid` when an entry is rejected.
+/// Narrow `value` if it is 0, which selects the estimate, or in `positive`.
+fn accept(value: f64, positive: &RangeInclusive<f32>) -> Option<f32> {
+    if value == 0.0 {
+        return Some(0.0);
+    }
+    Some(value as f32).filter(|v| positive.contains(v))
+}
+
+fn parse(text: &str, positive: &RangeInclusive<f32>) -> Option<f32> {
+    let text = text.replace(char::is_whitespace, "").replace('−', "-");
+    if rounds_to_zero(&text) {
+        return None;
+    }
+    accept(text.parse::<f32>().ok()?.into(), positive)
+}
+
+/// Edit `sigma`, which may be 0 or a value in `positive`.
+///
+/// A rejected entry keeps the value and sets `invalid`. The response is marked
+/// as changed after every accepted entry.
 pub(super) fn editor(
     ui: &mut egui::Ui,
     sigma: &mut f32,
-    limit: f32,
+    positive: RangeInclusive<f32>,
     speed: f64,
     invalid: &mut bool,
 ) -> egui::Response {
-    let previous = *sigma;
-    let rejected = std::cell::Cell::new(None);
-    let response = ui.add(
-        egui::DragValue::new(sigma)
-            .range(0.0..=limit)
-            .clamp_existing_to_range(false)
-            .speed(speed)
-            .update_while_editing(false)
-            .custom_formatter(|v, _| format!("{:?}", v as f32))
-            .custom_parser(|text| {
-                let parsed = parse(text, limit);
-                rejected.set(Some(parsed.is_none()));
-                parsed
-            }),
+    let rejected = Cell::new(None);
+    let mut response = ui.add(
+        egui::DragValue::from_get_set(|value| {
+            if let Some(value) = value {
+                let accepted = accept(value, &positive);
+                rejected.set(Some(accepted.is_none()));
+                *sigma = accepted.unwrap_or(*sigma);
+            }
+            f64::from(*sigma)
+        })
+        .range(0.0..=*positive.end())
+        .clamp_existing_to_range(false)
+        .speed(speed)
+        .update_while_editing(false)
+        .custom_formatter(|v, _| format!("{:?}", v as f32))
+        .custom_parser(|text| {
+            let parsed = parse(text, &positive);
+            rejected.set(Some(parsed.is_none()));
+            parsed.map(f64::from)
+        }),
     );
-    // Assistive tools can set a number without the parser.
-    if *sigma != previous && !(0.0..=limit).contains(sigma) {
-        *sigma = previous;
-        rejected.set(Some(true));
-    }
-    if let Some(error) = rejected.get() {
-        *invalid = error;
-    } else if response.changed() || response.gained_focus() {
-        *invalid = false;
+    match rejected.get() {
+        // A drag through values that round to the estimate is not an entry.
+        Some(true) if response.dragged() => (),
+        Some(error) => {
+            *invalid = error;
+            if !error {
+                response.mark_changed();
+            }
+        }
+        None if response.gained_focus() => *invalid = false,
+        None => (),
     }
     response
 }
@@ -80,7 +101,7 @@ mod tests {
             app.bm3d_params.mode = mode;
             app.bm3d_params.auto_sigma = false;
             app.bm3d_params.sigma_units = units;
-            app.bm3d_params.sigma_data = 250.0;
+            app.bm3d_params.sigma_data = Some(250.0);
             app.bm3d_params.sigma_random = 0.02;
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
@@ -140,7 +161,7 @@ mod tests {
             self.frame(vec![]);
         }
 
-        fn type_sigma(&mut self, text: &str) {
+        fn sigma_editor(&mut self) -> accesskit::NodeId {
             let tree = self.frame(vec![]);
             let is_label = |n: &accesskit::Node| {
                 [n.label(), n.value()]
@@ -154,7 +175,12 @@ mod tests {
                 .iter()
                 .find(|(_, n)| n.role() == Role::SpinButton && n.labelled_by().contains(label))
                 .unwrap();
-            self.act(*editor, accesskit::Action::Focus);
+            *editor
+        }
+
+        fn type_sigma(&mut self, text: &str) {
+            let editor = self.sigma_editor();
+            self.act(editor, accesskit::Action::Focus);
             for ch in text.chars() {
                 self.frame(vec![Event::Text(ch.to_string())]);
             }
@@ -174,7 +200,7 @@ mod tests {
 
         fn values(&self) -> (f32, f32) {
             let p = &self.app.bm3d_params;
-            (p.sigma_data, p.sigma_random)
+            (p.sigma_data.unwrap_or(0.0), p.sigma_random)
         }
 
         fn error(&self) -> Option<String> {
@@ -206,15 +232,15 @@ mod tests {
                 Generic,
                 SigmaUnits::Fraction,
                 "3000",
-                Err("0 to 0.5, or choose Data units"),
+                Err("up to 0.5, or choose Data units"),
             ),
-            (Streak, SigmaUnits::Fraction, "-0.1", Err("0 to 0.5")),
+            (Streak, SigmaUnits::Fraction, "-0.1", Err("up to 0.5")),
             (MultiscaleStreak, SigmaUnits::Data, "0.1", Ok(0.1)),
             (
                 MultiscaleStreak,
                 SigmaUnits::Data,
                 "0.6",
-                Err("0 to 0.5, or check Auto"),
+                Err("above 1e-6 up to 0.5."),
             ),
         ] {
             let mut screen = Screen::new(mode, units);
@@ -314,7 +340,7 @@ mod tests {
     #[test]
     fn a_new_dataset_keeps_the_value_and_blocks_an_impossible_one() {
         let mut screen = Screen::new(RingRemovalMode::Generic, SigmaUnits::Data);
-        screen.app.bm3d_params.sigma_data = 3000.0;
+        screen.app.bm3d_params.sigma_data = Some(3000.0);
         assert_eq!(screen.error(), None);
         screen.app.setup_volume(volume(1.0));
         screen.frame(vec![]);
@@ -332,5 +358,154 @@ mod tests {
         screen.frame(vec![]);
         assert_eq!(screen.values().0, 3000.0);
         assert_eq!(screen.error(), None);
+    }
+
+    impl Screen {
+        fn load(&mut self, text: &str) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.toml");
+            std::fs::write(&path, text).unwrap();
+            let settings = crate::settings::Settings::read(&path).unwrap();
+            self.app.install_settings(settings).unwrap();
+        }
+
+        fn saved(&self) -> String {
+            let p = &self.app.bm3d_params;
+            crate::settings::Settings::capture(p, self.app.detector, None)
+                .encode()
+                .unwrap()
+        }
+
+        fn fresh(mode: RingRemovalMode) -> Self {
+            let mut screen = Self::new(mode, SigmaUnits::Data);
+            screen.app.bm3d_params = Default::default();
+            screen.app.bm3d_params.mode = mode;
+            screen
+        }
+
+        fn enter_sigma(&mut self, text: &str) {
+            self.type_sigma(text);
+            self.enter(egui::Modifiers::NONE);
+        }
+    }
+
+    #[test]
+    fn a_saved_zero_keeps_its_unit_for_the_next_edit() {
+        use RingRemovalMode::{Generic, MultiscaleStreak};
+        // A new session offers data units and saves no choice.
+        let mut screen = Screen::fresh(Generic);
+        assert_eq!(screen.app.bm3d_params.sigma_units, SigmaUnits::Data);
+        assert!(!screen.saved().contains("sigma_data"));
+        // Turning Auto off makes the visible data zero the active choice.
+        screen.click(Role::CheckBox, "Auto");
+        assert!(screen.saved().contains("sigma_data = 0.0"));
+        screen.click(Role::CheckBox, "Auto");
+        let text = screen.saved();
+        screen.load(&text);
+        screen.click(Role::CheckBox, "Auto");
+        screen.enter_sigma("250");
+        assert_eq!(screen.app.bm3d_params.data_sigma(), Some(250.0));
+
+        // A typed data zero.
+        let mut screen = Screen::fresh(Generic);
+        screen.click(Role::CheckBox, "Auto");
+        screen.enter_sigma("0");
+        let text = screen.saved();
+        screen.load(&text);
+        assert_eq!(screen.app.bm3d_params.data_sigma(), None);
+        screen.enter_sigma("250");
+        assert_eq!(screen.app.bm3d_params.data_sigma(), Some(250.0));
+
+        // A fraction zero.
+        let mut screen = Screen::fresh(Generic);
+        screen.click(Role::CheckBox, "Auto");
+        screen.choose("Data units", "Fraction of slice range");
+        let text = screen.saved();
+        assert!(!text.contains("sigma_data"));
+        screen.load(&text);
+        screen.enter_sigma("0.05");
+        let p = &screen.app.bm3d_params;
+        assert_eq!((p.data_sigma(), p.to_config().sigma_random), (None, 0.05));
+
+        // A log sigma leaves the untouched data value out of the file.
+        let mut screen = Screen::fresh(MultiscaleStreak);
+        screen.click(Role::CheckBox, "Auto");
+        screen.enter_sigma("0.1");
+        assert!(!screen.saved().contains("sigma_data"));
+        // With Generic selected the data zero is active, and must survive.
+        screen.choose("Multiscale Streak", "Generic");
+        let before = screen.app.bm3d_params.to_config().sigma_random;
+        let text = screen.saved();
+        screen.load(&text);
+        assert_eq!(before, 0.0);
+        assert_eq!(screen.app.bm3d_params.to_config().sigma_random, before);
+        assert_eq!(screen.app.bm3d_params.sigma_units, SigmaUnits::Data);
+    }
+
+    #[test]
+    fn the_suggested_limit_is_accepted() {
+        for range in [0.00392, 1.0, 0.7, 60000.0, 65535.0, 3e-7, 1.2345e9] {
+            let mut screen = Screen::new(RingRemovalMode::Generic, SigmaUnits::Data);
+            screen.app.bm3d_params.sigma_data = Some(0.0);
+            screen.app.setup_volume(volume(range));
+            screen.enter_sigma("1e30");
+            let error = screen.error().unwrap();
+            let limit = error.split("from 0 to ").nth(1).unwrap();
+            let limit = limit.split(" (").next().unwrap().to_owned();
+            screen.enter_sigma(&limit);
+            assert_eq!(screen.error(), None, "{range}: {limit}");
+            assert_eq!(screen.values().0, limit.parse::<f32>().unwrap());
+            let span = screen.app.volume.as_ref().unwrap().intensity_span();
+            assert_eq!(screen.values().0, (span.unwrap() / 2.0) as f32);
+        }
+    }
+
+    #[test]
+    fn a_nonzero_entry_never_selects_the_estimate() {
+        use RingRemovalMode::{Generic, MultiscaleStreak, Streak};
+        for (mode, units) in [
+            (Generic, SigmaUnits::Fraction),
+            (Streak, SigmaUnits::Fraction),
+            (MultiscaleStreak, SigmaUnits::Data),
+        ] {
+            for text in ["1e-6", "1e-7", "1e-90"] {
+                let mut screen = Screen::new(mode, units);
+                screen.enter_sigma(text);
+                assert_eq!(screen.values(), (250.0, 0.02), "{mode:?} {text}");
+                assert!(screen.error().unwrap().contains("above 1e-6"));
+            }
+            for text in ["0", "1.1e-6"] {
+                let mut screen = Screen::new(mode, units);
+                screen.enter_sigma(text);
+                assert_eq!(screen.values(), (250.0, text.parse().unwrap()));
+                assert_eq!(screen.error(), None);
+            }
+        }
+        for (units, value) in [
+            (SigmaUnits::Data, 1e-90),
+            (SigmaUnits::Data, f64::NAN),
+            (SigmaUnits::Data, 30001.0),
+            (SigmaUnits::Fraction, 1e-90),
+            (SigmaUnits::Fraction, 1e-7),
+            (SigmaUnits::Fraction, 3000.0),
+        ] {
+            let mut screen = Screen::new(Generic, units);
+            let id = screen.sigma_editor();
+            let target_tree = screen.frame(vec![]).tree_id;
+            screen.frame(vec![Event::AccessKitActionRequest(
+                accesskit::ActionRequest {
+                    action: accesskit::Action::SetValue,
+                    target_tree,
+                    target_node: id,
+                    data: Some(accesskit::ActionData::NumericValue(value)),
+                },
+            )]);
+            assert_eq!(screen.values(), (250.0, 0.02), "{units:?} {value}");
+            assert!(screen.error().is_some(), "{units:?} {value}");
+            screen.act(id, accesskit::Action::Increment);
+            let (data, fraction) = screen.values();
+            assert!(data > 250.0 || fraction > 0.02);
+            assert_eq!(screen.error(), None);
+        }
     }
 }

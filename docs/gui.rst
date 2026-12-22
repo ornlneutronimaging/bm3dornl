@@ -196,35 +196,39 @@ The filter scales each slice to its own gray range, so the GUI divides sigma
 by the range of each slice along the process axis. **Volume range** shows
 the maximum minus the minimum of the whole volume for comparison.
 
-**Fraction of slice range** in the same menu takes a value from 0 to 0.5
-instead, so the noise level follows the range of each slice. The menu keeps
-one value for each unit and never converts between them. Zero estimates
-the level in either unit, like **Auto**. That estimate measures streaks,
-so set a positive sigma to remove white noise with Generic.
+**Fraction of slice range** in the same menu takes 0 or a value above 1e-6
+up to 0.5 instead, so the noise level follows the range of each slice.
+The menu keeps one value for each unit and never converts between them. Zero
+estimates the level in either unit, like **Auto**. That estimate measures
+streaks, so set a positive sigma to remove white noise with Generic.
 
 A rejected entry leaves the last valid value in place, says which values
 are allowed and holds **Process**, **Test region…** and **Save settings…**
-until you correct it. These rules apply to data units:
+until you correct it. A nonzero entry never turns into the estimate.
+These rules apply to data units:
 
-- **Sigma over half the volume range:** Refused, because no data can have
-  a larger SD. The value is kept if you open a dataset with a smaller range,
+- **Sigma over half the volume range:** Refused. Half the range is the
+  largest SD the data can show, although noise clipped by the detector can
+  be larger. The value is kept if you open a dataset with a smaller range,
   and **Process** waits for a new one. Batch runs refuse such an input
   before writing output, and settings with such a value do not load over
   an open volume.
-- **Constant slice:** Copied unchanged.
-- **Slice range under twice sigma:** Copied unchanged. The noise cannot be
-  that large there, and filtering would pull the slice toward its minimum.
-- **Slice range at least a million times sigma:** Copied unchanged, because
-  the filter would replace so small a value with an automatic estimate.
+- **Sigma more than half a slice's range:** That slice is copied. Filtering
+  would pull it toward its minimum.
+- **Sigma at most one millionth of a slice's range:** That slice is copied.
+  The filter would replace so small a value with an estimate.
+- **Constant slice:** Copied. A range of 1e-10 data units or less counts as
+  constant, as it does in the filter.
 - **NaN or infinite values:** The run stops and names the slice, counted
   from 1. The filter would skip the pixels around each NaN without warning.
   A fraction run does not check for these values.
 - **Log-transformed data:** Sigma is still in the units of the loaded
   values, so for attenuation data enter the SD of the attenuation.
 
-A note after the run counts the slices left unchanged because of their
-range. In Streak those slices also keep their streaks. The count excludes
-constant slices.
+After a run, a note counts the slices that sigma left unfiltered, gives the
+reason and says whether to lower or raise sigma. It stays with the result
+until another run completes. Constant slices are not counted. With Streak,
+streaks in the copied slices are not removed.
 
 **Multiscale Streak** has no units menu. It works on the logarithm of
 Transmission data, where one SD in data units has no single equivalent. Its
@@ -278,12 +282,15 @@ are zero-based with an exclusive end. ``context_start_d0`` and
 ``context_end_d0`` include the extra voxels used for filtering.
 ``disk_offset_d0`` and ``disk_end_d0`` locate the saved crop in the
 original file orientation. TIFF sequences retain the selected source names.
-Generic and Streak runs with a sigma in data units record ``sigma`` with
-``sigma_units`` set to ``input intensity``. Other plane runs that use a noise
-level record ``sigma_random``. ``unchanged_slices`` counts selected slices left
-unchanged because of their range and is omitted when there are none.
+Generic and Streak runs with a positive sigma in data units record ``sigma``
+with ``sigma_units`` set to ``input intensity``. Other runs of these methods
+record ``sigma_random`` as a fraction of the slice range, or 0 when it was
+estimated. Multiscale Streak records it in log units. ``unchanged_slices``
+counts selected slices copied because sigma did not suit their range. It
+leaves out constant slices and is omitted when there are none.
 The ``scale_count`` field counts filtered scales including full resolution.
-A BM4D pass that skips filtering records zero.
+It is zero when a BM4D pass skips filtering or when a sigma in data units
+left every selected slice copied, including constant slices.
 
 Settings and batch processing
 -----------------------------
@@ -328,8 +335,10 @@ Use ``generic``, ``streak``, ``multiscale-streak``, ``fourier-svd`` or
   ``sigma_random`` is a fraction of the slice range, or log units for
   ``multiscale-streak``. The optional ``sigma_data`` is in data units and
   replaces ``sigma_random`` in ``generic`` and ``streak``, even at 0.
-  A file without it keeps the fraction. Version 0.15.0 and earlier cannot
-  read a file that contains it.
+  A file without it always uses the fraction. The GUI writes it once you
+  choose or use a value in data units, and version 0.15.0 and earlier cannot
+  read a file that contains it. A ``sigma_random`` of 1e-6 or less selects
+  the estimate. A nonzero sigma that float32 rounds to 0 is refused.
 * ``[bm4d]`` with ``profile`` (``normal`` or ``modified``), ``detail``
   and ``sigma``, ``signal_range``, ``threshold``,
   ``cube_size``, ``step_size``, ``search_window``, ``max_matches``

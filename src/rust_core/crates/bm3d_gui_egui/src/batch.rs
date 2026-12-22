@@ -143,7 +143,7 @@ fn process(
     {
         progress!("Rounded integer data not applied: {reason}");
     }
-    if let Some(note) = crate::unchanged_slices_note(&result) {
+    for note in result.slice_counts.notes() {
         progress!("{note}");
     }
     stop(cancel)?;

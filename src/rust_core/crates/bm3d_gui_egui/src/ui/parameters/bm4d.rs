@@ -158,9 +158,15 @@ fn sigma_field(ui: &mut egui::Ui, sigma: &mut Option<f32>, default: f32, invalid
             *invalid = false;
         }
         if let Some(number) = sigma {
-            super::sigma::editor(ui, number, f32::MAX, 0.001, invalid)
-                .labelled_by(label.id)
-                .on_hover_text(hint);
+            super::sigma::editor(
+                ui,
+                number,
+                super::sigma::SMALLEST..=f32::MAX,
+                0.001,
+                invalid,
+            )
+            .labelled_by(label.id)
+            .on_hover_text(hint);
         }
     });
 }

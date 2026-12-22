@@ -112,9 +112,7 @@ impl Preview {
         if let Some(info) = &self.result.run_info {
             crate::rounding_fallback_note(ui, info);
         }
-        if let Some(note) = crate::unchanged_slices_note(&self.result) {
-            ui.colored_label(crate::ui::colors::warning(ui), format!("⚠ {note}"));
-        }
+        crate::unfiltered_slices_notes(ui, &self.result, "");
         ui.separator();
         if self.view.show_navigation(ui, &self.original) {
             self.windows

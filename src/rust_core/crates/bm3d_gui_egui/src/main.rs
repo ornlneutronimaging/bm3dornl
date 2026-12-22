@@ -162,17 +162,11 @@ fn is_tiff(path: &std::path::Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
 }
 
-/// Warn under a result with slices that the data-unit sigma did not suit.
-pub(crate) fn unchanged_slices_note(result: &Volume3D) -> Option<String> {
-    let count = result.unchanged_slices;
-    let (noun, their) = if count == 1 {
-        ("slice", "its")
-    } else {
-        ("slices", "their")
-    };
-    (count > 0).then(|| {
-        format!("{count} {noun} left unchanged: {their} gray range is under 2 or at least 1,000,000 times sigma.")
-    })
+/// Warn under a result about slices that its sigma left unfiltered.
+pub(crate) fn unfiltered_slices_notes(ui: &mut egui::Ui, result: &Volume3D, prefix: &str) {
+    for note in result.slice_counts.notes() {
+        ui.colored_label(ui::colors::warning(ui), format!("⚠ {prefix}{note}"));
+    }
 }
 
 /// Warn under a result whose requested rounding estimate was not applied.
@@ -783,13 +777,6 @@ impl App {
             match self.processing_manager.state() {
                 ProcessingState::Completed => {
                     ui.colored_label(colors::success(ui), "Processing complete");
-                    if let Some(note) = self
-                        .processed_volume
-                        .as_ref()
-                        .and_then(unchanged_slices_note)
-                    {
-                        ui.colored_label(colors::warning(ui), format!("⚠ {note}"));
-                    }
                 }
                 ProcessingState::Cancelled => {
                     ui.colored_label(colors::warning(ui), "Processing cancelled");
@@ -798,6 +785,13 @@ impl App {
                     ui.colored_label(colors::error(ui), "Processing failed");
                 }
                 _ => {}
+            }
+            if let Some(result) = &self.processed_volume {
+                let prefix = match self.processing_manager.state() {
+                    ProcessingState::Completed => "",
+                    _ => "Last result · ",
+                };
+                unfiltered_slices_notes(ui, result, prefix);
             }
             let error = self.bm3d_params.validation_error(self.volume.as_ref());
             let can_process = error.is_none() && self.can_start_job();

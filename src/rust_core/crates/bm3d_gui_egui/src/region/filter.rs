@@ -1,6 +1,6 @@
 use crate::{
     data::{Bounds, Detector, Volume3D},
-    processing::{ProcessingManager, ProcessingState, SCALE_COUNT},
+    processing::{ProcessingManager, ProcessingState, SCALE_COUNT, check_plane_size},
     ui::Bm3dParameters,
 };
 use bm3d_core::RingRemovalMode;
@@ -61,14 +61,8 @@ pub fn context(
         for stage in [config.hard, config.wiener] {
             stage.validate_shape(padded.size())?;
         }
-    } else if params.mode != RingRemovalMode::FourierSvd
-        && padded
-            .size()
-            .into_iter()
-            .enumerate()
-            .any(|(a, n)| a != params.processing_axis && n < params.patch_size)
-    {
-        return Err("Processing planes are smaller than the patch. Choose a smaller patch.".into());
+    } else if params.mode != RingRemovalMode::FourierSvd {
+        check_plane_size(padded.size(), params.processing_axis, params.patch_size)?;
     }
     Ok(padded)
 }
@@ -208,11 +202,15 @@ impl Run {
         let mut result = filtered.crop(self.selected.relative_to(self.context))?;
         result.set_axis_mapping(original.axis_mapping());
         let mut info = result.run_info.take().unwrap_or_else(|| json!({}));
-        if result.unchanged_slices > 0 {
-            info["unchanged_slices"] = result.unchanged_slices.into();
-        }
         for (k, v) in self.info.as_object().unwrap() {
             info[k] = v.clone();
+        }
+        let counts = &result.slice_counts;
+        if counts.unchanged() > 0 {
+            info["unchanged_slices"] = counts.unchanged().into();
+        }
+        if counts.all_copied() {
+            info[SCALE_COUNT] = 0.into();
         }
         original.run_info = Some(info.clone());
         result.run_info = Some(info);

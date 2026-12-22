@@ -245,6 +245,48 @@ fn gui_and_batch_match_bit_for_bit_for_all_methods() {
 }
 
 #[test]
+fn a_batch_record_counts_no_scales_when_every_plane_was_copied() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cases = [
+        ("constant", [0.0, 0.0, 0.0], 0),
+        ("narrow", [10.0, 20.0, 30.0], 0),
+        ("wide", [1e9, 2e9, 3e9], 0),
+        ("mixed", [0.0, 10.0, 4000.0], 1),
+    ];
+    let mut a = args(dir, "generic");
+    a.inputs.clear();
+    for (name, ranges, _) in cases {
+        let path = dir.join(format!("{name}.h5"));
+        let data = Array3::from_shape_fn((8, 3, 8), |(z, y, x)| {
+            1e4 * y as f32 + ranges[y] * ((5 * z + 7 * x) % 11) as f32 / 10.0
+        });
+        hdf5_metno::File::create(&path)
+            .unwrap()
+            .new_dataset_builder()
+            .with_data(data.view())
+            .create("scan")
+            .unwrap();
+        a.inputs.push(path);
+    }
+    let text = std::fs::read_to_string(&a.settings).unwrap();
+    let (text, _) = text.split_once("[region]").unwrap();
+    std::fs::write(
+        &a.settings,
+        format!("{text}auto_sigma=false\nsigma_data=100\n"),
+    )
+    .unwrap();
+    assert_eq!(execute(&a, &AtomicBool::new(false)), 0);
+    for (name, _, scales) in cases {
+        let path = a.output.join(format!("{name}_processed.h5"));
+        let file = hdf5_metno::File::open(path).unwrap();
+        let attr = file.dataset("data").unwrap().attr("scale_count").unwrap();
+        assert_eq!(attr.read_scalar::<u64>().unwrap(), scales, "{name}");
+    }
+}
+
+#[test]
 fn preflight_refuses_a_data_sigma_that_one_input_cannot_have() {
     let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
     let tmp = tempfile::tempdir().unwrap();

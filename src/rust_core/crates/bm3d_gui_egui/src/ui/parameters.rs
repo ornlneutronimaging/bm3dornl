@@ -2,10 +2,12 @@ mod bm4d;
 mod sigma;
 use bm3d_core::bm4d::Bm4dOptions;
 use bm3d_core::{Bm3dConfig, MultiscaleConfig, RingRemovalMode};
+pub(crate) use sigma::rounds_to_zero;
 
 use super::method_info::show_method_info;
 use crate::processing::PlaneFilter;
 use eframe::egui;
+use std::ops::RangeInclusive;
 
 /// The unit of the manual sigma in the Generic and Streak methods.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,8 +38,8 @@ pub struct Bm3dParameters {
     // Common parameters
     /// Manual sigma in slice-range fractions or multiscale log-data units.
     pub sigma_random: f32,
-    /// Manual sigma in the units of the loaded data.
-    pub sigma_data: f32,
+    /// Manual sigma in the units of the loaded data, once the user or a file sets it.
+    pub sigma_data: Option<f32>,
     pub sigma_units: SigmaUnits,
     /// Automatically estimate sigma from image data
     pub auto_sigma: bool,
@@ -112,7 +114,7 @@ fn sigma_tooltip(mode: RingRemovalMode, units: SigmaUnits) -> &'static str {
 
 /// A `sigma_random` at or below this value is estimated from the data.
 pub(crate) const AUTO_SIGMA_MAX: f32 = 1e-6;
-/// Half the range is the largest standard deviation any data can have.
+/// Half the gray range is the largest standard deviation the data can show.
 pub(crate) const MAX_SIGMA_FRACTION: f32 = 0.5;
 
 /// Format sigma in data units using the input volume span.
@@ -122,6 +124,15 @@ fn sigma_in_data_units(sigma: f32, intensity_span: f64) -> String {
         egui::emath::format_with_decimals_in_range(units, 0..=4)
     } else {
         format!("{units:.3e}")
+    }
+}
+
+/// Format a value so that the sigma field reads back the same number.
+fn exact(value: f32) -> String {
+    if value == 0.0 || (1e-3..1e6).contains(&value) {
+        value.to_string()
+    } else {
+        format!("{value:e}")
     }
 }
 
@@ -139,7 +150,7 @@ impl Default for Bm3dParameters {
             deferred: None,
             mode: RingRemovalMode::default(),
             sigma_random: bm3d_default.sigma_random,
-            sigma_data: 0.0,
+            sigma_data: None,
             sigma_units: SigmaUnits::default(),
             auto_sigma: true,
             patch_size: bm3d_default.patch_size,
@@ -198,23 +209,34 @@ impl Bm3dParameters {
 
     /// Manual sigma in data units, when the selected method uses one.
     pub fn data_sigma(&self) -> Option<f32> {
-        (!self.auto_sigma && self.uses_data_units() && self.sigma_data > 0.0)
-            .then_some(self.sigma_data)
+        self.sigma_data
+            .filter(|&sigma| sigma > 0.0 && !self.auto_sigma && self.uses_data_units())
     }
 
-    fn sigma_limit(&self, volume_span: Option<f64>) -> f32 {
-        if !self.uses_data_units() {
-            return MAX_SIGMA_FRACTION;
+    /// The data-unit sigma to store: a chosen value, or the zero in use.
+    pub fn saved_data_sigma(&self) -> Option<f32> {
+        if self.sigma_units == SigmaUnits::Fraction {
+            return None;
         }
-        volume_span
+        let in_use = !self.auto_sigma && self.uses_data_units();
+        self.sigma_data.or(in_use.then_some(0.0))
+    }
+
+    /// Positive values that the sigma field accepts.
+    fn sigma_range(&self, volume_span: Option<f64>) -> RangeInclusive<f32> {
+        if !self.uses_data_units() {
+            return AUTO_SIGMA_MAX.next_up()..=MAX_SIGMA_FRACTION;
+        }
+        let limit = volume_span
             .filter(|&span| span > 0.0)
             .map_or(f32::MAX, |span| {
                 (span * f64::from(MAX_SIGMA_FRACTION)) as f32
-            })
+            });
+        sigma::SMALLEST..=limit
     }
 
     fn plane_sigma_error(&self, volume_span: Option<f64>) -> Option<String> {
-        let limit = self.sigma_limit(volume_span);
+        let limit = *self.sigma_range(volume_span).end();
         if self.auto_sigma || !(self.invalid_sigma || self.data_sigma() > Some(limit)) {
             return None;
         }
@@ -223,17 +245,16 @@ impl Bm3dParameters {
         } else {
             "Sigma is too large for this data."
         };
-        let step = if !self.uses_data_units() {
-            let choice = if self.uses_multiscale() {
-                "check Auto"
-            } else {
-                "choose Data units"
-            };
-            format!("Enter a number from 0 to {limit}, or {choice}.")
-        } else if limit < f32::MAX {
-            let limit = sigma_in_data_units(1.0, f64::from(limit));
+        let step = if self.uses_multiscale() {
+            format!("Enter 0 to estimate, or a number above {AUTO_SIGMA_MAX:e} up to {limit}.")
+        } else if !self.uses_data_units() {
             format!(
-                "Enter a number from 0 to {limit} (half the volume range, the largest possible SD), or check Auto."
+                "Enter 0 to estimate, a number above {AUTO_SIGMA_MAX:e} up to {limit}, or choose Data units."
+            )
+        } else if limit < f32::MAX {
+            format!(
+                "Enter a number from 0 to {} (half the volume range, the largest SD the data can show), or check Auto.",
+                exact(limit)
             )
         } else {
             "Enter a finite, nonnegative number, or check Auto.".into()
@@ -373,6 +394,9 @@ impl Bm3dParameters {
         }
         self.volumetric = next.volumetric;
         self.mode = next.mode;
+        if next.units != self.sigma_units && next.units == SigmaUnits::Data {
+            self.sigma_data.get_or_insert(0.0);
+        }
         self.sigma_units = next.units;
     }
 
@@ -600,7 +624,7 @@ impl Bm3dParameters {
             "Sigma (noise SD)"
         };
         let label = ui.label(label).on_hover_text(tooltip);
-        let limit = self.sigma_limit(volume_span);
+        let range = self.sigma_range(volume_span);
         let mut units = self.sigma_units;
         ui.horizontal_wrapped(|ui| {
             // Auto sigma checkbox
@@ -610,21 +634,30 @@ impl Bm3dParameters {
                 .changed()
             {
                 changed = true;
+                if !self.auto_sigma && self.uses_data_units() {
+                    self.sigma_data.get_or_insert(0.0);
+                }
             }
 
             // Disable drag value if auto is selected
             ui.add_enabled_ui(!self.auto_sigma, |ui| {
-                let (value, span) = if self.uses_data_units() {
+                let data_units = self.uses_data_units();
+                let mut data = self.sigma_data.unwrap_or(0.0);
+                let (value, span) = if data_units {
                     let span = volume_span.filter(|&span| span > 0.0);
-                    (&mut self.sigma_data, span.unwrap_or(1.0))
+                    (&mut data, span.unwrap_or(1.0))
                 } else {
                     (&mut self.sigma_random, 1.0)
                 };
-                changed |= sigma::editor(ui, value, limit, 1e-4 * span, &mut self.invalid_sigma)
+                let edited = sigma::editor(ui, value, range, 1e-4 * span, &mut self.invalid_sigma)
                     .labelled_by(label.id)
                     .on_hover_text(tooltip)
                     .on_disabled_hover_text(tooltip)
                     .changed();
+                if edited && data_units {
+                    self.sigma_data = Some(data);
+                }
+                changed |= edited;
                 if !self.uses_multiscale() {
                     egui::ComboBox::from_id_salt("sigma_units")
                         .selected_text(match units {
@@ -632,7 +665,13 @@ impl Bm3dParameters {
                             SigmaUnits::Fraction => "Fraction",
                         })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut units, SigmaUnits::Data, "Data units");
+                            if ui
+                                .selectable_value(&mut units, SigmaUnits::Data, "Data units")
+                                .clicked()
+                                && self.sigma_units == SigmaUnits::Data
+                            {
+                                self.sigma_data.get_or_insert(0.0);
+                            }
                             ui.selectable_value(
                                 &mut units,
                                 SigmaUnits::Fraction,
@@ -648,18 +687,22 @@ impl Bm3dParameters {
         if self.auto_sigma {
             self.invalid_sigma = false;
         }
-        let estimated = self.auto_sigma
-            || if self.uses_data_units() {
-                self.sigma_data == 0.0
-            } else {
-                self.sigma_random <= AUTO_SIGMA_MAX
-            };
+        let sigma = if self.uses_data_units() {
+            self.sigma_data.unwrap_or(0.0)
+        } else {
+            self.sigma_random
+        };
+        let estimated =
+            self.auto_sigma || sigma == 0.0 || (!self.uses_data_units() && sigma <= AUTO_SIGMA_MAX);
         if estimated && !self.auto_sigma {
-            ui.weak("0 = estimated");
+            ui.weak(if sigma == 0.0 {
+                "0 = estimated".to_owned()
+            } else {
+                format!("{AUTO_SIGMA_MAX:e} or less = estimated")
+            });
         } else if !estimated && let Some(span) = volume_span {
             if self.uses_data_units() {
-                let span = sigma_in_data_units(1.0, span);
-                ui.weak(format!("Volume range {span}"))
+                ui.weak(format!("Volume range {}", exact(span as f32)))
                     .on_hover_text("Volume maximum − minimum");
             } else {
                 let value = sigma_in_data_units(self.sigma_random, span);
@@ -918,7 +961,7 @@ mod tests {
         let mut params = Bm3dParameters {
             auto_sigma: false,
             sigma_random: 0.02,
-            sigma_data: 3000.0,
+            sigma_data: Some(3000.0),
             ..Default::default()
         };
         assert_eq!(params.sigma_units, SigmaUnits::Data);

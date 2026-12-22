@@ -82,8 +82,7 @@ pub struct Volume3D {
     pub(crate) input_ids: Arc<[super::FileId]>,
     pub inputs: Arc<[std::path::PathBuf]>,
     pub(crate) run_info: Option<serde_json::Value>,
-    /// Slices of a result that kept their input values because sigma did not suit their range.
-    pub(crate) unchanged_slices: usize,
+    pub(crate) slice_counts: Arc<crate::processing::SliceCounts>,
     intensity_span: Option<f64>,
     pub(crate) first_nonfinite: Option<[usize; 3]>,
     /// Current axis mapping
@@ -110,7 +109,7 @@ impl Volume3D {
             input_ids: Arc::default(),
             inputs: Arc::default(),
             run_info: None,
-            unchanged_slices: 0,
+            slice_counts: Arc::default(),
             intensity_span: None,
             first_nonfinite: None,
             axis_mapping: AxisMapping::default(),

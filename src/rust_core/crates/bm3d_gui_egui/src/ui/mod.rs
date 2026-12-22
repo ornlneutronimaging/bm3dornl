@@ -17,7 +17,7 @@ pub use compare_view::CompareView;
 pub use error_notice::ErrorNotice;
 pub use hdf5_tree::Hdf5TreeBrowser;
 pub use histogram::{CompareViewHistogram, SingleViewHistogram};
-pub(crate) use parameters::{AUTO_SIGMA_MAX, MAX_SIGMA_FRACTION};
+pub(crate) use parameters::{AUTO_SIGMA_MAX, MAX_SIGMA_FRACTION, rounds_to_zero};
 pub use parameters::{Bm3dParameters, SigmaUnits};
 pub use save_dialog::SaveDialog;
 pub use slice_view::SliceViewer;

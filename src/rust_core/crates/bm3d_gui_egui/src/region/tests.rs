@@ -271,7 +271,7 @@ fn plane_previews_match_the_full_result_bit_for_bit() {
                 app.bm3d_params.mode = mode;
                 app.bm3d_params.auto_sigma = auto;
                 app.bm3d_params.sigma_random = 0.035;
-                app.bm3d_params.sigma_data = 0.05;
+                app.bm3d_params.sigma_data = Some(0.05);
                 app.bm3d_params.sigma_units = units;
                 app.bm3d_params.patch_size = 4;
                 app.bm3d_params.processing_axis = axis;
@@ -338,7 +338,7 @@ fn region_records_and_shows_slices_that_sigma_does_not_suit() {
     let mut p = App::default().bm3d_params;
     p.mode = bm3d_core::RingRemovalMode::Generic;
     p.auto_sigma = false;
-    p.sigma_data = 30.0;
+    p.sigma_data = Some(30.0);
     let bounds = Bounds {
         start: [2, 0, 3],
         end: [6, 3, 8],
@@ -364,8 +364,51 @@ fn region_records_and_shows_slices_that_sigma_does_not_suit() {
     output.textures_delta.clear();
     assert!(output.shapes.iter().any(|shape| matches!(
         &shape.shape,
-        egui::Shape::Text(text) if text.galley.text().contains("1 slice left unchanged")
+        egui::Shape::Text(text) if text.galley.text().contains("1 slice left unfiltered")
     )));
+}
+
+/// Planes along D1 with offsets that keep the volume range far above each plane's.
+fn planes(ranges: &[f32]) -> Volume3D {
+    Volume3D::from_input(Array3::from_shape_fn((9, ranges.len(), 9), |(z, y, x)| {
+        1e4 * y as f32 + ranges[y] * ((5 * z + 7 * x) % 11) as f32 / 10.0
+    }))
+}
+
+#[test]
+fn a_region_record_counts_no_scales_when_every_plane_was_copied() {
+    use bm3d_core::RingRemovalMode::{Generic, Streak};
+    for mode in [Generic, Streak] {
+        for (ranges, unchanged, scales) in [
+            ([0.0, 0.0, 0.0], None, 0),
+            ([10.0, 20.0, 30.0], Some(3), 0),
+            ([1e9, 2e9, 3e9], Some(3), 0),
+            ([0.0, 10.0, 2e9], Some(2), 0),
+            ([0.0, 10.0, 4000.0], Some(1), 1),
+        ] {
+            let source = planes(&ranges);
+            let mut p = App::default().bm3d_params;
+            p.mode = mode;
+            p.auto_sigma = false;
+            p.sigma_data = Some(100.0);
+            let bounds = Bounds {
+                start: [1, 0, 2],
+                end: [7, 3, 8],
+            };
+            let mut job = Run::start(&source, bounds, &p).unwrap();
+            let mut pair = None;
+            wait(|| {
+                pair = job.poll(&source).unwrap();
+                pair.is_some()
+            });
+            for volume in <[Volume3D; 2]>::from(pair.unwrap()) {
+                let info = volume.run_info.unwrap();
+                assert_eq!(info["scale_count"], scales, "{mode:?} {ranges:?}");
+                let count = info.get("unchanged_slices").and_then(|v| v.as_u64());
+                assert_eq!(count, unchanged, "{mode:?} {ranges:?}");
+            }
+        }
+    }
 }
 
 #[test]

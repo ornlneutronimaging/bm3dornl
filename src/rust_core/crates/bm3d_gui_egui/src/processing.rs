@@ -1,13 +1,15 @@
 mod bm4d;
+mod level;
 use crate::data::Volume3D;
-use crate::ui::{AUTO_SIGMA_MAX, MAX_SIGMA_FRACTION};
 use bm3d_core::bm4d::Bm4dOptions;
 use bm3d_core::orchestration::bm3d_ring_artifact_removal_with_plans;
 use bm3d_core::{
     Bm3dPlans, MultiscaleConfig, RingRemovalMode, bm3d_ring_artifact_removal, estimate_noise_sigma,
     fourier_svd::fourier_svd_removal, multiscale_bm3d_streak_removal,
-    multiscale_bm3d_streak_removal_with_plans, sigma_fraction,
+    multiscale_bm3d_streak_removal_with_plans,
 };
+use level::Level;
+pub use level::SliceCounts;
 use ndarray::{Array2, Array3, Axis};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,6 +65,18 @@ pub struct PlaneFilter {
     pub slice_axis: usize,
     /// Noise standard deviation in input units, replacing `sigma_random` on every slice.
     pub sigma_data: Option<f32>,
+}
+
+/// Check that the planes perpendicular to `axis` hold at least one patch.
+pub(crate) fn check_plane_size(
+    shape: [usize; 3],
+    axis: usize,
+    patch_size: usize,
+) -> Result<(), String> {
+    if (0..3).any(|a| a != axis && shape[a] < patch_size) {
+        return Err("Processing planes are smaller than the patch. Choose a smaller patch.".into());
+    }
+    Ok(())
 }
 
 /// Processing state for UI.
@@ -320,6 +334,16 @@ fn process_volume_worker(
     } = filter;
     let nonfinite = input.first_nonfinite_slice(slice_axis);
     let first_slice = input.first_slice(slice_axis);
+    if mode != RingRemovalMode::FourierSvd
+        && let Err(error) = check_plane_size(
+            input.original_shape(),
+            slice_axis,
+            config.bm3d_config.patch_size,
+        )
+    {
+        let _ = tx.send(ProcessingProgress::Error(error));
+        return;
+    }
     let full = input.full_data();
     let input = input.raw_data();
     let shape = input.shape();
@@ -350,8 +374,7 @@ fn process_volume_worker(
     if sigma_data.is_some()
         && let Some(index) = nonfinite
     {
-        let error = "The image contains a NaN or infinite value.".into();
-        let _ = tx.send(slice_error(index, error));
+        let _ = tx.send(slice_error(index, level::NONFINITE.into()));
         return;
     }
 
@@ -374,7 +397,10 @@ fn process_volume_worker(
         Array2::<f32>::zeros((0, 0))
     };
 
-    let mut unchanged_slices = 0;
+    let mut counts = SliceCounts {
+        removes_streaks: mode == RingRemovalMode::Streak,
+        ..Default::default()
+    };
 
     // Process slice by slice along the specified axis
     for slice_idx in 0..num_slices {
@@ -391,31 +417,37 @@ fn process_volume_worker(
         let slice_view = slice_buffer.view();
 
         if let Some(sigma) = sigma_data {
-            let fraction = match sigma_fraction(slice_view, sigma) {
-                Ok(fraction) => fraction,
+            let level = match Level::of(slice_view, sigma) {
+                Ok(level) => level,
                 Err(error) => {
                     let _ = tx.send(slice_error(slice_idx, error));
                     return;
                 }
             };
-            // Below this range the core estimates sigma. Above it the filter
+            // Below its limits the core estimates sigma. Above them the filter
             // suppresses the slice mean.
-            match fraction.filter(|&f| f > AUTO_SIGMA_MAX && f <= MAX_SIGMA_FRACTION) {
-                Some(fraction) => config.bm3d_config.sigma_random = fraction,
-                None => {
-                    unchanged_slices += usize::from(fraction.is_some());
-                    output
-                        .index_axis_mut(Axis(slice_axis), slice_idx)
-                        .assign(&slice_view);
-                    let progress = ProcessingProgress::SliceComplete {
-                        slice_index: slice_idx,
-                        total_slices: num_slices,
-                    };
-                    if tx.send(progress).is_err() {
-                        return;
-                    }
-                    continue;
+            let copied = match level {
+                Level::Fraction(fraction) => {
+                    config.bm3d_config.sigma_random = fraction;
+                    None
                 }
+                Level::Constant => Some(&mut counts.constant),
+                Level::TooLarge => Some(&mut counts.sigma_too_large),
+                Level::TooSmall => Some(&mut counts.sigma_too_small),
+            };
+            if let Some(count) = copied {
+                *count += 1;
+                output
+                    .index_axis_mut(Axis(slice_axis), slice_idx)
+                    .assign(&slice_view);
+                let progress = ProcessingProgress::SliceComplete {
+                    slice_index: slice_idx,
+                    total_slices: num_slices,
+                };
+                if tx.send(progress).is_err() {
+                    return;
+                }
+                continue;
             }
         }
 
@@ -474,6 +506,7 @@ fn process_volume_worker(
 
         match result {
             Ok(processed) => {
+                counts.filtered += 1;
                 // Copy result back to output at the correct position
                 let mut out_slice = output.index_axis_mut(Axis(slice_axis), slice_idx);
                 out_slice.assign(&processed);
@@ -498,7 +531,7 @@ fn process_volume_worker(
 
     // Send completion
     let mut result = Volume3D::new(output);
-    result.unchanged_slices = unchanged_slices;
+    result.slice_counts = Arc::new(counts);
     let _ = tx.send(ProcessingProgress::Finished { result });
 }
 
@@ -548,7 +581,7 @@ mod tests {
         params.mode = mode;
         params.auto_sigma = false;
         params.sigma_random = 0.035;
-        params.sigma_data = 3000.0;
+        params.sigma_data = Some(3000.0);
         params.processing_axis = axis;
         params
     }
@@ -561,7 +594,7 @@ mod tests {
                 let input = Volume3D::from_input(data.clone());
                 let params = data_params(mode, axis);
                 let result = run(&input, params.plane_filter()).unwrap();
-                assert_eq!(result.unchanged_slices, 0);
+                assert_eq!(result.slice_counts.filtered, 3);
                 for (i, slice) in data.axis_iter(Axis(axis)).enumerate() {
                     let slice = slice.to_owned();
                     let direct = |range: f32| {
@@ -611,18 +644,123 @@ mod tests {
                 let same = result.raw_data().index_axis(Axis(0), i) == slice;
                 assert_eq!(same, i != 2, "{mode:?} slice {i}");
             }
-            assert_eq!(result.unchanged_slices, 2);
-            let note = crate::unchanged_slices_note(&result).unwrap();
-            assert!(note.starts_with("2 slices left unchanged"));
+            let counts = &result.slice_counts;
+            assert_eq!(
+                (
+                    counts.filtered,
+                    counts.constant,
+                    counts.sigma_too_large,
+                    counts.sigma_too_small
+                ),
+                (1, 1, 1, 1)
+            );
         }
-        let slice = data.index_axis(Axis(0), 2);
-        let filtered = |sigma_random| {
-            let mut config = data_params(RingRemovalMode::Generic, 0).to_config();
-            config.sigma_random = sigma_random;
-            bm3d_ring_artifact_removal(slice, RingRemovalMode::Generic, &config).unwrap()
+    }
+
+    #[test]
+    fn planes_smaller_than_the_patch_are_refused_before_any_copy() {
+        for mode in [RingRemovalMode::Generic, RingRemovalMode::Streak] {
+            for axis in 0..3 {
+                let mut params = data_params(mode, axis);
+                params.sigma_data = Some(1.0);
+                let volume = |shape: [usize; 3]| {
+                    Volume3D::from_input(Array3::from_shape_fn(shape, |(z, y, x)| {
+                        100.0 * ([z, y, x][axis] % 2) as f32
+                    }))
+                };
+                let mut shape = [8; 3];
+                shape[axis] = 3;
+                let input = volume(shape);
+                let result = run(&input, params.plane_filter()).unwrap();
+                assert_eq!(result.raw_data(), input.raw_data());
+                for short in (0..3).filter(|&a| a != axis) {
+                    let mut shape = shape;
+                    shape[short] = 1;
+                    let error = run(&volume(shape), params.plane_filter()).err();
+                    let error = error.unwrap_or_else(|| panic!("{mode:?} {axis} {shape:?}"));
+                    assert!(error.contains("smaller than the patch"), "{error}");
+                }
+            }
+        }
+    }
+
+    fn panel_text(app: &mut crate::App) -> String {
+        use eframe::egui;
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(4000.0, 2000.0),
+            )),
+            ..Default::default()
         };
-        assert_eq!(filtered(AUTO_SIGMA_MAX), filtered(0.0));
-        assert_ne!(filtered(AUTO_SIGMA_MAX.next_up()), filtered(0.0));
+        let mut output = ctx.run_ui(input, |ui| app.show_processing_panel(ui, || None));
+        output.textures_delta.clear();
+        let text = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        });
+        text.collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn the_unfiltered_note_names_each_case_and_stays_with_the_result() {
+        use RingRemovalMode::{Generic, Streak};
+        let large = "2 slices left unfiltered: sigma is more than half their gray range. Lower sigma to filter them.";
+        let small = "1 slice left unfiltered: sigma is too small for its gray range. Raise sigma to filter it.";
+        let streaks = "Streaks in these slices were not removed.";
+        for (mode, ranges, expected) in [
+            (Generic, &[5000.0, 0.0, 60000.0, 4000.0][..], &[large][..]),
+            (Generic, &[4e9, 60000.0], &[small]),
+            (Generic, &[4000.0, 4e9, 60000.0, 5000.0], &[large, small]),
+            (
+                Streak,
+                &[4000.0, 4e9, 60000.0, 5000.0],
+                &[large, small, streaks],
+            ),
+            (
+                Streak,
+                &[4e9, 60000.0],
+                &[small, "Streaks in this slice were not removed."],
+            ),
+            (Generic, &[0.0, 60000.0], &[]),
+        ] {
+            let mut app = crate::App::default();
+            app.setup_volume(Volume3D::from_input(counts(1, ranges)));
+            app.bm3d_params = data_params(mode, 1);
+            let finish = |app: &mut crate::App| {
+                while app.processing_manager.is_processing() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    app.poll_processing();
+                }
+            };
+            app.start_processing(None, true);
+            finish(&mut app);
+            let check = |app: &mut crate::App| {
+                let text = panel_text(app);
+                for line in [large, small, "Streaks in"] {
+                    let wanted = expected.iter().any(|e| e.starts_with(line));
+                    assert_eq!(text.contains(line), wanted, "{mode:?} {ranges:?} {text}");
+                }
+                for line in expected {
+                    assert!(text.contains(line), "{mode:?} {ranges:?} {text}");
+                }
+            };
+            check(&mut app);
+            app.bm3d_params.mode = RingRemovalMode::FourierSvd;
+            for outcome in [
+                ProcessingProgress::Cancelled,
+                ProcessingProgress::Error("stopped".into()),
+            ] {
+                let (tx, rx) = channel();
+                app.processing_manager.progress_rx = Some(rx);
+                app.processing_manager.state = ProcessingState::Volume { done: 0, total: 0 };
+                tx.send(outcome).unwrap();
+                finish(&mut app);
+                assert!(app.processed_volume.is_some());
+                check(&mut app);
+            }
+        }
     }
 
     #[test]
