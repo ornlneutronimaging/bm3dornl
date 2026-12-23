@@ -166,6 +166,30 @@ fn batch_hdf5_records_accepted_and_fallback_rounding() {
 }
 
 #[test]
+fn batch_records_the_scales_of_a_supplied_sigma() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let a = args(tmp.path(), "bm4d");
+    fixture(&a.inputs[0], (32, 128, 128));
+    let text = std::fs::read_to_string(&a.settings).unwrap().replace(
+        "[region]",
+        "[bm4d]\nsigma = 0.2\nstep_size = 4\nmax_matches = 1\n[region]",
+    );
+    std::fs::write(&a.settings, text).unwrap();
+    assert_eq!(execute(&a, &AtomicBool::new(false)), 0);
+    let ds = hdf5_metno::File::open(a.output.join("one_processed.h5"))
+        .unwrap()
+        .dataset("data")
+        .unwrap();
+    let number = |key: &str| ds.attr(key).unwrap().read_scalar::<u64>().unwrap();
+    assert_eq!(number("scale_count"), 2);
+    assert_eq!(number("effective_search_window"), 7);
+    let source = ds.attr("sigma_source").unwrap();
+    let source = source.read_scalar::<hdf5_metno::types::VarLenUnicode>();
+    assert_eq!(source.unwrap().as_str(), "supplied");
+}
+
+#[test]
 fn gui_and_batch_match_bit_for_bit_for_all_methods() {
     let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
     let tmp = tempfile::tempdir().unwrap();

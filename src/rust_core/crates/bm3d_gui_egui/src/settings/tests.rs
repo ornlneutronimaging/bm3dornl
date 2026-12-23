@@ -273,6 +273,16 @@ slab_depth = "auto"
             && policy.escalate_wiener_cube_size
             && policy.narrow_search
     );
+    let supplied = Settings::parse(&format!("{BASE}[bm4d]\nsigma=0.02")).unwrap();
+    let (cfg, policy) = supplied.bm4d.resolve();
+    assert_eq!(cfg.sigma, 0.02);
+    assert_eq!(cfg.binned_levels(policy, [64, 256, 256]), 2);
+    assert!(policy.narrow_search);
+    let typed = Settings::parse(&format!("{BASE}[bm4d]\nsigma=0.02\nsearch_window=11")).unwrap();
+    let (cfg, policy) = typed.bm4d.resolve();
+    assert_eq!(cfg.binned_levels(policy, [64, 256, 256]), 2);
+    assert!(!policy.narrow_search);
+    assert_eq!(cfg.hard.search_window, 11);
     let modified = Settings::parse(&format!("{BASE}[bm4d]\nprofile='modified'")).unwrap();
     let (cfg, policy) = modified.bm4d.resolve();
     assert_eq!(

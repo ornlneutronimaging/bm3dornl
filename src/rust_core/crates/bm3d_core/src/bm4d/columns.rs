@@ -16,6 +16,9 @@ const NEIGHBOR_RAMP: f64 = 0.1;
 // Zero first absolute moment preserves the integrated contrast of a step across the window.
 const AXIAL: [f64; 6] = [0.15, 0.05, -1. / 72., -1. / 72., -1. / 72., -1. / 72.];
 
+/// Planes of one filter kept back until the axial smoothing can read past them.
+pub(super) const TAIL_PLANES: usize = AXIAL.len();
+
 /// Local means and their weights on the four-voxel grid.
 pub(super) struct ColumnMeans<F> {
     cells: Array3<(F, F)>,
