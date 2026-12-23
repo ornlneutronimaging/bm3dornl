@@ -33,7 +33,7 @@ of unit-step rounding, and other plateau voxels carry none.
 
 In filtering, the estimate replaces automatic noise estimation as a white
 noise level, in the streaming and reference paths alike. Strength scales
-it, and the binned multiscale guide is skipped, as for a supplied sigma.
+it, and the binned multiscale guide is skipped.
 Run information records `"rounded_integers": true` (1 in HDF5 attributes)
 and `"sigma_source": "rounding"`. A fallback filters exactly as without
 the option, binned guide included. To repeat a rounding run, keep sigma

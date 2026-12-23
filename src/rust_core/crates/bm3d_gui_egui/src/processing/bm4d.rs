@@ -115,13 +115,9 @@ pub(super) fn filter_with_progress(
     let run = status?;
     let mapped = output.finish(source.dim()).map_err(storage_error)?;
     let mut volume = Volume3D::new(mapped);
-    let levels = match (&run.primary, run.rounding) {
-        (None, _) => 0,
-        (Some(_), true) => 1,
-        (Some(_), false) => config.binned_levels(adaptation, source.dim().into()) + 1,
-    };
+    let scales = run.scales;
     let mut info = bm3d_io::bm4d_metadata(options, run);
-    info[super::SCALE_COUNT] = levels.into();
+    info[super::SCALE_COUNT] = scales.into();
     volume.run_info = Some(info);
     Ok(Some(volume))
 }
@@ -213,6 +209,79 @@ mod tests {
             fallback["rounding_fallback"],
             "values are not all integers from 0 to 255"
         );
+    }
+
+    #[test]
+    fn supplied_sigma_records_the_scales_and_width_of_the_run() {
+        // Every group is one cube, which keeps the multiscale volume cheap.
+        let data = Array3::from_shape_fn((32, 128, 128), |(z, y, x)| {
+            ((31 * z + 23 * y + 11 * x) % 37) as f32
+        });
+        let input = Volume3D::from_input(data);
+        for (detail, scales, width, finer) in [(0.5, 2, 7, Some(11)), (1.0, 1, 11, None)] {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let options = Bm4dOptions {
+                sigma: Some(2.0),
+                detail,
+                step_size: Some(4),
+                max_matches: Some(1),
+                ..Default::default()
+            };
+            let result = filter(&input, options, &AtomicBool::new(false), &tx);
+            let info = result.unwrap().unwrap().run_info.unwrap();
+            assert_eq!(info["sigma_source"], "supplied");
+            assert_eq!(info[super::super::SCALE_COUNT], scales);
+            assert_eq!(info["effective_search_window"], width);
+            assert_eq!(info["fine_search_window"], serde_json::json!(finer));
+        }
+    }
+
+    #[test]
+    fn saved_files_count_only_the_scales_that_ran() {
+        use crate::export::{ExportJob, SaveDataType, SaveFormat, SaveRequest};
+        let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+        // Every 2x2x2 mean of alternating columns is 0.5, so the guide is constant.
+        let data = Array3::from_shape_fn((32, 128, 128), |(_, _, x)| (x % 2) as f32);
+        let input = Volume3D::from_input(data);
+        let options = Bm4dOptions {
+            sigma: Some(0.1),
+            signal_range: Some(1.0),
+            detail: 0.5,
+            step_size: Some(4),
+            max_matches: Some(1),
+            ..Default::default()
+        };
+        let (config, adaptation) = options.resolve();
+        assert_eq!(config.binned_levels(adaptation, [32, 128, 128]), 1);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let result = filter(&input, options, &AtomicBool::new(false), &tx);
+        let result = result.unwrap().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let save = |format, name| {
+            let path = dir.path().join(name);
+            let request = SaveRequest::new(
+                path.clone(),
+                SaveDataType::Processed,
+                format,
+                "/data".into(),
+            );
+            let job = ExportJob::start(request.unwrap(), input.clone(), Some(result.clone()));
+            loop {
+                if let Some(status) = job.poll() {
+                    status.unwrap();
+                    return path;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        let file = hdf5_metno::File::open(save(SaveFormat::Hdf5, "out.h5")).unwrap();
+        let count = file.dataset("/data").unwrap().attr("scale_count").unwrap();
+        assert_eq!(count.read_scalar::<u64>().unwrap(), 1);
+        let file = std::fs::File::open(save(SaveFormat::Tiff, "out.tiff")).unwrap();
+        let mut decoder = tiff::decoder::Decoder::new(std::io::BufReader::new(file)).unwrap();
+        let text = decoder.get_tag_ascii_string(tiff::tags::Tag::ImageDescription);
+        let info: serde_json::Value = serde_json::from_str(&text.unwrap()).unwrap();
+        assert_eq!(info["scale_count"], 1);
     }
 
     #[test]

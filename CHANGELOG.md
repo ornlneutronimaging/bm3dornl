@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Behavior change** — BM4D results with a hand-set sigma change at detail
+  below 1 on volumes large enough for a binned level: at least 32 voxels on
+  every axis and, for square planes, 128 pixels wide. The smoother filter now
+  uses the same binned levels and search widths as automatic estimation, with
+  a white-noise model. At the default detail it is about two to three times
+  faster, and often cleaner. A sigma set above the real noise can fade small
+  features more than before. The finer filter keeps one scale and the
+  11-voxel search, so raising detail with a hand-set sigma is slower than the
+  default detail. The filtered values are unchanged at `detail=1`, for
+  automatic sigma, accepted `rounded_integers` data, the modified profile and
+  smaller volumes, and for Rust calls without `Bm4dAdaptation` (#239).
+- To repeat a run with a hand-set sigma and detail below 1 from 0.15.0 or
+  earlier, install the recorded version. Rust callers can set
+  `Bm4dAdaptation::binned_levels` to 0.
+- BM4D run information gives the finer filter's search width as
+  `fine_search_window` when a run blends both filters.
+- The BM4D memory warning also counts the larger groups that a strong hand-set
+  sigma can select, the longest passes of a detail blend and the planes kept
+  for column correction, so it can appear for smaller volumes than before.
+- Rust: `Bm4dRun` has the new public fields `fine_search_window` and `scales`.
+
+### Fixed
+
+- `scale_count` in files saved by the GUI and batch runs counts only the BM4D
+  scales that ran. It included binned levels skipped for constant values or a
+  zero noise estimate. The region preview shows the planned number as an
+  upper bound.
+- A detail blend of an odd number of planes in single-plane slabs reserves
+  enough memory. Its buffer grew during the run. The filtered values were
+  correct.
+
 ## 0.15.0 - 2026-12-21
 
 ### Added
