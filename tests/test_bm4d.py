@@ -2,7 +2,10 @@
 
 import math
 import mmap
+import os
 import random
+import subprocess
+import sys
 import warnings
 from concurrent.futures import CancelledError
 from decimal import Decimal
@@ -119,6 +122,23 @@ def test_memory_warning_counts_the_column_tails_of_a_blend():
         (96, 4096, 4096), "float64", "normal", 0.5, False, 2, None, 11 << 30, 6, 1, 2, 1
     )
     assert "BM4D may need" in message
+
+
+def test_memory_warning_ignores_column_buffers_below_88_planes():
+    code = (
+        "from bm3dornl import bm3d_rust\n"
+        "print(bm3d_rust.bm4d_memory_warning((64, 512, 512), 'float32', 'normal',"
+        " 0.5, False, 3, None, 346 << 20, None, None, None, None))"
+    )
+    # The estimate grows with the number of workers, which is fixed per process.
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "RAYON_NUM_THREADS": "1"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == "None"
 
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])

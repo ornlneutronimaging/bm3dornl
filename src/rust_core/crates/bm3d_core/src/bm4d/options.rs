@@ -230,7 +230,11 @@ fn phases<F: Bm3dFloat>(
     };
     // Each filter keeps paired weights and means on the four-voxel grid and a tail of planes.
     // The last join overlaps its inputs, every joined result and two recomposer planes.
-    let (columns, tails, joining) = if estimated && multiscale && adaptation.binned_levels >= 2 {
+    let corrects_columns = estimated
+        && multiscale
+        && adaptation.binned_levels >= 2
+        && super::noise::column_map_fits((depth, rows, cols));
+    let (columns, tails, joining) = if corrects_columns {
         let filters = 1 + usize::from(mixed);
         let released = super::pyramid::max_pass_depth(depth, slab);
         let tail = super::columns::TAIL_PLANES.min(depth - slab);
@@ -638,6 +642,31 @@ mod tests {
         assert!(live >= 11 << 30);
         assert!(options.buffer_bytes(shape, 1) >= live);
         assert!(options.peak_for_threads(shape, false, 1) >= live / 5 * 6);
+    }
+
+    #[test]
+    fn column_buffers_count_only_where_a_column_map_fits() {
+        let options = Bm4dOptions::<f32> {
+            detail: 0.5,
+            ..Default::default()
+        };
+        let (config, adaptation) = options.resolve();
+        // One binned level never corrects columns and needs the same full-resolution slabs.
+        let plain = Bm4dAdaptation {
+            binned_levels: 1,
+            ..adaptation
+        };
+        let added = |shape| {
+            let full = |policy| phases(&config, policy, shape, 1).full;
+            full(adaptation) - full(plain)
+        };
+        // 87 planes give 63 plane differences and 88 give 66. 48 rows are too few for the field.
+        for shape in [[64, 512, 512], [87, 512, 512], [96, 48, 1024]] {
+            assert_eq!(added(shape), 0, "{shape:?}");
+        }
+        let grids = 4 * 22 * 128 * 128 * 4;
+        assert!(added([88, 512, 512]) >= grids + 12 * 512 * 512 * 4);
+        assert!(options.peak_for_threads([64, 512, 512], false, 1) <= 346 << 20);
     }
 
     #[test]
