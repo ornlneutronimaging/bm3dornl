@@ -7,7 +7,8 @@ Standalone GUI
 Windows and Apple Silicon Macs can run the GUI without Python. Download
 the file for your computer from the **Assets** list on the
 `BM3DORNL releases page <https://github.com/ornlneutronimaging/bm3dornl/releases>`_.
-The Windows and macOS downloads are unsigned. If the release lists a SHA-256
+The Windows downloads are unsigned. The macOS app has no Apple Developer ID
+signature and is not notarized. If the release lists a SHA-256
 digest, compare it with the output of ``Get-FileHash <filename>`` in PowerShell
 or ``shasum -a 256 <filename>`` in Terminal on macOS. Stop if they differ.
 Only continue past a warning
@@ -52,11 +53,18 @@ macOS (Apple Silicon)
 
       brew install --cask ornlneutronimaging/bm3dornl/bm3dornl
 
-If macOS cannot verify the developer, dismiss the alert and go to
-**System Settings → Privacy & Security**. Choose **Open Anyway** for
-BM3DORNL and confirm. If macOS reports damage or malware, stop and check
-the download with IT. See
+If macOS says it cannot verify the app, close the alert without moving the app
+to the Trash, then go to
+**System Settings → Privacy & Security** and scroll down to **Security**.
+Choose **Open Anyway** for bm3dornl, then confirm and enter your login password.
+The button appears for about an hour after you try to open the app. If a managed
+Mac does not show it, contact IT. See
 `Apple's guidance on opening apps <https://support.apple.com/en-us/102445>`_.
+
+Disk images up to 0.15.0 contain an incomplete app signature, so macOS can
+report that the app is damaged and offer no **Open Anyway** button. Use a later
+disk image. If macOS reports damage in a later release, or malware in any
+release, stop and check the download with IT.
 
 Python requirements
 -------------------

@@ -91,6 +91,9 @@ version-patch = "python scripts/version.py patch"
 version-minor = "python scripts/version.py minor"
 version-major = "python scripts/version.py major"
 
+[tool.pixi.target.osx-arm64.tasks]
+gui-bundle = "bash scripts/package_macos_app.sh"
+
 [tool.pixi.dependencies]
 python = "3.12.*"
 maturin = ">=1.11.2,<2"

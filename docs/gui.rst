@@ -7,7 +7,7 @@ Installation
 ------------
 
 See :doc:`installation` for the Windows installer and portable zip, the
-Apple Silicon disk image and Homebrew cask, and unsigned app warnings.
+Apple Silicon disk image and Homebrew cask, and security warnings.
 These standalone options work without Python.
 
 For Linux x86_64, macOS Apple Silicon, or Windows x64 and ARM64, you can
@@ -174,9 +174,11 @@ BM4D for reconstructed volumes
    where increasing detail can suppress them. The finer result gets the
    slider value squared as its weight, or 25% at 0.5. Most of the change
    happens in the upper half. Intermediate settings run both filters.
-   At 0.5, expect about twice the processing time of the default setting.
+   At 0.5, expect about twice the processing time of the default setting,
+   and more with a manual Sigma.
 5. Check the box beside any numerical override you want to set.
-   Sigma is in input units. **Reset BM4D defaults** clears overrides.
+   Sigma is in input units. A value above the real noise can fade small features.
+   **Reset BM4D defaults** clears overrides.
    With automatic sigma, **Rounded integer data** takes the noise as the
    rounding error of smooth, noiseless data rounded to integers 0-255.
    Noisy integers pass its check without warning and can read low or high,
@@ -215,8 +217,9 @@ differ from a full run. BM4D aligns the box to the reference and binning
 grids and expands it to retain the full run's scales. This can require
 much of a small volume. The preview trims the extra voxels before display
 and export. With **Rounded integer data**, a crop can pass or fail the
-integer check differently from the full volume, and the context shows an
-upper bound on scales because an accepted estimate filters at most one.
+integer check differently from the full volume. The context shows an upper
+bound on scales: an accepted estimate filters at most one, and a binned level
+with constant values is skipped even with a fixed **Signal range**.
 
 The **Region preview** compares the cropped original, processed result and
 difference. **Save crop…** or Cmd+S (Ctrl+S) exports only the selection.
@@ -415,6 +418,9 @@ the run and region fields described in *Test a region*.
   ``true`` in TIFF metadata and 1 in HDF5 attributes, and
   ``rounding_fallback`` gives the reason when the option could not apply.
   Entering a positive recorded value manually selects a white noise model.
+  Versions up to 0.15.0 filtered a supplied sigma at one scale. To repeat such
+  a run with detail below 1 on a volume large enough for a binned level, use
+  the recorded ``version``.
   The recorded ``sigma`` precedes strength and detail scaling. To repeat an
   estimated run, keep automatic estimation on and reuse the recorded
   ``strength``. To repeat a rounding run, also check **Rounded integer
@@ -440,8 +446,11 @@ for the primary filter (the smoother filter when blending).
   group limits.
 * ``effective_threshold`` is the hard-threshold multiplier used and
   ``effective_search_window`` is the search cube edge in voxels.
+* ``scale_count`` counts the scales that ran, including full resolution.
 * ``fine_wiener_cube_size`` gives the finer filter's Wiener cube edge in
   voxels only when the run blends both filters (0 < detail < 1).
+* ``fine_search_window`` gives the finer filter's search cube edge for the
+  same runs. With a supplied sigma it can exceed ``effective_search_window``.
 
 Keyboard Shortcuts
 ------------------

@@ -143,68 +143,81 @@ fn phases<F: Bm3dFloat>(
     let hard_size = config.hard.cube_size;
     let mut size = config.wiener.cube_size;
     let mut hard_matches = config.hard.max_matches;
-    // Effective search windows; a level with a binned guide searches narrower.
-    let narrow = estimated && multiscale && adaptation.narrow_search;
-    let window = |stage: &super::Bm4dStageParams<F>| {
-        if narrow {
-            stage.search_window.min(super::FINE_SEARCH_WINDOW)
-        } else {
-            stage.search_window
-        }
-    };
-    let (hard_window, wiener_window) = (window(&config.hard), window(&config.wiener));
-    if estimated {
-        if adaptation.escalate_wiener_cube_size && config.detail != 1.0 {
-            size = size.max(5);
-        }
-        if adaptation.escalate_max_matches {
-            hard_matches = hard_matches.max(32);
-        }
-    }
-    let radius = (hard_window / 2).max(wiener_window / 2);
-    // Each stage reads its search halo on both sides of the planes it filters.
-    let halo = |window: usize, cube: usize| (window / 2 * 2).saturating_add(cube.saturating_sub(1));
-    let (hard_halo, wiener_halo) = (halo(hard_window, hard_size), halo(wiener_window, size));
-    let pilot = slab
-        .saturating_add(wiener_halo)
-        .saturating_mul(2)
-        .min(depth);
-    let input = slab
-        .saturating_add(hard_halo.max(wiener_halo).saturating_mul(2))
-        .min(depth);
-    let batch = super::tiling::batch_voxel_bound(
-        [slab, rows, cols],
-        config.wiener.step_size,
-        size,
-        radius,
-        threads,
-    );
-    let accumulators = batch.saturating_mul(size_of::<(F, F)>() as u64);
     let shape = [depth, rows, cols];
+    let windows = config.search_windows(adaptation, shape);
+    // Only correlated noise, which needs an estimate, enlarges the cube.
+    if estimated && adaptation.escalate_wiener_cube_size && config.detail != 1.0 {
+        size = size.max(5);
+    }
+    if adaptation.escalate_max_matches {
+        hard_matches = hard_matches.max(32);
+    }
     let mixed = config.detail > 0. && config.detail < 1.;
-    let worker_depth = if mixed && multiscale {
-        super::pyramid::max_pass_depth(depth, slab)
-    } else {
-        slab
+    // Pilot planes and stage bytes of a filter that completes up to `output` planes at a time.
+    let filter = |[hard_window, wiener_window]: [usize; 2], output: usize| {
+        let radius = (hard_window / 2).max(wiener_window / 2);
+        // Each stage reads its search halo on both sides of the planes it filters.
+        let halo =
+            |window: usize, cube: usize| (window / 2 * 2).saturating_add(cube.saturating_sub(1));
+        let (hard_halo, wiener_halo) = (halo(hard_window, hard_size), halo(wiener_window, size));
+        let pilot = super::streaming::pilot_planes(depth, slab, wiener_halo, output);
+        // The first stage fills the pilot slab by slab.
+        let input = slab
+            .saturating_add(hard_halo.saturating_mul(2))
+            .max(output.saturating_add(wiener_halo.saturating_mul(2)))
+            .min(depth);
+        let batch = super::tiling::batch_voxel_bound(
+            [output, rows, cols],
+            config.wiener.step_size,
+            size,
+            radius,
+            threads,
+        );
+        let accumulators = batch.saturating_mul(size_of::<(F, F)>() as u64);
+        let workers = super::tiling::active_workers(
+            shape,
+            output,
+            config.hard.step_size,
+            hard_size,
+            radius,
+            threads,
+        );
+        let sized = Bm4dConfig {
+            slab_depth: output,
+            ..*config
+        };
+        let scratch =
+            worker_bytes(shape, &sized, size, radius, hard_matches).saturating_mul(workers as u64);
+        // A reader that converts dtype or layout holds a second copy until the stage starts.
+        let stage = planes(input).saturating_add(
+            planes(input).max(
+                planes(output)
+                    .saturating_add(accumulators)
+                    .saturating_add(scratch),
+            ),
+        );
+        (pilot, stage)
     };
-    let workers = super::tiling::active_workers(
-        shape,
-        worker_depth,
-        config.hard.step_size,
-        config.hard.cube_size,
-        radius,
-        threads,
-    );
-    let scratch =
-        worker_bytes(shape, config, size, radius, hard_matches).saturating_mul(workers as u64);
-    // A reader that converts dtype or layout holds a second copy until the stage starts.
-    let stage = planes(input).saturating_add(
-        planes(input).max(
-            planes(slab)
-                .saturating_add(accumulators)
-                .saturating_add(scratch),
-        ),
-    );
+    let (mut pilot, mut stage) = filter(windows, slab);
+    // The filters of a blend run in turn, each with its own pilot.
+    if mixed {
+        let finer = Bm4dConfig {
+            detail: 1.0,
+            ..*config
+        };
+        // The finer filter follows the released planes while the recomposer keeps the rest.
+        let (output, joined) = if multiscale {
+            (
+                super::pyramid::max_pass_depth(depth, slab),
+                super::pyramid::max_joined_depth(depth, slab),
+            )
+        } else {
+            (slab, slab)
+        };
+        let (finer_pilot, finer_stage) = filter(finer.search_windows(adaptation, shape), output);
+        pilot = pilot.saturating_add(finer_pilot);
+        stage = stage.max(finer_stage.saturating_add(planes(joined)));
+    }
     let (retained, recompose) = if multiscale && config.detail < 1.0 {
         let pass = super::pyramid::max_pass_depth(depth, slab);
         // The slab joined with up to two held planes, the result and its correction.
@@ -215,11 +228,23 @@ fn phases<F: Bm3dFloat>(
     } else {
         (0, 0)
     };
-    // Paired column weights and means on the four-voxel grid, one set per detail endpoint.
-    let columns = if multiscale && adaptation.binned_levels >= 2 {
-        bytes(depth / 4, rows / 4, cols / 4).saturating_mul(2 + 2 * u64::from(mixed))
+    // Each filter keeps paired weights and means on the four-voxel grid and a tail of planes.
+    // The last join overlaps its inputs, every joined result and two recomposer planes.
+    let corrects_columns = estimated
+        && multiscale
+        && adaptation.binned_levels >= 2
+        && super::noise::column_map_fits((depth, rows, cols));
+    let (columns, tails, joining) = if corrects_columns {
+        let filters = 1 + usize::from(mixed);
+        let released = super::pyramid::max_pass_depth(depth, slab);
+        let tail = super::columns::TAIL_PLANES.min(depth - slab);
+        (
+            bytes(depth / 4, rows / 4, cols / 4).saturating_mul(2 * filters as u64),
+            planes(filters * tail),
+            planes(filters * (released + tail) + released + 2),
+        )
     } else {
-        0
+        (0, 0, 0)
     };
     let (noise, kept) = if estimated {
         let sizes = [hard_size, size, config.wiener.cube_size];
@@ -238,8 +263,8 @@ fn phases<F: Bm3dFloat>(
             })
         };
         let wiener_matches = config.wiener.max_matches;
-        pair(&config.hard, hard_size, hard_window, hard_matches)
-            .saturating_add(pair(&config.wiener, size, wiener_window, wiener_matches))
+        pair(&config.hard, hard_size, windows[0], hard_matches)
+            .saturating_add(pair(&config.wiener, size, windows[1], wiener_matches))
             .saturating_mul(1 + u64::from(mixed))
     } else {
         0
@@ -248,15 +273,13 @@ fn phases<F: Bm3dFloat>(
     let early = if mixed { pairs / 2 } else { 0 };
     let noise = noise.saturating_add(early);
     let kept = kept.saturating_add(early);
-    let mut fine = kept
+    let fine = kept
         .saturating_add(pairs - early)
         .saturating_add(planes(pilot))
         .saturating_add(retained)
         .saturating_add(columns)
-        .saturating_add(stage.max(recompose));
-    if mixed {
-        fine = fine.saturating_add(planes(pilot.saturating_add(slab)));
-    }
+        .saturating_add(tails)
+        .saturating_add(stage.max(recompose).max(joining));
     if !multiscale {
         return Phases {
             noise,
@@ -273,10 +296,7 @@ fn phases<F: Bm3dFloat>(
             .saturating_mul(2)
             .saturating_add(planes(chunk) / 8),
     );
-    let guide = Bm4dConfig {
-        detail: 0.0,
-        ..*config
-    };
+    let guide = config.binned_guide();
     // The binned input and its estimate stay live while the binned level runs in memory.
     let level = stream_peak(&guide, adaptation.for_binned_level(), half, threads)
         .max(columns.saturating_add(binned / 8));
@@ -504,15 +524,24 @@ mod tests {
             sigma: Some(1.0),
             ..Default::default()
         };
-        let scratch = worker_bytes([32; 3], &options.resolve().0, 4, 5, 16);
+        let scratch = worker_bytes([32; 3], &options.resolve().0, 4, 5, 32);
         assert_eq!(
             options.buffer_bytes([32; 3], 1),
             640 * 1024 + 3 * 32 * 4 + scratch
         );
         let bytes = 32 * 512 * 512 * 4;
-        let peak = options.buffer_bytes([32, 512, 512], 1);
+        let shape = [32, 512, 512];
+        let single = Bm4dOptions {
+            detail: 1.0,
+            ..options
+        };
+        let peak = single.buffer_bytes(shape, 1);
         assert!(peak >= 3 * bytes + 4 * 24 * 48 * 48 * 8);
         assert!(peak < 4 * bytes);
+        // The guide and its recomposition: the pilot, 98 planes and one eighth of the volume.
+        let peak = options.buffer_bytes(shape, 1);
+        assert!(peak >= bytes + 98 * 512 * 512 * 4 + bytes / 8);
+        assert!(peak < 9 * bytes / 2);
     }
 
     fn default_phases<F: Bm3dFloat>(
@@ -532,11 +561,133 @@ mod tests {
         let smooth = default_phases(options, shape, 8).full;
         options.detail = 1.0;
         assert!(smooth >= default_phases(options, shape, 8).full + correction);
-        options.detail = 0.0;
         options.sigma = Some(0.1);
+        let sharp = default_phases(options, shape, 8);
+        assert_eq!((sharp.noise, sharp.binning, sharp.level), (0, 0, 0));
         let fine = 10 * 1024 * 1024;
-        let scratch = 8 * worker_bytes(shape, &options.resolve().0, 4, 5, 16);
+        let scratch = 8 * worker_bytes(shape, &options.resolve().0, 4, 5, 32);
         assert_eq!(options.buffer_bytes(shape, 8), fine + 3 * 32 * 4 + scratch);
+        options.detail = 0.0;
+        let supplied = default_phases(options, shape, 8);
+        // The binned input and its estimate stay live beside the guide's own buffers.
+        assert!(supplied.level > 2 * correction && supplied.binning > correction);
+    }
+
+    #[test]
+    fn a_blend_counts_the_wider_pilot_of_the_finer_filter() {
+        let plane = 512 * 512 * 4;
+        let added = |search_window| {
+            let full = |detail| {
+                let options = Bm4dOptions::<f32> {
+                    sigma: Some(0.1),
+                    detail,
+                    search_window,
+                    ..Default::default()
+                };
+                default_phases(options, [512; 3], 1).full
+            };
+            full(0.5) - full(0.0)
+        };
+        // Recomposition holds 100 planes at detail 0. A blend adds a pilot for 33 output planes
+        // and holds 33 joined planes beside the finer input and its copy.
+        assert_eq!(
+            added(None),
+            (33 + 26 + 32 + 33 + 2 * (33 + 26) - 100) * plane
+        );
+        assert_eq!(
+            added(Some(7)),
+            (33 + 18 + 32 + 33 + 2 * (33 + 18) - 100) * plane
+        );
+    }
+
+    #[test]
+    fn a_blend_counts_released_and_kept_planes_of_odd_slabs() {
+        let plane = 512 * 512 * 4;
+        let full = |depth: usize, slab| {
+            let options = Bm4dOptions::<f32> {
+                sigma: Some(0.1),
+                detail: 0.5,
+                slab_depth: Some(slab),
+                ..Default::default()
+            };
+            let kept = depth as u64 * 3 * 4;
+            let full = default_phases(options, [depth, 512, 512], 1).full - kept;
+            assert_eq!(full % plane, 0);
+            full / plane
+        };
+        // Both pilots, the coarse estimate, the joined planes and the finer input twice. The
+        // halos are 9 and 13 planes, and the longest releases 4, 7 and 3.
+        assert_eq!(full(64, 3), (3 + 18 + 3) + (4 + 26 + 3) + 8 + 5 + 2 * 30);
+        assert_eq!(full(40, 5), (5 + 18 + 5) + (7 + 26 + 5) + 5 + 7 + 2 * 33);
+        assert_eq!(full(33, 1), (1 + 18 + 1) + (3 + 26 + 1) + 4 + 3 + 2 * 29);
+    }
+
+    #[test]
+    fn column_correction_counts_both_tails_and_the_last_join() {
+        let options = Bm4dOptions::<f64> {
+            detail: 0.5,
+            cube_size: Some(2),
+            step_size: Some(2),
+            search_window: Some(1),
+            max_matches: Some(1),
+            slab_depth: Some(6),
+            ..Default::default()
+        };
+        let shape = [96, 4096, 4096];
+        // Halos are one plane and the longest release is 7. The last join holds both pilots,
+        // the coarse estimate, two tails, two joined results, one release and two held planes.
+        let live = (6 + 2 + 6) + (7 + 2 + 6) + 12 + 2 * 6 + 2 * (7 + 6) + 7 + 2;
+        assert_eq!(live, 88);
+        let live = live * 4096 * 4096 * 8;
+        assert!(live >= 11 << 30);
+        assert!(options.buffer_bytes(shape, 1) >= live);
+        assert!(options.peak_for_threads(shape, false, 1) >= live / 5 * 6);
+    }
+
+    #[test]
+    fn column_buffers_count_only_where_a_column_map_fits() {
+        let options = Bm4dOptions::<f32> {
+            detail: 0.5,
+            ..Default::default()
+        };
+        let (config, adaptation) = options.resolve();
+        // One binned level never corrects columns and needs the same full-resolution slabs.
+        let plain = Bm4dAdaptation {
+            binned_levels: 1,
+            ..adaptation
+        };
+        let added = |shape| {
+            let full = |policy| phases(&config, policy, shape, 1).full;
+            full(adaptation) - full(plain)
+        };
+        // 87 planes give 63 plane differences and 88 give 66. 48 rows are too few for the field.
+        for shape in [[64, 512, 512], [87, 512, 512], [96, 48, 1024]] {
+            assert_eq!(added(shape), 0, "{shape:?}");
+        }
+        let grids = 4 * 22 * 128 * 128 * 4;
+        assert!(added([88, 512, 512]) >= grids + 12 * 512 * 512 * 4);
+        assert!(options.peak_for_threads([64, 512, 512], false, 1) <= 346 << 20);
+    }
+
+    #[test]
+    fn a_supplied_sigma_takes_no_estimation_buffers_on_any_level() {
+        let shape = [64, 256, 256];
+        let peaks = |sigma| {
+            let options = Bm4dOptions::<f32> {
+                sigma,
+                ..Default::default()
+            };
+            default_phases(options, shape, 4)
+        };
+        let (automatic, supplied) = (peaks(None), peaks(Some(0.1)));
+        assert_eq!(supplied.noise, 0);
+        for (a, s) in [
+            (automatic.level, supplied.level),
+            (automatic.binning, supplied.binning),
+            (automatic.full, supplied.full),
+        ] {
+            assert!(s > 0 && s < a, "{s} vs {a}");
+        }
     }
 
     #[test]

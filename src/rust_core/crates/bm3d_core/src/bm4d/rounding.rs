@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(outputs(&volume, true), outputs(&volume, false));
         let single = volume.mapv(|v| v as f32);
         assert_eq!(outputs(&single, true), outputs(&single, false));
-        // Accepted rounding equals a supplied sigma in both engines: one level, no guide.
+        // Accepted rounding equals a supplied sigma without binned levels in both engines.
         let integers = volume.mapv(f64::round);
         let rounded = run(&integers, true);
         assert!(rounded.rounding);
@@ -361,7 +361,8 @@ mod tests {
             sigma: Some(sigma),
             ..Default::default()
         };
-        let (config, adaptation) = options.resolve();
+        let (config, mut adaptation) = options.resolve();
+        adaptation.binned_levels = 0;
         let streamed = bm4d_denoise_with_adaptation(volume.view(), &config, adaptation, None);
         let reference =
             bm4d_denoise_reference_with_adaptation(volume.view(), &config, adaptation, None);
