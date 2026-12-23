@@ -372,7 +372,7 @@ impl<F: Bm3dFloat> NoiseProfile<F> {
         let pixels = (rows as u64).saturating_mul(cols as u64);
         let planes = |count: usize| pixels.saturating_mul(count as u64).saturating_mul(float);
         let (cy, cx) = (rows / 4 / FIELD_CELL_CUBES, cols / 4 / FIELD_CELL_CUBES);
-        let field = depth >= 4 && cy >= MIN_FIELD_CELLS && cx >= MIN_FIELD_CELLS;
+        let field = field_fits(shape);
         // The per-plane SDs, the 3D field on its cells and up to three per-plane SD copies.
         let mut kept = float.saturating_mul(depth as u64).saturating_mul(3);
         if field {
@@ -1184,6 +1184,20 @@ fn estimate_3d_dct_spectrum<F: Bm3dFloat>(
     })
 }
 
+/// Whether the volume holds enough cells for a noise field.
+fn field_fits((depth, rows, cols): (usize, usize, usize)) -> bool {
+    depth >= 4 && rows.min(cols) / (4 * FIELD_CELL_CUBES) >= MIN_FIELD_CELLS
+}
+
+/// Whether the volume holds enough pixels and plane pairs for a column map.
+pub(super) fn column_map_fits((depth, rows, cols): (usize, usize, usize)) -> bool {
+    // Three plane pairs per 4-plane slab.
+    let samples = 3 * (depth / 4);
+    field_fits((depth, rows, cols))
+        && rows.min(cols) >= MIN_COLUMN_EDGE
+        && samples >= MIN_COLUMN_SAMPLES as usize
+}
+
 /// Estimate the relative noise SD field from high-order DCT energy of every 4x4x4 cube.
 ///
 /// Each cell takes the median energy of its cubes over the slab median. The second result
@@ -1201,7 +1215,7 @@ fn estimate_noise_field<F: Bm3dFloat>(
 ) -> Result<FieldEstimates, String> {
     let (gz, gy, gx) = (depth / 4, rows / 4, cols / 4);
     let (cy, cx) = (gy / FIELD_CELL_CUBES, gx / FIELD_CELL_CUBES);
-    if gz == 0 || cy < MIN_FIELD_CELLS || cx < MIN_FIELD_CELLS {
+    if !field_fits((depth, rows, cols)) {
         return Ok((None, None, None));
     }
     let mut spectrum = SpectrumSums::new(gy, gx);
@@ -1420,9 +1434,7 @@ struct ColumnCounts {
 
 impl ColumnCounts {
     fn new(depth: usize, rows: usize, cols: usize) -> Self {
-        // Three plane pairs per 4-plane slab.
-        let samples = 3 * (depth / 4);
-        let dims = if rows.min(cols) >= MIN_COLUMN_EDGE && samples >= MIN_COLUMN_SAMPLES as usize {
+        let dims = if column_map_fits((depth, rows, cols)) {
             [rows, cols]
         } else {
             [0, 0]

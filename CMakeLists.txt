@@ -60,7 +60,15 @@ else()
     install(FILES "${out}/${library}" DESTINATION "${CMAKE_INSTALL_LIBDIR}")
 endif()
 install(FILES "${workspace}/crates/bm3d_capi/include/bm3dornl.h" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
-install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/bm3dornl")
+execute_process(COMMAND rustc --print sysroot WORKING_DIRECTORY "${workspace}"
+    OUTPUT_VARIABLE sysroot OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+file(TO_CMAKE_PATH "${sysroot}" sysroot)
+set(license_dir "${CMAKE_INSTALL_DATADIR}/licenses/bm3dornl")
+install(FILES LICENSE "${workspace}/crates/bm3d_capi/THIRD-PARTY-NOTICES.txt"
+    DESTINATION "${license_dir}")
+# Notices for the Rust standard library. Only rustup toolchains are sure to carry them.
+install(FILES "${sysroot}/share/doc/rust/COPYRIGHT-library.html"
+    DESTINATION "${license_dir}" RENAME RUST-STANDARD-LIBRARY-NOTICES.html OPTIONAL)
 set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/bm3dornl")
 configure_package_config_file(cmake/bm3dornlConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/bm3dornlConfig.cmake"

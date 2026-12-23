@@ -132,13 +132,14 @@ The axial step preserves the mean at each pixel but can slightly overshoot
 at a boundary. Where excess noise covers most of the neighborhood,
 the spatial mean can also attenuate detail spanning several planes.
 
-With the ordinary estimate, the normal profile can filter a 2× binned volume
-first. This supplies scales of two voxels and above to reduce noise
-correlated beyond the search window. Each binning step requires at least
+With the ordinary estimate or a positive ``sigma``, the normal profile can
+filter a 2× binned volume first. This supplies scales of two voxels and above
+to reduce noise correlated beyond the search window. Each binning step requires at least
 32 voxels per input axis. The resulting volume must fit both stage cubes
 and have at least 256 disjoint 4 × 4 blocks per plane. For square planes
 this requires an input width of at least 128 voxels for the first step
 and 256 voxels in the original volume to reach the 4× binned plane.
+A binned level with constant values is skipped.
 
 At full resolution the filter omits a coarse correction if the fine
 estimate spans more than half the working range within a bin and the
@@ -165,16 +166,28 @@ The pore study used 64-plane slabs from two objects, an iron nail and
 a concrete sample. These slabs were too shallow to exercise column
 correction. At similar noise levels in uniform regions, small pores
 looked less distinct with reduced strength at default detail than with
-a supplied white-noise sigma. The study does not establish a general
-setting for pore recovery.
+a supplied white-noise sigma, which then filtered a single scale.
+The study does not establish a general setting for pore recovery.
 
 With ``detail=1``, you can try ``strength=0.95`` alongside the default
 ``strength=1``. Compare the same pores and a uniform region in both
 results with the original volume.
 
 Use a positive ``sigma`` when you know the SD of white noise in input units.
-This skips the binned levels and requires ``strength=1``. Detail can
-still scale the supplied SD.
+It requires ``strength=1``. The smoother filter uses the same binned levels
+and search widths as automatic estimation. Each binned level takes the SD of
+the level above over √8, which holds only for independent noise with equal
+variance in every voxel. Detail can still scale the supplied SD.
+
+A ``sigma`` above the real noise can fade small features. Compare a few pores
+or inclusions with the original volume before you raise it.
+
+Versions up to 0.15.0 filtered a supplied ``sigma`` at a single scale with an
+11-voxel search. On volumes large enough for a binned level, Python and
+the GUI cannot repeat such a run. Install the version named in its run
+information, or in Rust set ``Bm4dAdaptation::binned_levels`` to 0.
+The modified profile, smaller volumes and ``detail=1`` give the same result
+as before.
 
 **Detail.** The default (``detail=0``) uses the full noise model. Raise
 ``detail`` if fine structures look too smooth and more grain is acceptable. At
@@ -182,6 +195,9 @@ still scale the supplied SD.
 It uses 90% of the strength-scaled noise SD or, if you supply a positive
 ``sigma``, 90% of that value. For example, with ``sigma=10`` the smoother
 filter uses 10 and the finer filter uses 9.
+
+With a positive ``sigma``, the finer filter works at a single scale, and
+raising ``detail`` is slower than the default.
 
 With the ordinary automatic estimate, both filters keep relative plane levels
 and use the binned guide to locate noisy columns. The smoother filter spares
@@ -231,17 +247,20 @@ With RAM including file cache limited to 384 MiB, the same run took
 precision and thread count.
 
 If you know the noise standard deviation, a positive ``sigma`` in input
-units skips the noise fields, column detection and binned levels. This
-reduces memory use but changes how BM4D treats spatially varying noise.
+units skips the noise fields and column detection. This changes how BM4D
+treats spatially varying noise. The binned levels still need their RAM.
 
 Each Python output file needs four bytes per voxel for float32 or eight
 for float64, in addition to the source. Without a mapped destination the
 full output is allocated in RAM. The GUI also uses temporary files for
 input and processing results. See :doc:`gui` for disk requirements.
 
-A level with a binned guide searches 7 voxels wide unless
-``search_window`` is given. The output defaults to float32. Automatic intensity
-normalization uses the 1st and 99th percentiles. If they coincide or the
+By default the search is 7 voxels wide on each level that builds a binned
+guide and 11 wide on the last level. The finer filter of a positive ``sigma``
+builds no guide and uses 11. A given ``search_window`` applies to both filters
+on every level.
+
+The output defaults to float32. Automatic intensity normalization uses the 1st and 99th percentiles. If they coincide or the
 volume has 100 voxels or fewer, normalization subtracts the volume minimum
 and divides by the full intensity span. A supplied ``signal_range`` sets the
 span with zero as the origin.

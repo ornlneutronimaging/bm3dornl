@@ -138,7 +138,7 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
     } else {
         None
     };
-    // An accepted rounding estimate filters at most one level, as a supplied sigma does.
+    // An accepted rounding estimate filters at most one level.
     let adaptation = Bm4dAdaptation {
         binned_levels: if rounding.is_some() {
             0
@@ -183,12 +183,7 @@ pub(super) fn denoise_with<F: Bm3dFloat>(
         let waiting = |_: usize, _: usize| report_progress(progress, 0, total);
         let binned = bin2(noisy.view()).mapv_into(|value| value * range + origin);
         let coarser = adaptation.for_binned_level();
-        // The binned guide is not rounded data, so it always uses the ordinary estimate.
-        let guide = Bm4dConfig {
-            detail: 0.0,
-            rounded_integers: false,
-            ..*config
-        };
+        let guide = config.binned_guide();
         let coarse = denoise_with(binned.view(), &guide, coarser, Some(&waiting), stage)?;
         let coarse = coarse.mapv_into(|value| (value - origin) / range);
         columns = super::columns::ColumnMeans::estimate(
@@ -503,19 +498,21 @@ fn run_bm4d_stage_validated<F: Bm3dFloat>(
     )
 }
 
-/// Whether a 2x binned level is filtered first.
+/// Whether a 2x binned level is filtered first and contributes to the result.
 ///
-/// Requires estimated sigma, at least 32 voxels per input axis, room for the stage cubes
-/// after binning and at least 256 disjoint 4×4 blocks per output plane of the 2× binning.
+/// Requires at least 32 voxels per input axis, room for the stage cubes after binning
+/// and at least 256 disjoint 4×4 blocks per output plane of the 2× binning.
 pub(super) fn multiscale_applies<F: Bm3dFloat>(
     config: &Bm4dConfig<F>,
     adaptation: Bm4dAdaptation,
     (depth, rows, cols): (usize, usize, usize),
 ) -> bool {
+    // At full detail the guide only locates noisy columns, which a white model does not have.
+    let unused = config.sigma > F::zero() && config.detail == 1.0;
     let edge = depth.min(rows).min(cols);
     let cube = config.hard.cube_size.max(config.wiener.cube_size).max(5);
-    adaptation.binned_levels > 0
-        && config.sigma == F::zero()
+    !unused
+        && adaptation.binned_levels > 0
         && edge >= MIN_PYRAMID_EDGE
         && edge / 2 >= cube
         && (rows / 8) * (cols / 8) >= MIN_PLANE_BLOCKS
@@ -1106,6 +1103,8 @@ pub(super) fn wiener_filter_colored<F: Bm3dFloat>(
 
 #[cfg(test)]
 mod beads;
+#[cfg(test)]
+mod supplied;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2439,7 +2438,7 @@ mod tests {
             sigma: 0.1,
             ..config
         };
-        assert_eq!(windows(&known, (32, 128, 128), auto), (11, 11));
+        assert_eq!(windows(&known, (32, 128, 128), auto), (7, 7));
     }
 
     #[test]

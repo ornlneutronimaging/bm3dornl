@@ -49,7 +49,7 @@ pub(super) fn show(
         .accessible_name("Detail");
         ui.label("More detail");
     });
-    ui.small("Higher detail keeps finer features and more grain. Intermediate settings take about 2× as long as the default.");
+    ui.small("Higher detail keeps finer features and more grain. Intermediate settings take about 2× as long as the default, and more with a typed Sigma.");
     ui.label("Unchecked values use profile defaults.");
     let (base, _) = Bm4dOptions {
         profile: options.profile,
@@ -59,6 +59,7 @@ pub(super) fn show(
     sigma_field(ui, &mut options.sigma, base.sigma, invalid_sigma);
     let automatic = options.sigma.unwrap_or_default() == 0.0;
     if !automatic {
+        ui.small("A value above the real noise can fade small features. Raising Detail is slower with a typed Sigma.");
         options.strength = None;
     }
     ui.add_enabled_ui(automatic, |ui| {

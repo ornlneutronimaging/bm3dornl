@@ -126,7 +126,8 @@ gh run list --commit "${RELEASE_SHA:?set the verified release SHA}" --event push
 - Build Wheels (`build.yml`) builds the library wheels and source archive.
 - Release (`release.yml`) calls Build Wheels and publishes the Python library,
   the stable core crate and the GitHub release, whose notes are the
-  `CHANGELOG.md` section for the tag.
+  `CHANGELOG.md` section for the tag. It also builds four Conan archives with
+  `conan.yml`, checks all four and attaches them.
 - GUI Build (`gui.yml`) publishes GUI wheels to PyPI, attaches desktop assets
   to GitHub and updates the Homebrew tap for stable releases.
 
@@ -150,6 +151,27 @@ shasum -a 256 "$scratch/bm3dornl-X.Y.Z-macos-arm64.dmg"
 curl -fsSL https://bm3dornl.readthedocs.io/en/stable/ | grep -F 'X.Y.Z'
 ```
 
-If publication is partial, record exactly which artifacts landed and stop
+A failed Conan build turns the Release run red but blocks no other destination.
+List the jobs that did not pass. If they are only `Build Conan packages / ...` and
+`Attach Conan packages`, rerun them.
+
+```sh
+gh run view RUN_ID --json jobs --jq '.jobs[] | select(.conclusion != "success") | .name'
+gh run rerun RUN_ID --failed
+```
+
+The attach job checks all four archives, then uploads the ones the release lacks. It
+never replaces or deletes a release file. After a failed upload its log lists the
+archives on the release and the missing ones, and the rerun completes the set. Each
+archive works on its own, so a partial set does no harm in the meantime.
+
+If the job reports other content under an archive's name, stop for a decision. Only
+an asset whose `state` is not `uploaded` in the `gh release view` output is a broken
+upload. Delete that one after authorization and rerun.
+
+A defect in the recipe or workflow cannot be fixed under the same tag. Ship the
+archives with the next release.
+
+If publication is partial in any other way, record exactly which artifacts landed and stop
 for a recovery decision. Never move a published tag or assume a package
 version can be overwritten.

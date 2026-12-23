@@ -2,7 +2,10 @@
 
 import math
 import mmap
+import os
 import random
+import subprocess
+import sys
 import warnings
 from concurrent.futures import CancelledError
 from decimal import Decimal
@@ -111,6 +114,53 @@ def test_rounded_integers_reaches_the_memory_estimate():
         return float(re.search(r"need ([0-9.]+) GiB", message).group(1))
 
     assert needed(True) > needed(False)
+
+
+def test_memory_warning_counts_the_column_tails_of_a_blend():
+    # The last column join of a blend can hold 88 planes of 128 MiB.
+    message = bm3d_rust.bm4d_memory_warning(
+        (96, 4096, 4096), "float64", "normal", 0.5, False, 2, None, 11 << 30, 6, 1, 2, 1
+    )
+    assert "BM4D may need" in message
+
+
+def test_memory_warning_ignores_column_buffers_below_88_planes():
+    code = (
+        "from bm3dornl import bm3d_rust\n"
+        "print(bm3d_rust.bm4d_memory_warning((64, 512, 512), 'float32', 'normal',"
+        " 0.5, False, 3, None, 346 << 20, None, None, None, None))"
+    )
+    # The estimate grows with the number of workers, which is fixed per process.
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "RAYON_NUM_THREADS": "1"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == "None"
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize("sigma", [None, 0.1])
+def test_odd_blend_is_the_same_in_single_planes_and_in_one_slab(precision, sigma):
+    noisy = np.random.default_rng(33).normal(0.5, 0.1, (33, 128, 128))
+
+    def run(slab_depth):
+        return bm4d_denoise(
+            noisy,
+            sigma=sigma,
+            detail=0.5,
+            precision=precision,
+            signal_range=1.0,
+            cube_size=2,
+            step_size=2,
+            search_window=1,
+            max_matches=1,
+            slab_depth=slab_depth,
+        )
+
+    np.testing.assert_array_equal(run(1), run(33))
 
 
 def test_bm4d_one_batch_warns_with_mapped_output(monkeypatch, tmp_path):
@@ -787,6 +837,118 @@ def test_explicit_max_matches_and_threshold_are_preserved_in_high_noise():
     fixed_thresh = bm4d_denoise(noisy, threshold=2.7, **common)
     assert not np.array_equal(auto, capped)
     assert not np.array_equal(auto, fixed_thresh)
+
+
+def _bin2(v):
+    d, h, w = (n // 2 for n in v.shape)
+    return v[: 2 * d, : 2 * h, : 2 * w].reshape(d, 2, h, 2, w, 2).mean((1, 3, 5))
+
+
+def _upsample2(coarse, shape):
+    # Trilinear weights 3/4 and 1/4 between cell centers, edges replicated.
+    for axis, n in enumerate(shape):
+        i = np.arange(n)
+        last = coarse.shape[axis] - 1
+        near = np.minimum(i // 2, last)
+        far = np.where(i // 2 > last, last, np.clip(i // 2 + 2 * (i % 2) - 1, 0, last))
+        coarse = 0.75 * coarse.take(near, axis) + 0.25 * coarse.take(far, axis)
+    return coarse
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_supplied_sigma_takes_coarse_scales_from_a_binned_guide(precision):
+    shape = (33, 129, 131)
+    noisy = np.random.default_rng(239).normal(0.5, 0.05, shape)
+    noisy[:, 40:90, 50:100] += 0.3
+    noisy = noisy.astype(precision)
+    options = dict(precision=precision, signal_range=4.0, step_size=4, max_matches=1)
+    result, info = bm4d_denoise(noisy, sigma=0.05, return_info=True, **options)
+    assert info["sigma_source"] == "supplied"
+    assert info["search_window"] == "auto"
+    assert info["effective_search_window"] == 7
+
+    # Full detail filters one level at 90% of sigma. One cube per group makes the
+    # result independent of the search width.
+    fine = bm4d_denoise(noisy, sigma=0.05 / 0.9, detail=1, **options).astype(float)
+    tolerance = 1e-5 if precision == "float32" else 1e-12
+
+    def combine(sigma):
+        guide = bm4d_denoise(_bin2(noisy), sigma=sigma, **options)
+        return fine + _upsample2(guide - _bin2(fine), shape)
+
+    np.testing.assert_allclose(
+        result, combine(0.05 / np.sqrt(8)), rtol=0, atol=tolerance
+    )
+    assert np.abs(result - combine(0.05)).max() > 100 * tolerance
+
+    _, info = bm4d_denoise(
+        noisy, sigma=0.05, search_window=11, return_info=True, **options
+    )
+    assert info["effective_search_window"] == 11
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_supplied_sigma_detail_uses_the_guide_only_below_one(precision):
+    noisy = np.random.default_rng(240).normal(0.5, 0.05, (32, 128, 128))
+
+    def run(detail):
+        totals = set()
+        out = bm4d_denoise(
+            noisy,
+            sigma=0.05,
+            detail=detail,
+            precision=precision,
+            step_size=4,
+            max_matches=1,
+            progress=lambda _, total: totals.add(total),
+        )
+        return out, max(totals)
+
+    smooth, smooth_total = run(0)
+    fine, fine_total = run(1)
+    mixed, mixed_total = run(0.5)
+    assert fine_total == 2 * 8 * 32 * 32
+    assert smooth_total == fine_total + 2 * 4 * 16 * 16
+    assert mixed_total == smooth_total + fine_total
+    tolerance = 1e-6 if precision == "float32" else 1e-12
+    np.testing.assert_allclose(
+        mixed, 0.75 * smooth + 0.25 * fine, rtol=0, atol=tolerance
+    )
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_supplied_sigma_finer_filter_keeps_the_wide_search(precision):
+    noisy = np.random.default_rng(241).normal(0.5, 0.05, (32, 128, 128))
+    noisy[:, 40:90, 50:100] += 0.3
+
+    def run(detail, search_window=None):
+        return bm4d_denoise(
+            noisy,
+            sigma=0.05,
+            detail=detail,
+            precision=precision,
+            step_size=4,
+            search_window=search_window,
+            return_info=True,
+        )
+
+    smooth, info = run(0)
+    assert info["effective_search_window"] == 7
+    assert "fine_search_window" not in info
+    fine, info = run(1)
+    assert info["effective_search_window"] == 11
+    assert "fine_search_window" not in info
+    np.testing.assert_array_equal(fine, run(1, 11)[0])
+    assert not np.array_equal(fine, run(1, 7)[0])
+
+    mixed, info = run(0.5)
+    assert info["effective_search_window"] == 7
+    assert info["fine_search_window"] == 11
+    weight = np.dtype(precision).type(0.25)
+    np.testing.assert_array_equal(mixed, (1 - weight) * smooth + weight * fine)
+
+    _, info = run(0.5, 5)
+    assert (info["effective_search_window"], info["fine_search_window"]) == (5, 5)
 
 
 def test_explicit_cube_size_is_preserved_under_high_colored_noise():

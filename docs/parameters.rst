@@ -27,12 +27,14 @@ Check low-contrast structures for excessive smoothing.
        or 25% at 0.5.
        Expect most of the change above 0.5. Even strong features can fade
        inside a detected noisy column. Intermediate settings run both filters.
-       At 0.5, expect about twice the processing time of the default setting.
+       At 0.5, expect about twice the processing time of the default setting,
+       and more with a positive ``sigma``.
    * - ``sigma``
      - ``None``
      - Estimate noise, as for zero. A positive value specifies white noise
-       standard deviation in input units and skips automatic binning and
-       column detection. The finer filter uses 90% of this value.
+       standard deviation in input units, equal in every voxel, and skips
+       column detection. A value above the real noise can fade small features.
+       The finer filter uses 90% of this value.
        Below 88 planes on axis 0, even automatic estimates omit column
        detection. BM4D still runs.
    * - ``strength``
@@ -61,7 +63,9 @@ Check low-contrast structures for excessive smoothing.
        Step cannot exceed the smaller edge.
    * - ``search_window``
      - ``None``
-     - Odd edge 11, reduced to 7 on levels with a binned guide.
+     - Odd edge 11, reduced to 7 on levels that build a binned guide. The finer
+       filter of a positive ``sigma`` builds none. A given width applies to both
+       filters on every level.
    * - ``max_matches``, ``threshold``
      - Both ``None``
      - Normal starts at 16 and 32 matches and multiplier 2.7. At normalized

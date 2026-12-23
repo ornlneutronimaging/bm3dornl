@@ -147,7 +147,7 @@ impl<F: Bm3dFloat> Bm4dStageParams<F> {
 /// Settings for both BM4D stages.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bm4dConfig<F: Bm3dFloat> {
-    /// Noise standard deviation in input units. Zero selects automatic estimation.
+    /// White-noise standard deviation in input units. Zero selects automatic estimation.
     pub sigma: F,
     /// Positive multiplier for estimated noise standard deviations.
     pub strength: F,
@@ -220,16 +220,49 @@ impl<F: Bm3dFloat> Bm4dConfig<F> {
         {
             adapted.wiener.cube_size = 5;
         }
-        if policy.narrow_search && reference::multiscale_applies(self, policy, (depth, rows, cols))
-        {
-            for stage in [&mut adapted.hard, &mut adapted.wiener] {
-                stage.search_window = stage.search_window.min(FINE_SEARCH_WINDOW);
-            }
-        }
+        [adapted.hard.search_window, adapted.wiener.search_window] =
+            self.search_windows(policy, [depth, rows, cols]);
         adapted
     }
 
-    /// Count the binned levels supported by the shape and noise policy.
+    /// Search window edges of the hard-threshold and Wiener stages for a volume of this shape.
+    pub(super) fn search_windows(
+        &self,
+        adaptation: Bm4dAdaptation,
+        shape: [usize; 3],
+    ) -> [usize; 2] {
+        let narrow = adaptation.narrow_search
+            && reference::multiscale_applies(self, adaptation, shape.into());
+        [self.hard.search_window, self.wiener.search_window].map(|window| {
+            if narrow {
+                window.min(FINE_SEARCH_WINDOW)
+            } else {
+                window
+            }
+        })
+    }
+
+    /// Settings for filtering the 2x binned volume in input units.
+    pub(super) fn binned_guide(&self) -> Self {
+        // A mean of eight voxels divides the SD of white noise with equal variance by √8.
+        let binned = self.sigma / F::from_f64_c(8.0_f64.sqrt());
+        Self {
+            detail: 0.0,
+            // A supplied SD that underflowed to zero would select automatic estimation.
+            sigma: if binned > F::zero() {
+                binned
+            } else {
+                self.sigma
+            },
+            // Means of rounded integers are not rounded integers.
+            rounded_integers: false,
+            ..*self
+        }
+    }
+
+    /// Largest number of binned levels a run filters for a volume of this shape.
+    ///
+    /// A run skips a level whose binned values are constant or free of estimated noise.
     pub fn binned_levels(&self, mut adaptation: Bm4dAdaptation, mut shape: [usize; 3]) -> usize {
         let mut count = 0;
         while reference::multiscale_applies(self, adaptation, shape.into()) {

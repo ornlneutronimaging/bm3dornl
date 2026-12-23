@@ -96,6 +96,15 @@ pub(super) fn max_pass_depth(depth: usize, slab: usize) -> usize {
     interior.max(start.saturating_add(slab).min(depth) - released)
 }
 
+/// Largest number of fine planes the recomposer holds for one push, released or kept.
+pub(super) fn max_joined_depth(depth: usize, slab: usize) -> usize {
+    if depth <= slab {
+        return depth;
+    }
+    // An even end keeps one plane, an odd end two.
+    (slab + 1 + slab % 2).min(depth)
+}
+
 pub(super) fn coarse_residual<F: Bm3dFloat>(
     mut coarse: ArrayViewMut3<F>,
     fine: ArrayView3<F>,
@@ -225,11 +234,21 @@ mod tests {
                 let mut recomposer =
                     Recomposer::<f32>::new(Array3::zeros((depth / 2, 1, 1)), depth, false);
                 let mut longest = slab.min(depth);
+                let (mut joined, mut kept) = (0, 0);
                 for start in (0..depth).step_by(slab) {
                     let input = Array3::zeros((slab.min(depth - start), 2, 2));
+                    joined = joined.max(kept + input.dim().0);
+                    kept += input.dim().0;
                     if let Some((range, _)) = recomposer.push(input) {
                         longest = longest.max(range.len());
+                        kept -= range.len();
                     }
+                    assert_eq!(kept, recomposer.held.as_ref().map_or(0, |h| h.dim().0));
+                }
+                assert_eq!(kept, 0);
+                assert!(joined <= max_joined_depth(depth, slab));
+                if depth >= 4 * slab {
+                    assert_eq!(joined, max_joined_depth(depth, slab));
                 }
                 assert_eq!(
                     max_pass_depth(depth, slab),

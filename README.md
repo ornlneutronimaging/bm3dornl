@@ -41,7 +41,7 @@ How to install
 For the standalone GUI, download an asset from
 [Releases](https://github.com/ornlneutronimaging/bm3dornl/releases).
 See the [installation guide](https://bm3dornl.readthedocs.io/en/latest/installation.html)
-for unsigned app warnings. Use pip for Python packages and
+for security warnings. Use pip for Python packages and
 [Pixi](https://prefix.dev) for a clone.
 
 Do not run `pip install -e .` in a clone. It is unsupported. `pixi run build`
@@ -85,12 +85,15 @@ or use `brew install --cask ornlneutronimaging/bm3dornl/bm3dornl`.
 The [cask](https://github.com/ornlneutronimaging/homebrew-bm3dornl/blob/main/Casks/bm3dornl.rb)
 removes quarantine attributes from the app.
 
-Both platforms ship unsigned builds. If the release shows a SHA-256 digest,
-compare it with your download and stop if they differ. Only proceed for a trusted download
-if your policy permits it. For SmartScreen, choose **More info → Run anyway**
+The Windows builds are unsigned, and the macOS app has no Apple Developer ID
+signature. If the release shows a SHA-256 digest, compare it with your download
+and stop if they differ. Only proceed for a trusted download if your policy
+permits it. For SmartScreen, choose **More info → Run anyway**
 if offered. For an unverified Mac developer, try opening the app first,
 then use **System Settings → Privacy & Security → Open Anyway**.
 If blocked by policy or warned about malware or damage, stop and contact IT.
+Disk images up to 0.15.0 can report damage because their app signature is
+incomplete. Use a later one.
 
 Usage
 -----

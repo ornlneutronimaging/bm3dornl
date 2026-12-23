@@ -5,6 +5,111 @@ Use the C ABI for standard streak removal, multiscale streak removal and
 generic image denoising. BM4D is a prototype whose settings may change.
 It is outside this interface. The library has no Python or GUI runtime dependency.
 
+Install with Conan
+------------------
+
+From release 0.16.0 on, the `releases page
+<https://github.com/ornlneutronimaging/bm3dornl/releases>`_ has one Conan 2 archive
+per system. It holds the shared and the static library, so you need no Rust and no
+clone. Download only the archive for your system.
+
+=============================================== ======================================
+Archive                                         Tested with
+=============================================== ======================================
+``bm3dornl-<version>-conan-linux-x86_64.tgz``   GCC 11, 14 and 15, Clang 22
+``bm3dornl-<version>-conan-macos-arm64.tgz``    Apple Clang 21, Clang 23, GCC 16
+``bm3dornl-<version>-conan-windows-x64.tgz``    Visual Studio 2026, ``/MD`` and ``/MDd``
+``bm3dornl-<version>-conan-windows-arm64.tgz``  Visual Studio 2026, ``/MD`` and ``/MDd``
+=============================================== ======================================
+
+On Linux the newest glibc symbol in the shared library is 2.28, and programs using
+the shared and the static library ran in a manylinux_2_28 container. Conan cannot
+detect an older glibc: the install succeeds, and linking or starting your program may
+fail. Conan refuses the archive on musl systems such as Alpine, and where ``ldd`` does
+not identify glibc. On a glibc system without ``ldd``, set ``tools.gnu:host_triplet``,
+for example to ``x86_64-linux-gnu``. When you cross-build for musl, name it there or in
+``os.libc``, because Conan cannot see it otherwise. The macOS archive targets macOS 11. On Windows, Conan accepts
+Visual Studio 2017 and newer, but only 2026 has been tested.
+
+You need these tools:
+
+* Conan 2.35.0, the tested version. Conan does not promise that other versions
+  can read an archive, although 2.4.1 and 2.36.0 did.
+* A C++ compiler with Make: GCC or Clang on Linux, or the Xcode command line
+  tools on macOS. On Windows install Visual Studio with the C++ workload.
+* CMake 3.23 or newer for the presets. Visual Studio 2026 needs CMake 4.2 or newer.
+
+**1. Check the download.** Compare the archive's SHA-256 with the value the releases
+page shows for that file, and restore it only if they match. Use ``sha256sum``
+on Linux, ``shasum -a 256`` on macOS or ``Get-FileHash`` in PowerShell.
+
+**2. Choose the linkage.** Put this ``conanfile.txt`` beside your
+``CMakeLists.txt``. Set ``shared`` to ``False`` for the static library. Version 0.16.0
+is an example here and below.
+
+.. code-block:: ini
+
+    [requires]
+    bm3dornl/0.16.0
+
+    [options]
+    bm3dornl/*:shared=True
+
+    [generators]
+    CMakeToolchain
+
+    [layout]
+    cmake_layout
+
+**3. Link the target** in ``CMakeLists.txt``.
+
+.. code-block:: cmake
+
+    cmake_minimum_required(VERSION 3.23)
+    project(my_program LANGUAGES CXX)
+    add_executable(my_program main.cpp)
+    find_package(bm3dornl CONFIG REQUIRED)
+    target_link_libraries(my_program PRIVATE bm3dornl::bm3dornl)
+
+**4. Restore, install and build.** Skip ``conan profile detect`` if you already
+have a default profile.
+
+.. code-block:: bash
+
+    pip install conan==2.35.0
+    conan profile detect
+    conan cache restore bm3dornl-0.16.0-conan-linux-x86_64.tgz
+    conan install . --no-remote
+    cmake --preset conan-release
+    cmake --build --preset conan-release
+
+``--no-remote`` keeps the install offline, so check and restore the archive of each
+new version before you change ``conanfile.txt`` to it.
+
+Your cache can hold several builds of one version. ``conan install`` prints the one it
+uses as ``bm3dornl/0.16.0#<recipe revision>:<package id>#<package revision>``. Compare
+both revisions with those that ``conan cache restore`` printed. If the recipe revision
+differs, pin the restored one in ``[requires]`` as ``bm3dornl/0.16.0#<recipe revision>``.
+If only the package revision differs, Conan uses another build of the same recipe and
+sources, and pinning cannot choose between them.
+
+For a debug build add ``-s build_type=Debug`` to ``conan install`` and use the
+``conan-debug`` presets. After changing the version or the linkage, delete the
+``build`` folder and start again from ``conan install``.
+
+With Visual Studio the configure preset is ``conan-default``. Use the dynamic
+runtime (``/MD`` or ``/MDd``). Windows looks for the DLL beside the program, so
+copy it there when you link the shared library:
+
+.. code-block:: cmake
+
+    add_custom_command(TARGET my_program POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:bm3dornl::bm3dornl> $<TARGET_FILE_DIR:my_program>)
+
+If Conan reports a missing or invalid binary, the archive does not cover your
+settings. Build from source instead.
+
 Build and link
 --------------
 
@@ -25,7 +130,8 @@ run them inside ``pixi shell``.
     ctest --test-dir example -C Release --output-on-failure
 
 The shared library is the default. For static linking add
-``-DBUILD_SHARED_LIBS=OFF`` to the first command and use a separate prefix.
+``-DBUILD_SHARED_LIBS=OFF`` to the first command. Use fresh ``build`` and
+``example`` folders and a separate prefix.
 In your own project link the imported target. Deploy the shared library
 with your executable, placing the DLL beside it on Windows.
 
@@ -34,11 +140,14 @@ with your executable, placing the DLL beside it on Windows.
     find_package(bm3dornl CONFIG REQUIRED)
     target_link_libraries(my_program PRIVATE bm3dornl::bm3dornl)
 
-With Conan 2, configure a native profile and run ``conan create .`` from
-the repository root. Add ``-o "&:shared=False"`` for the static library.
-The recipe uses the workspace version, builds in the local cache and runs
-the same consumer. Use the CMakeToolchain generator and the installed
-package configuration.
+To build the Conan package yourself you need the tools above and Conan 2.35.0.
+From the repository root run ``conan create . --no-remote`` with a native profile.
+Add ``-o "&:shared=False"`` for the static library. The recipe uses the workspace
+version, builds in the local cache and runs the same consumer.
+
+Both kinds of package install license texts in ``share/licenses/bm3dornl``. They
+cover the crates in ``Cargo.lock`` and the standard library of the Rust release that
+builds the archives, so a build with another Rust release may differ.
 
 A single sinogram
 -----------------
