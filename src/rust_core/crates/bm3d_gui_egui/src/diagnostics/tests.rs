@@ -412,6 +412,7 @@ fn panic_process() {
     };
     app.bm3d_params.auto_sigma = false;
     app.bm3d_params.sigma_random = 0.125;
+    app.bm3d_params.sigma_units = crate::ui::SigmaUnits::Fraction;
     app.start_processing(None, true);
     app.processing_manager.cancel();
     app.bm3d_params.volumetric = true;

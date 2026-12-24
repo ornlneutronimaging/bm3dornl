@@ -149,22 +149,6 @@ pub(super) fn show(
     }
 }
 
-fn parse_sigma(text: &str) -> Option<f64> {
-    let text = text.replace(char::is_whitespace, "").replace('−', "-");
-    let value = text.parse::<f32>().ok()?;
-    if !value.is_finite() || value < 0.0 {
-        return None;
-    }
-    // Underflow must not turn a nonzero entry into automatic estimation.
-    if value == 0.0 {
-        let mantissa = text.split(['e', 'E']).next()?;
-        if mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')) {
-            return None;
-        }
-    }
-    Some(f64::from(value))
-}
-
 fn sigma_field(ui: &mut egui::Ui, sigma: &mut Option<f32>, default: f32, invalid: &mut bool) {
     let hint = "Noise SD in input units. Zero estimates noise.";
     ui.horizontal(|ui| {
@@ -175,27 +159,15 @@ fn sigma_field(ui: &mut egui::Ui, sigma: &mut Option<f32>, default: f32, invalid
             *invalid = false;
         }
         if let Some(number) = sigma {
-            let rejected = std::cell::Cell::new(None);
-            let response = ui
-                .add(
-                    egui::DragValue::new(number)
-                        .range(0.0..=f32::MAX)
-                        .speed(0.001)
-                        .update_while_editing(false)
-                        .custom_formatter(|v, _| format!("{:?}", v as f32))
-                        .custom_parser(|text| {
-                            let parsed = parse_sigma(text);
-                            rejected.set(Some(parsed.is_none()));
-                            parsed
-                        }),
-                )
-                .labelled_by(label.id)
-                .on_hover_text(hint);
-            if let Some(error) = rejected.get() {
-                *invalid = error;
-            } else if response.changed() || response.gained_focus() {
-                *invalid = false;
-            }
+            super::sigma::editor(
+                ui,
+                number,
+                super::sigma::SMALLEST..=f32::MAX,
+                0.001,
+                invalid,
+            )
+            .labelled_by(label.id)
+            .on_hover_text(hint);
         }
     });
 }

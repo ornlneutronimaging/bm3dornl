@@ -143,6 +143,9 @@ fn process(
     {
         progress!("Rounded integer data not applied: {reason}");
     }
+    for note in result.slice_counts.notes() {
+        progress!("{note}");
+    }
     stop(cancel)?;
     progress!("Writing {}", plan.output.display());
     let export = ExportJob::start(request, original, Some(result));

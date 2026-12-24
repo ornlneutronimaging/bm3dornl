@@ -82,6 +82,7 @@ pub struct Volume3D {
     pub(crate) input_ids: Arc<[super::FileId]>,
     pub inputs: Arc<[std::path::PathBuf]>,
     pub(crate) run_info: Option<serde_json::Value>,
+    pub(crate) slice_counts: Arc<crate::processing::SliceCounts>,
     intensity_span: Option<f64>,
     pub(crate) first_nonfinite: Option<[usize; 3]>,
     /// Current axis mapping
@@ -108,6 +109,7 @@ impl Volume3D {
             input_ids: Arc::default(),
             inputs: Arc::default(),
             run_info: None,
+            slice_counts: Arc::default(),
             intensity_span: None,
             first_nonfinite: None,
             axis_mapping: AxisMapping::default(),
@@ -137,6 +139,21 @@ impl Volume3D {
     /// Maximum minus minimum over finite input voxels, when available.
     pub fn intensity_span(&self) -> Option<f64> {
         self.intensity_span
+    }
+
+    /// Position of this crop along `axis` in the volume it was cut from.
+    pub fn first_slice(&self, axis: usize) -> usize {
+        self.offset[axis]
+    }
+
+    /// Index along `axis` of the first nonfinite input voxel, when it lies in this crop.
+    pub fn first_nonfinite_slice(&self, axis: usize) -> Option<usize> {
+        let position = self.first_nonfinite?;
+        (0..3)
+            .all(|a| {
+                (self.offset[a]..self.offset[a] + self.original_shape[a]).contains(&position[a])
+            })
+            .then(|| position[axis] - self.offset[axis])
     }
 
     /// Get the original shape [D0, D1, D2].
