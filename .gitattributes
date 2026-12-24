@@ -5,4 +5,5 @@ pixi.lock merge=binary linguist-language=YAML linguist-generated=true -diff
 *.ipynb linguist-vendored
 
 # Downloads are checked against these bytes.
+LICENSE text eol=lf
 THIRD-PARTY-NOTICES.txt text eol=lf

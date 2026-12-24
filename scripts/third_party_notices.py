@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Write the license texts of the third-party code linked into each download.
+"""Write the license texts of the third-party code in the C library, wheels and GUI.
 
-The active toolchain must be the one that builds the downloads, with its rust-src component.
+The active toolchain must be the one that builds them, with its rust-src component.
 """
 
 import argparse
@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import tomllib
 import zipfile
 from collections import defaultdict
@@ -93,6 +94,7 @@ def shipped_texts(root):
         path
         for path in paths
         if path.suffix not in SOURCE_CODE | FONTS
+        and path.name != "egui-icons.txt"  # how to rebuild the font
         and (
             LICENSE_FILE.match(path.name)
             or path.parent.name == "LICENSES"
@@ -209,13 +211,13 @@ def render(package, locked, standard):
         *(f"  {label}" for label, _, _ in standard),
     ]
     for (text, note), crates in users.items():
-        out += ["", "=" * 80, "Applies to: " + ", ".join(crates)]
+        out += ["", "=" * 80, "Applies to: " + ", ".join(dict.fromkeys(crates))]
         out += [*([note] if note else []), "=" * 80, "", text]
     return "\n".join(out) + "\n"
 
 
 def documents():
-    """Return {package: (text, crate count)} for every download.
+    """Return {package: (text, crate count)}.
 
     Raises
     ------
@@ -233,7 +235,7 @@ def documents():
             problems.append(f"{package}:\n{error}")
             continue
         unused -= {crate for _, crate, _ in locked}
-        count = len(locked) + len(standard) - 1
+        count = len({crate for _, crate, _ in [*locked, *standard]}) - 1
         result[package] = render(package, locked, standard), count
     if problems:
         raise ValueError("\n".join(problems) + f"\nSee {SUPPLIED / 'sources.toml'}")
@@ -242,21 +244,29 @@ def documents():
     return result
 
 
+def members(path, stem):
+    """Return the contents of the files with this name, without suffix, in an archive."""
+    if path.endswith(".tar.gz"):
+        with tarfile.open(path) as archive:
+            files = [m for m in archive if m.isfile() and Path(m.name).stem == stem]
+            return [archive.extractfile(m).read() for m in files]
+    with zipfile.ZipFile(path) as archive:
+        return [archive.read(n) for n in archive.namelist() if Path(n).stem == stem]
+
+
 def check_archives(package, paths):
-    """Check that each wheel or zip file holds the notices of the package.
+    """Check that each archive holds the project license and the notices of the package.
 
     Raises
     ------
     ValueError
-        If one lacks the file or holds another version of it.
+        If one lacks a file or holds another version of it.
     """
-    expected = notices_file(package).read_bytes()
     for path in paths:
-        with zipfile.ZipFile(path) as archive:
-            names = [n for n in archive.namelist() if n.endswith(notices_file("").name)]
-            if [archive.read(name) for name in names] != [expected]:
-                raise ValueError(f"{path}: does not hold the notices of {package}")
-        print(f"{path}: {names[0]}")
+        for source in (ROOT / "LICENSE", notices_file(package)):
+            if set(members(path, source.stem)) != {source.read_bytes()}:
+                raise ValueError(f"{path}: does not hold {source.name} for {package}")
+        print(f"{path}: ok")
 
 
 def main():
@@ -266,7 +276,7 @@ def main():
         "--archives",
         nargs="+",
         metavar=("PACKAGE", "ARCHIVE"),
-        help="check that built wheels or zips hold the notices of the package",
+        help="check that built archives hold the project license and the notices",
     )
     args = parser.parse_args()
     try:

@@ -119,10 +119,15 @@ Python tests live under `tests/`.
 
 After a change to `Cargo.lock`, run `python scripts/third_party_notices.py` with the
 Rust release named in the notices files. It needs a rustup toolchain with `rust-src`.
-It rewrites the notices of every download and fails when a library or font has no
-license text. For such a library, copy the license file from its own repository at the
-matching version into `resources/licenses` and record the source in `sources.toml`.
-Do not write or guess a copyright line.
+It rewrites the notices of the C library, the Python packages and the GUI. It fails for
+a crate without any license file and for a font folder without any text. For such a
+crate, copy the license file from its own repository at the matching version into
+`resources/licenses` and record the source in `sources.toml`. Do not write or guess a
+copyright line.
+
+The script cannot tell whether a text is the right one, or whether a source file states
+further terms. Review the changes in the notices files, and search the sources of new
+crates for license headers.
 
 ## Submitting Changes
 

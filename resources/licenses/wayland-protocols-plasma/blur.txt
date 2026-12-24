@@ -1,4 +1,4 @@
-plasma-wayland-protocols/src/protocols/blur.xml
+plasma-wayland-protocols/src/protocols/blur.xml, used by winit
 
 SPDX-FileCopyrightText: 2015 Martin Gräßlin
 SPDX-FileCopyrightText: 2015 Marco Martin

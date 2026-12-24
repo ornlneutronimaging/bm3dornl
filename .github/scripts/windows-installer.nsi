@@ -65,6 +65,13 @@ FunctionEnd
     Abort
 !macroend
 
+!macro WriteText name source
+    File "/oname=${name}" "${source}"
+    ${If} ${Errors}
+        !insertmacro StopWith "Could not write ${name}. Close the file and retry."
+    ${EndIf}
+!macroend
+
 !macro RemoveText name
     ${If} ${FileExists} "$INSTDIR\${name}"
         Delete "$INSTDIR\${name}"
@@ -122,10 +129,12 @@ Section
     ${If} ${Errors}
         !insertmacro StopWith "Could not write the uninstaller to $INSTDIR."
     ${EndIf}
+    SetOverwrite try
+    !insertmacro WriteText "LICENSE.txt" "LICENSE"
+    !insertmacro WriteText "THIRD-PARTY-NOTICES.txt" "src\rust_core\crates\bm3d_gui_egui\THIRD-PARTY-NOTICES.txt"
+    !insertmacro WriteText "NSIS-LICENSE.txt" "${NSISDIR}\COPYING"
+    SetOverwrite on
     File /oname=bm3dornl.exe "bm3dornl-gui.exe"
-    File /oname=LICENSE.txt "LICENSE"
-    File "src\rust_core\crates\bm3d_gui_egui\THIRD-PARTY-NOTICES.txt"
-    File /oname=NSIS-LICENSE.txt "${NSISDIR}\COPYING"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
     ${If} ${Errors}
         !insertmacro StopWith "Could not record the installed version."

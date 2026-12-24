@@ -155,3 +155,50 @@ source = "https://github.com/troydhanson/uthash/tree/v2.3.0"
 crates = ["wayland-protocols-plasma 0.3.10"]
 files = ["wayland-protocols-plasma/blur.txt"]
 source = "https://crates.io/crates/wayland-protocols-plasma/0.3.10"
+
+# Terms and holders that these crates state only in their source files. For the Wayland crates
+# these are the protocols found in the Linux program.
+[[text]]
+crates = ["cursor-icon 1.2.0"]
+files = ["cursor-icon/lib.txt"]
+source = "https://crates.io/crates/cursor-icon/1.2.0"
+
+[[text]]
+crates = ["winit 0.30.13"]
+files = ["winit/keyboard.txt"]
+source = "https://crates.io/crates/winit/0.30.13"
+
+[[text]]
+crates = ["wayland-client 0.31.12"]
+files = ["wayland-protocols/wayland-client.txt"]
+source = "https://crates.io/crates/wayland-client/0.31.12"
+
+[[text]]
+crates = ["wayland-protocols 0.32.10"]
+files = ["wayland-protocols/wayland-protocols.txt"]
+source = "https://crates.io/crates/wayland-protocols/0.32.10"
+
+[[text]]
+crates = ["wayland-protocols-wlr 0.3.10"]
+files = ["wayland-protocols/wayland-protocols-wlr.txt"]
+source = "https://crates.io/crates/wayland-protocols-wlr/0.3.10"
+
+[[text]]
+crates = ["harfrust 0.12.0"]
+files = ["harfrust/unicode_emoji_table.txt"]
+source = "https://crates.io/crates/harfrust/0.12.0"
+
+[[text]]
+crates = ["sctk-adwaita 0.10.1"]
+files = ["sctk-adwaita/lib.txt"]
+source = "https://crates.io/crates/sctk-adwaita/0.10.1"
+
+[[text]]
+crates = ["harfrust 0.12.0"]
+files = ["spdx/Unicode-3.0.txt"]
+source = "https://github.com/spdx/license-list-data/tree/v3.29.0/text"
+
+[[text]]
+crates = ["sctk-adwaita 0.10.1"]
+files = ["spdx/MPL-2.0.txt"]
+source = "https://github.com/spdx/license-list-data/tree/v3.29.0/text"

@@ -210,7 +210,7 @@ jobs:
           path: src/rust_core/crates/bm3d_gui_egui/dist/*.whl
 
   check-downloads:
-    name: Check the notices in the GUI wheels and zips
+    name: Check the licenses in the GUI wheels and zips
     needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
