@@ -5,10 +5,11 @@ Choose BM4D or slice-wise Generic mode to reduce random noise in a reconstructed
 volume. BM3D matches patches within each 2D plane. Slices are filtered independently, so
 the choice of plane determines which neighbouring voxels contribute.
 
-For Generic BM3D, Python normalizes a 3D input by the range of the whole volume, while the GUI
-normalizes each processing slice by its own range. The GUI's **≤** hint
-multiplies sigma by the volume range, giving an upper bound on the sigma
-applied to any slice in data units.
+For Generic BM3D, Python takes sigma as a fraction of the range of the whole
+volume. The GUI takes it in data units by default and applies the same level
+to every slice whose range suits it. Its **Fraction of slice range** option
+scales with the range of each slice instead. The **≤** hint then multiplies
+sigma by the volume range, giving an upper bound in data units for any slice.
 
 Slice-wise BM3D in Python
 -------------------------
@@ -295,8 +296,9 @@ Slice-wise BM3D in the GUI
    filters XZ planes and axis 2 filters YZ planes. The display axis controls
    which plane you inspect.
 3. Clear **Auto** and enter a manual **Sigma**. Auto estimates streak noise.
-   Divide the measured noise standard deviation by the range of a representative
-   processing slice. The same setting corresponds to fewer data units on
-   narrower-range slices.
+   With **Data units** selected, enter the noise standard deviation as
+   measured in the original data. Do not divide it by the range. Eligible
+   slices are filtered at that level and the others are copied. See
+   :doc:`gui` for the limits.
 4. Click **Process**. Inspect the **Difference** panel for sample structures
    removed by the filter. If edges appear there, lower sigma and compare again.

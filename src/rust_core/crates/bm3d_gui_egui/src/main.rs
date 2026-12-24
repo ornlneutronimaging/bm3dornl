@@ -162,6 +162,13 @@ fn is_tiff(path: &std::path::Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
 }
 
+/// Warn under a result about slices that its sigma left unfiltered.
+pub(crate) fn unfiltered_slices_notes(ui: &mut egui::Ui, result: &Volume3D, prefix: &str) {
+    for note in result.slice_counts.notes() {
+        ui.colored_label(ui::colors::warning(ui), format!("⚠ {prefix}{note}"));
+    }
+}
+
 /// Warn under a result whose requested rounding estimate was not applied.
 pub(crate) fn rounding_fallback_note(ui: &mut egui::Ui, info: &serde_json::Value) {
     if let Some(reason) = info["rounding_fallback"].as_str() {
@@ -550,7 +557,7 @@ impl App {
                 && message.starts_with("normalized sigma")
             {
                 "Sigma is too large for the signal range. Reduce Sigma in Expert mode."
-            } else if self.bm3d_params.volumetric && message.contains("finite") {
+            } else if message.contains("finite") {
                 "Check the input for NaN, infinity or extreme values."
             } else if self.bm3d_params.volumetric {
                 "Check the volume dimensions and Expert mode settings, then retry."
@@ -642,20 +649,8 @@ impl App {
                     .start_bm4d(vol.clone(), self.bm3d_params.volume_options);
                 return;
             }
-            let raw_data = vol.clone();
-            let mode = self.bm3d_params.mode;
-            let config = self.bm3d_params.to_multiscale_config();
-            let use_multiscale = self.bm3d_params.uses_multiscale();
-
-            let processing_axis = self.bm3d_params.processing_axis;
-
-            self.processing_manager.start_processing(
-                raw_data,
-                mode,
-                config,
-                use_multiscale,
-                processing_axis,
-            );
+            self.processing_manager
+                .start_processing(vol.clone(), self.bm3d_params.plane_filter());
         }
     }
 
@@ -790,6 +785,13 @@ impl App {
                     ui.colored_label(colors::error(ui), "Processing failed");
                 }
                 _ => {}
+            }
+            if let Some(result) = &self.processed_volume {
+                let prefix = match self.processing_manager.state() {
+                    ProcessingState::Completed => "",
+                    _ => "Last result · ",
+                };
+                unfiltered_slices_notes(ui, result, prefix);
             }
             let error = self.bm3d_params.validation_error(self.volume.as_ref());
             let can_process = error.is_none() && self.can_start_job();

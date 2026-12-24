@@ -113,6 +113,56 @@ fn a_closed_reader_does_not_interrupt_filtering_or_change_exit_status() {
     assert_eq!(closed(command(dir).arg("--batch")), Some(2));
 }
 
+#[test]
+fn unfiltered_slices_are_explained_in_the_batch_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = dir.join("input.tif");
+    let mut pages =
+        tiff::encoder::TiffEncoder::new(std::fs::File::create(&input).unwrap()).unwrap();
+    for range in [4000.0, 4e9, 60000.0, 5000.0, 0.0f32] {
+        let page: Vec<_> = (0..96)
+            .map(|i| range * (i * 7 % 11) as f32 / 10.0)
+            .collect();
+        pages
+            .write_image::<tiff::encoder::colortype::Gray32Float>(12, 8, &page)
+            .unwrap();
+    }
+    drop(pages);
+    let large = "2 slices left unfiltered: sigma is more than half their gray range. Lower sigma to filter them.";
+    let small =
+        "1 slice left unfiltered: sigma is too small for its gray range. Raise sigma to filter it.";
+    for (method, last) in [
+        ("generic", small.to_owned()),
+        (
+            "streak",
+            format!("{small} Streaks in these slices were not removed."),
+        ),
+    ] {
+        let settings = dir.join("settings.toml");
+        std::fs::write(
+            &settings,
+            format!("version=1\nmethod='{method}'\nprocessing_axis=0\ndetector='as-is'\n[plane]\nauto_sigma=false\nsigma_data=3000\n"),
+        )
+        .unwrap();
+        let run = command(dir)
+            .arg("--batch")
+            .arg(&settings)
+            .arg("--output")
+            .arg(dir.join(method))
+            .arg(&input)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let notes: Vec<_> = stdout
+            .lines()
+            .filter(|l| l.contains("unfiltered"))
+            .collect();
+        assert_eq!(notes, [large, &last], "{stdout}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn dry_run_skips_the_output_write_check() {

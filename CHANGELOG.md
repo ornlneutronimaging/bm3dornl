@@ -11,6 +11,16 @@
   their license texts, in `THIRD-PARTY-NOTICES.txt`: Python and GUI wheels, the
   macOS app, the Windows zip and installer, and the C library. The GUI wheels and
   the macOS app also carry the bm3dornl license.
+- Type the noise standard deviation in the units of your data for the GUI's
+  **Generic** and **Streak** methods (#193). Entering 3000 filters each
+  eligible slice at 3000, whatever its gray range. A slice is copied, and a
+  note says why, when sigma is more than half its range or at most one
+  millionth of it. NaN or infinite values stop the run. **Fraction of slice
+  range** stays available in the units menu.
+- Settings store the value as `plane.sigma_data`, also with **Auto** on when
+  Generic or Streak is saved with **Data units** selected. 0.15.0 and earlier
+  cannot read such a file. Files without the key keep their meaning and
+  results. Region crops and batch outputs record the value and its units.
 
 ### Changed
 
@@ -34,6 +44,11 @@
   sigma can select, the longest passes of a detail blend and the planes kept
   for column correction, so it can appear for smaller volumes than before.
 - Rust: `Bm4dRun` has the new public fields `fine_search_window` and `scales`.
+- A plane-method sigma outside its limits keeps the last valid value and
+  explains the limit. It no longer jumps to 0.5, and a nonzero entry no longer
+  selects the automatic estimate. Settings files with a nonzero sigma that
+  float32 rounds to 0 are refused.
+- Slice numbers in the GUI's processing errors count from 1 in the full volume.
 
 ### Fixed
 

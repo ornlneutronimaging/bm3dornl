@@ -91,6 +91,104 @@ fn strength_round_trips_with_automatic_sigma() {
 }
 
 #[test]
+fn data_sigma_round_trips_and_only_its_presence_selects_data_units() {
+    let load = |plane: &str| {
+        let settings = Settings::parse(&format!("{BASE}[plane]\n{plane}")).unwrap();
+        let text = settings.encode().unwrap();
+        let p = Settings::parse(&text).unwrap().parameters();
+        let saved = Settings::capture(&p, Detector::AsIs, None);
+        assert_eq!(saved.encode().unwrap(), text);
+        (p, text)
+    };
+    for sigma in ["3000", "3000.0", "3e3"] {
+        let (p, text) = load(&format!("auto_sigma = false\nsigma_data = {sigma}"));
+        assert_eq!(p.data_sigma(), Some(3000.0));
+        assert!(text.contains("sigma_data = 3000.0"));
+    }
+    let (p, text) = load("auto_sigma = false\nsigma_random = 0.05");
+    assert_eq!(p.sigma_units, SigmaUnits::Fraction);
+    assert_eq!(p.data_sigma(), None);
+    assert_eq!(p.to_config().sigma_random, 0.05);
+    assert!(!text.contains("sigma_data"));
+    let (p, _) = load("auto_sigma = false\nsigma_random = 0.05\nsigma_data = 0");
+    assert_eq!(p.sigma_units, SigmaUnits::Data);
+    assert_eq!(p.to_config().sigma_random, 0.0);
+    for plane in ["", "auto_sigma = false"] {
+        let (p, text) = load(plane);
+        assert_eq!(p.data_sigma(), None);
+        assert_eq!(p.to_config().sigma_random, 0.0);
+        assert!(!text.contains("sigma_data"));
+    }
+}
+
+#[test]
+fn a_missing_data_key_always_means_the_fraction() {
+    for plane in [
+        "",
+        "auto_sigma = false",
+        "auto_sigma = false\nsigma_random = 0.0",
+        "auto_sigma = true\nsigma_random = 0.05",
+        "auto_sigma = false\nsigma_random = 1e-7",
+    ] {
+        let settings = Settings::parse(&format!("{BASE}[plane]\n{plane}")).unwrap();
+        let p = settings.parameters();
+        assert_eq!(p.sigma_units, SigmaUnits::Fraction, "{plane}");
+        assert_eq!(p.sigma_random, settings.plane.sigma_random);
+        let text = settings.encode().unwrap();
+        assert!(!text.contains("sigma_data"), "{text}");
+        let again = Settings::capture(&p, Detector::AsIs, None);
+        assert_eq!(again.encode().unwrap(), text);
+    }
+    let zero = Settings::parse(&format!("{BASE}[plane]\nsigma_data = 0")).unwrap();
+    assert_eq!(zero.parameters().sigma_units, SigmaUnits::Data);
+    assert!(zero.encode().unwrap().contains("sigma_data = 0.0"));
+}
+
+#[test]
+fn a_nonzero_sigma_that_rounds_to_zero_is_refused() {
+    for (section, field) in [
+        ("plane", "sigma_data"),
+        ("plane", "sigma_random"),
+        ("bm4d", "sigma"),
+    ] {
+        for value in [
+            "1e-90",
+            "-1e-90",
+            "1e-46",
+            "0.000_1e-99",
+            "1e-999",
+            "7.0064923216240854e-46",
+            "-7.0064923216240854e-46",
+        ] {
+            let text = format!("{BASE}[{section}]\n{field} = {value}");
+            let error = Settings::parse(&text).err();
+            let error = error.unwrap_or_else(|| panic!("{field} = {value}"));
+            assert!(error.contains("too small"), "{error}");
+        }
+        for value in ["0", "0.0", "-0.0", "1e-45", "0.25"] {
+            assert!(Settings::parse(&format!("{BASE}[{section}]\n{field} = {value}")).is_ok());
+        }
+    }
+}
+
+#[test]
+fn settings_with_a_sigma_beyond_the_open_volume_are_refused() {
+    let mut app = App::default();
+    let ramp = Array3::from_shape_fn((10, 11, 12), |(z, y, x)| (z + y + x) as f32);
+    app.setup_volume(Volume3D::from_input(ramp));
+    let before = Settings::capture(&app.bm3d_params, app.detector, None)
+        .encode()
+        .unwrap();
+    let text = format!("{BASE}[plane]\nauto_sigma = false\nsigma_data = 3000");
+    let error = app
+        .install_settings(Settings::parse(&text).unwrap())
+        .unwrap_err();
+    assert!(error.contains("Sigma is too large"), "{error}");
+    let after = Settings::capture(&app.bm3d_params, app.detector, None);
+    assert_eq!(after.encode().unwrap(), before);
+}
+
+#[test]
 fn rejects_unknown_missing_out_of_range_and_inactive_fields() {
     for (text, field) in [
         (
@@ -113,6 +211,10 @@ fn rejects_unknown_missing_out_of_range_and_inactive_fields() {
             "strength",
         ),
         (format!("{BASE}[plane]\nnotch_width = inf"), "notch_width"),
+        (format!("{BASE}[plane]\nsigma_data = nan"), "sigma_data"),
+        (format!("{BASE}[plane]\nsigma_data = -1"), "sigma_data"),
+        (format!("{BASE}[plane]\nsigma_data = 1e39"), "sigma_data"),
+        (format!("{BASE}[plane]\nsigma_data = 1e-90"), "sigma_data"),
         (
             format!("{BASE}[region]\nstart=[0,1,2]\nend=[1,1,8]"),
             "region.end[1]",

@@ -45,6 +45,7 @@ end = [6,4,7]
 
 fn leave_fields(app: &mut App, method: &str) {
     use eframe::egui::{Context, Event, PointerButton, Shape};
+    let data_units = app.bm3d_params.data_sigma().is_some();
     let ctx = Context::default();
     let mut draw = |events| {
         let mut frame = ctx.run_ui(
@@ -62,6 +63,7 @@ fn leave_fields(app: &mut App, method: &str) {
     let fields: &[&str] = match method {
         "fourier-svd" => &["0.04", "1.04"],
         "bm4d" => &["0.004", "0.02003"],
+        _ if data_units => &["0.03007", "17", "9"],
         _ => &["0.010005", "17", "9"],
     };
     draw(vec![]);
@@ -195,18 +197,26 @@ fn gui_and_batch_match_bit_for_bit_for_all_methods() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     fixture(&dir.join("one.h5"), (8, 8, 8));
-    for method in [
-        "generic",
-        "streak",
-        "multiscale-streak",
-        "fourier-svd",
-        "bm4d",
+    for (method, data_units) in [
+        ("generic", false),
+        ("generic", true),
+        ("streak", false),
+        ("streak", true),
+        ("multiscale-streak", false),
+        ("fourier-svd", false),
+        ("bm4d", false),
     ] {
-        let a = args(dir, method);
+        let mut a = args(dir, method);
         let off_grid = std::fs::read_to_string(&a.settings).unwrap().replace(
             "[region]",
             "auto_sigma=false\nsigma_random=0.010005\nfft_alpha=0.04\nnotch_width=1.04\nsearch_window=17\nmax_matches=9\n[bm4d]\nsigma=0.02003\ndetail=0.004\n[region]",
         );
+        let off_grid = if data_units {
+            a.output = dir.join(format!("{method}-data"));
+            off_grid.replace("[bm4d]", "sigma_data=0.03007\n[bm4d]")
+        } else {
+            off_grid
+        };
         std::fs::write(&a.settings, off_grid).unwrap();
         let mut app = App::default();
         app.setup_volume(load_hdf5_dataset(&a.inputs[0], "/scan").unwrap());
@@ -248,7 +258,86 @@ fn gui_and_batch_match_bit_for_bit_for_all_methods() {
             gui.raw_data().mapv(f32::to_bits),
             "{method}"
         );
+        if data_units {
+            let file = hdf5_metno::File::open(a.output.join("one_processed.h5")).unwrap();
+            let ds = file.dataset("data").unwrap();
+            let sigma = ds.attr("sigma").unwrap().read_scalar::<f64>().unwrap();
+            assert_eq!(sigma, f64::from(0.03007f32));
+            assert!(ds.attr("sigma_random").is_err());
+        }
     }
+}
+
+#[test]
+fn a_batch_record_counts_no_scales_when_every_plane_was_copied() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cases = [
+        ("constant", [0.0, 0.0, 0.0], 0),
+        ("narrow", [10.0, 20.0, 30.0], 0),
+        ("wide", [1e9, 2e9, 3e9], 0),
+        ("mixed", [0.0, 10.0, 4000.0], 1),
+    ];
+    let mut a = args(dir, "generic");
+    a.inputs.clear();
+    for (name, ranges, _) in cases {
+        let path = dir.join(format!("{name}.h5"));
+        let data = Array3::from_shape_fn((8, 3, 8), |(z, y, x)| {
+            1e4 * y as f32 + ranges[y] * ((5 * z + 7 * x) % 11) as f32 / 10.0
+        });
+        hdf5_metno::File::create(&path)
+            .unwrap()
+            .new_dataset_builder()
+            .with_data(data.view())
+            .create("scan")
+            .unwrap();
+        a.inputs.push(path);
+    }
+    let text = std::fs::read_to_string(&a.settings).unwrap();
+    let (text, _) = text.split_once("[region]").unwrap();
+    std::fs::write(
+        &a.settings,
+        format!("{text}auto_sigma=false\nsigma_data=100\n"),
+    )
+    .unwrap();
+    assert_eq!(execute(&a, &AtomicBool::new(false)), 0);
+    for (name, _, scales) in cases {
+        let path = a.output.join(format!("{name}_processed.h5"));
+        let file = hdf5_metno::File::open(path).unwrap();
+        let attr = file.dataset("data").unwrap().attr("scale_count").unwrap();
+        assert_eq!(attr.read_scalar::<u64>().unwrap(), scales, "{name}");
+    }
+}
+
+#[test]
+fn preflight_refuses_a_data_sigma_that_one_input_cannot_have() {
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for (name, scale) in [("one", 1000.0), ("two", 1.0)] {
+        let data = Array3::from_shape_fn((8, 8, 8), |(i, j, k)| {
+            ((3 * i + 11 * j + 5 * k) % 29) as f32 * scale
+        });
+        hdf5_metno::File::create(dir.join(format!("{name}.h5")))
+            .unwrap()
+            .new_dataset_builder()
+            .with_data(data.view())
+            .create("scan")
+            .unwrap();
+    }
+    let mut a = args(dir, "generic");
+    let text = std::fs::read_to_string(&a.settings).unwrap();
+    let text = text.replace("[region]", "auto_sigma=false\nsigma_data=3000\n[region]");
+    std::fs::write(&a.settings, text).unwrap();
+    a.inputs.push(dir.join("two.h5"));
+    let cancel = AtomicBool::new(false);
+    let settings = Settings::read(&a.settings).unwrap();
+    assert!(plan::preflight(&a, &settings, &cancel).is_err());
+    assert_eq!(execute(&a, &cancel), 1);
+    assert!(!a.output.exists());
+    a.inputs.pop();
+    assert_eq!(execute(&a, &cancel), 0);
 }
 
 #[test]

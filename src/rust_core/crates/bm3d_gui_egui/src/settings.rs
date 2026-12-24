@@ -3,7 +3,7 @@ pub use dialog::SettingsJob;
 
 use crate::{
     data::{Bounds, Detector, Volume3D},
-    ui::Bm3dParameters,
+    ui::{Bm3dParameters, MAX_SIGMA_FRACTION, SigmaUnits, rounds_to_zero},
 };
 use bm3d_core::{
     RingRemovalMode,
@@ -110,11 +110,38 @@ struct Volume {
     rounded_integers: bool,
 }
 
+/// Refuse a nonzero sigma that float32 rounds to 0, which selects the estimate.
+fn check_underflow(text: &str) -> Result<(), String> {
+    let table = toml::de::DeTable::parse(text).map_err(|e| e.to_string())?;
+    for (section, field) in [
+        ("plane", "sigma_random"),
+        ("plane", "sigma_data"),
+        ("bm4d", "sigma"),
+    ] {
+        let value = table
+            .get_ref()
+            .get(section)
+            .and_then(|v| v.get_ref().get(field));
+        if value
+            .and_then(|v| v.get_ref().as_float())
+            .is_some_and(|v| rounds_to_zero(&v.as_str().replace('_', "")))
+        {
+            return Err(format!(
+                "{section}.{field} is too small. Use 0 to estimate the noise."
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Plane {
     auto_sigma: bool,
     sigma_random: f32,
+    /// Selects data units when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sigma_data: Option<f32>,
     patch_size: usize,
     search_window: usize,
     max_matches: usize,
@@ -130,6 +157,7 @@ impl From<&Bm3dParameters> for Plane {
         Self {
             auto_sigma: p.auto_sigma,
             sigma_random: p.sigma_random,
+            sigma_data: p.saved_data_sigma(),
             patch_size: p.patch_size,
             search_window: p.search_window,
             max_matches: p.max_matches,
@@ -147,6 +175,7 @@ impl Default for Plane {
         Self {
             auto_sigma: true,
             sigma_random: 0.,
+            sigma_data: None,
             patch_size: 8,
             search_window: 24,
             max_matches: 16,
@@ -208,6 +237,7 @@ impl Settings {
                 header.version
             ));
         }
+        check_underflow(text)?;
         let settings: Self = toml::from_str(text).map_err(|e| e.to_string())?;
         settings.validate()?;
         Ok(settings)
@@ -239,7 +269,10 @@ impl Settings {
             }
         }
         range("processing_axis", self.processing_axis, 0, 2)?;
-        range("plane.sigma_random", p.sigma_random, 0., 0.5)?;
+        range("plane.sigma_random", p.sigma_random, 0., MAX_SIGMA_FRACTION)?;
+        if let Some(sigma) = p.sigma_data {
+            range("plane.sigma_data", sigma, 0., f32::MAX)?;
+        }
         range("plane.patch_size", p.patch_size, 4, 16)?;
         range("plane.search_window", p.search_window, 16, 64)?;
         range("plane.max_matches", p.max_matches, 8, 64)?;
@@ -286,6 +319,11 @@ impl Settings {
         p.set_volume_options(self.bm4d);
         p.auto_sigma = self.plane.auto_sigma;
         p.sigma_random = self.plane.sigma_random;
+        p.sigma_data = self.plane.sigma_data;
+        p.sigma_units = match p.sigma_data {
+            Some(_) => SigmaUnits::Data,
+            None => SigmaUnits::Fraction,
+        };
         p.patch_size = self.plane.patch_size;
         p.search_window = self.plane.search_window;
         p.max_matches = self.plane.max_matches;
