@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- Install the C and C++ library with Conan 2 from an archive on the GitHub
+  release, without Rust or a clone. Archives for Linux x86_64 (run with glibc
+  2.28 and 2.34), macOS ARM64, Windows x64 and Windows ARM64 (#197).
+- The C and C++ library installs the license texts of its third-party crates.
+
 ### Changed
 
 - **Behavior change** — BM4D results with a hand-set sigma change at detail

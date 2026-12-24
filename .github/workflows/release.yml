@@ -13,6 +13,10 @@ jobs:
     name: Build Wheels
     uses: ./.github/workflows/build.yml
 
+  conan:
+    name: Build Conan packages
+    uses: ./.github/workflows/conan.yml
+
   publish-pypi:
     name: Publish to PyPI
     needs: build
@@ -21,10 +25,11 @@ jobs:
       name: pypi
       url: https://pypi.org/p/bm3dornl
     steps:
-      - name: Download all artifacts
+      - name: Download wheels and source archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
+          pattern: "{wheel-*,sdist}"
           merge-multiple: true
 
       - name: List artifacts
@@ -62,10 +67,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Download all artifacts
+      - name: Download wheels and source archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
+          pattern: "{wheel-*,sdist}"
           merge-multiple: true
 
       # Release bodies render single newlines as breaks, so wrapped prose lines are joined.
@@ -91,3 +97,21 @@ jobs:
           body_path: ${{ runner.temp }}/notes.md
           draft: false
           prerelease: ${{ contains(github.ref, 'rc') || contains(github.ref, 'alpha') || contains(github.ref, 'beta') }}
+
+  attach-conan:
+    name: Attach Conan packages
+    needs: [conan, github-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: conan-*
+          path: conan
+      - name: Check the four archives and attach the missing ones
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: python3 .github/scripts/conan_archives.py attach conan --tag "$TAG"
