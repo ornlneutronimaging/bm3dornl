@@ -10,6 +10,7 @@ on:
       - .github/workflows/windows-installer.yml
       - resources/bm3dornl.ico
       - LICENSE
+      - src/rust_core/crates/bm3d_gui_egui/THIRD-PARTY-NOTICES.txt
 
 permissions:
   contents: read

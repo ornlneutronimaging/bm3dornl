@@ -20,6 +20,8 @@ rm -rf "$app"
 # By default, some cargo-bundle versions also write a disk image with an unsigned app.
 cargo bundle --release --format osx
 
+cp ../../../../LICENSE THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
+
 # The linker signs only the executable. This seals Info.plist and Resources,
 # so it must follow the last change to the bundle.
 codesign --force --sign - "$app"
@@ -38,6 +40,7 @@ cleanup() {
 trap cleanup EXIT
 hdiutil attach -readonly -nobrowse -mountpoint "$mnt" "$dmg" >/dev/null
 codesign --verify --deep --strict --verbose=2 "$mnt/bm3dornl.app"
+cmp THIRD-PARTY-NOTICES.txt "$mnt/bm3dornl.app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 
 # A scan of the new volume can keep it busy for a moment.
 hdiutil detach "$mnt" >/dev/null || { sleep 5; hdiutil detach "$mnt" >/dev/null; }

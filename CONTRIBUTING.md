@@ -9,6 +9,7 @@ Thank you for contributing to BM3D-ORNL. This guide explains the project workflo
 - [Development Workflow](#development-workflow)
 - [Coding Standards](#coding-standards)
 - [Testing](#testing)
+- [Changing Rust Dependencies](#changing-rust-dependencies)
 - [Submitting Changes](#submitting-changes)
 - [Reporting Issues](#reporting-issues)
 - [Contact](#contact)
@@ -113,6 +114,15 @@ Python tests live under `tests/`.
     pixi run test-rust
     pixi run test-python
     ```
+
+## Changing Rust Dependencies
+
+After a change to `Cargo.lock`, run `python scripts/third_party_notices.py` with the
+Rust release named in the notices files. It needs a rustup toolchain with `rust-src`.
+It rewrites the notices of every download and fails when a library or font has no
+license text. For such a library, copy the license file from its own repository at the
+matching version into `resources/licenses` and record the source in `sources.toml`.
+Do not write or guess a copyright line.
 
 ## Submitting Changes
 

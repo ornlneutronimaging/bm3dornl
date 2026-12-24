@@ -1,0 +1,39 @@
+name: License Notices
+
+on:
+  workflow_call:
+    outputs:
+      rust:
+        description: Rust release whose standard library the notices describe
+        value: ${{ jobs.check.outputs.rust }}
+  pull_request:
+    branches: [next, qa, main]
+    paths:
+      - .github/workflows/notices.yml
+      - resources/licenses/**
+      - scripts/third_party_notices.py
+      - src/rust_core/Cargo.*
+      - src/rust_core/crates/**/Cargo.toml
+      - src/rust_core/crates/**/THIRD-PARTY-NOTICES.txt
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check license notices
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.rust.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read the Rust release from the notices
+        id: rust
+        run: |
+          release=$(sed -n 's/^  Rust standard library //p' src/rust_core/crates/bm3d_gui_egui/THIRD-PARTY-NOTICES.txt)
+          echo "release=${release:?}" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: ${{ steps.rust.outputs.release }}
+          components: rust-src
+      - run: python3 scripts/third_party_notices.py --check

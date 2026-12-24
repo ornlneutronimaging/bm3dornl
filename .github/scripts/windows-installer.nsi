@@ -65,6 +65,15 @@ FunctionEnd
     Abort
 !macroend
 
+!macro RemoveText name
+    ${If} ${FileExists} "$INSTDIR\${name}"
+        Delete "$INSTDIR\${name}"
+        ${If} ${Errors}
+            !insertmacro StopWith "Could not remove ${name}. Close the file and retry."
+        ${EndIf}
+    ${EndIf}
+!macroend
+
 !macro CheckProgram
     ${If} ${FileExists} "$INSTDIR\bm3dornl.exe"
         System::Call 'kernel32::CreateFileW(w "$INSTDIR\bm3dornl.exe", i 0x40010000, i 0, p 0, i 3, i 0, p 0) p.r0'
@@ -115,6 +124,8 @@ Section
     ${EndIf}
     File /oname=bm3dornl.exe "bm3dornl-gui.exe"
     File /oname=LICENSE.txt "LICENSE"
+    File "src\rust_core\crates\bm3d_gui_egui\THIRD-PARTY-NOTICES.txt"
+    File /oname=NSIS-LICENSE.txt "${NSISDIR}\COPYING"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
     ${If} ${Errors}
         !insertmacro StopWith "Could not record the installed version."
@@ -139,12 +150,9 @@ Section "Uninstall"
             !insertmacro StopWith "Could not remove bm3dornl.exe. Close BM3DORNL and retry."
         ${EndIf}
     ${EndIf}
-    ${If} ${FileExists} "$INSTDIR\LICENSE.txt"
-        Delete "$INSTDIR\LICENSE.txt"
-        ${If} ${Errors}
-            !insertmacro StopWith "Could not remove LICENSE.txt. Close the file and retry."
-        ${EndIf}
-    ${EndIf}
+    !insertmacro RemoveText "LICENSE.txt"
+    !insertmacro RemoveText "THIRD-PARTY-NOTICES.txt"
+    !insertmacro RemoveText "NSIS-LICENSE.txt"
     ${If} ${FileExists} "$SMPROGRAMS\${APP}.lnk"
         !insertmacro CheckShortcut
         ${If} $4 == "$INSTDIR\bm3dornl.exe"

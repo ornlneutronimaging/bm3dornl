@@ -136,6 +136,20 @@ steps do not work on Windows. On Windows, follow
 to build the GUI. To build the library, run ``pip install .`` in the clone from a
 Developer PowerShell for Visual Studio with Rust installed.
 
+License notices
+---------------
+
+In releases after 0.15.0 every download holds ``THIRD-PARTY-NOTICES.txt``. It lists the
+libraries and fonts built into bm3dornl, with their license texts.
+
+* **Python packages**, library and GUI: in the ``licenses`` folder of the installed
+  ``.dist-info`` folder. ``pip show -f bm3dornl`` lists the path.
+* **macOS app**: Control-click the app, choose **Show Package Contents** and open
+  ``Contents/Resources``.
+* **Windows zip and installer**: beside ``bm3dornl.exe``. The installed app also has
+  ``NSIS-LICENSE.txt`` for the installer itself.
+* **C library**, with CMake or Conan: in ``share/licenses/bm3dornl``.
+
 Verifying the Installation
 --------------------------
 

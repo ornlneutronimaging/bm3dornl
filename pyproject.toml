@@ -9,7 +9,10 @@ dependencies = [
   "scikit-image",
 ]
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = [
+  "LICENSE",
+  "src/rust_core/crates/bm3d_python/THIRD-PARTY-NOTICES.txt",
+]
 keywords = ["BM3D", "image processing", "neutron imaging", "denoising", "tomography", "ring artifacts", "Rust"]
 readme = "README.md"
 

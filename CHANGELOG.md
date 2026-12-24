@@ -7,7 +7,10 @@
 - Install the C and C++ library with Conan 2 from an archive on the GitHub
   release, without Rust or a clone. Archives for Linux x86_64 (run with glibc
   2.28 and 2.34), macOS ARM64, Windows x64 and Windows ARM64 (#197).
-- The C and C++ library installs the license texts of its third-party crates.
+- Every download lists the third-party libraries and fonts built into it, with
+  their license texts, in `THIRD-PARTY-NOTICES.txt`: Python and GUI wheels, the
+  macOS app, the Windows zip and installer, and the C library. The GUI wheels and
+  the macOS app also carry the bm3dornl license.
 
 ### Changed
 
