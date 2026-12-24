@@ -1,5 +1,5 @@
-# Texts for exact crate versions that ship none, or that contain code or fonts under another license.
-# `standard = true`: the standard text of the declared license, as upstream publishes no text.
+# `standard`: upstream publishes no text, so this is the standard one of the declared license.
+# `note`: a line printed above the source.
 
 [[text]]
 crates = [
@@ -150,7 +150,7 @@ crates = ["hdf5-metno-src 0.10.5"]
 files = ["uthash/LICENSE"]
 source = "https://github.com/troydhanson/uthash/tree/v2.3.0"
 
-# The one protocol file under the LGPL that the GUI compiles. The crate ships the license text.
+# winit uses bindings generated from blur.xml, which is under the LGPL. The crate ships that text.
 [[text]]
 crates = ["wayland-protocols-plasma 0.3.10"]
 files = ["wayland-protocols-plasma/blur.txt"]
@@ -202,3 +202,4 @@ source = "https://github.com/spdx/license-list-data/tree/v3.29.0/text"
 crates = ["sctk-adwaita 0.10.1"]
 files = ["spdx/MPL-2.0.txt"]
 source = "https://github.com/spdx/license-list-data/tree/v3.29.0/text"
+note = "MPL-2.0 text, supplied because of the comment by the author in src/lib.rs on rounded_headerbar_shape. The crate declares MIT."

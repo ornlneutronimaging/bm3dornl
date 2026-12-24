@@ -10728,6 +10728,7 @@ So technically it should be licensed under MPL-2.0, sorry about that 🥺 👉�
 
 ================================================================================
 Applies to: sctk-adwaita 0.10.1
+MPL-2.0 text, supplied because of the comment by the author in src/lib.rs on rounded_headerbar_shape. The crate declares MIT.
 Source: https://github.com/spdx/license-list-data/tree/v3.29.0/text
 ================================================================================
 
@@ -15041,7 +15042,8 @@ Applies to: wayland-protocols-plasma 0.3.10
 Source: https://crates.io/crates/wayland-protocols-plasma/0.3.10
 ================================================================================
 
-plasma-wayland-protocols/src/protocols/blur.xml, used by winit
+plasma-wayland-protocols/src/protocols/blur.xml
+winit uses bindings generated from blur.xml.
 
 SPDX-FileCopyrightText: 2015 Martin Gräßlin
 SPDX-FileCopyrightText: 2015 Marco Martin

@@ -87,7 +87,9 @@ $handle = [IO.File]::Open($notices, 'Open', 'Read', 'None')
 try {
     Test-SetupExit $installer $false
     if ((Get-FileHash $exe).Hash -ne (Get-FileHash $old).Hash) { throw 'Failed upgrade replaced the program' }
+    if ((Get-ItemProperty $key).DisplayVersion -ne 'old') { throw 'Failed text write changed the version' }
 } finally { $handle.Dispose() }
+Set-Content $license 'upgrade marker'
 # The installed layout of 0.15.0 has neither file.
 Remove-Item -LiteralPath $notices, $nsisLicense
 Test-SetupExit $installer $true

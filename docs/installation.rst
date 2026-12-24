@@ -139,8 +139,8 @@ Developer PowerShell for Visual Studio with Rust installed.
 License notices
 ---------------
 
-In releases after 0.15.0 these packages hold ``THIRD-PARTY-NOTICES.txt``. It lists the
-libraries and fonts built into bm3dornl, with their license texts.
+In releases after 0.15.0 these packages hold ``THIRD-PARTY-NOTICES.txt``. It includes
+license texts for libraries and fonts built into bm3dornl.
 
 * **Python packages**, library and GUI: in the ``licenses`` folder of the installed
   ``.dist-info`` folder. ``pip show -f bm3dornl`` and ``pip show -f bm3dornl-gui`` list

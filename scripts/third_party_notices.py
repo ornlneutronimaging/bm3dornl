@@ -77,13 +77,15 @@ def supplied_texts():
         note = f"Source: {entry['source']}"
         if entry.get("standard"):
             note = f"Standard text, because upstream publishes none. {note}"
+        if entry.get("note"):
+            note = f"{entry['note']}\n{note}"
         for crate in entry["crates"]:
             texts[crate] += [(read_license(SUPPLIED / f), note) for f in entry["files"]]
     return texts
 
 
 def shipped_texts(root):
-    """Return the license texts below a source folder and whether all its fonts have one."""
+    """Return the license texts below a source folder and whether each font folder has one."""
     paths = [
         path
         for path in sorted(root.rglob("*"))
@@ -120,14 +122,15 @@ def license_texts(crate, root, supplied=()):
     Raises
     ------
     ValueError
-        If the crate or a font in it has no license text.
+        If no text has 600 characters or more, or if a font folder has no text and the
+        crate has no supplied text.
     """
     texts, fonts_covered = shipped_texts(root)
     texts += supplied
     if max((len(text) for text, _ in texts), default=0) < SHORTEST_LICENSE:
-        raise ValueError(f"{crate}: no license text")
+        raise ValueError(f"{crate}: no text of {SHORTEST_LICENSE} characters or more")
     if not fonts_covered and not supplied:
-        raise ValueError(f"{crate}: a font without a license text")
+        raise ValueError(f"{crate}: a font folder without a text")
     return texts
 
 
@@ -137,7 +140,7 @@ def locked_crates(package, supplied):
     Raises
     ------
     ValueError
-        If a crate has no metadata or no license text.
+        If a crate has no metadata or fails the check of its license texts.
     """
     filters = [f"--filter-platform={target}" for target in TARGETS]
     metadata = run("cargo", "metadata", "--locked", "--format-version", "1", *filters)

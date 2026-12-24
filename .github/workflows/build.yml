@@ -157,4 +157,4 @@ jobs:
           pattern: "{wheel-*,sdist}"
           path: downloads
           merge-multiple: true
-      - run: python3 scripts/third_party_notices.py --archives bm3d_python downloads/*
+      - run: python3 scripts/third_party_notices.py --archives bm3d_python downloads/*.whl downloads/*.tar.gz
