@@ -7,7 +7,7 @@ Installation
 ------------
 
 See :doc:`installation` for the Windows installer and portable zip, the
-Apple Silicon disk image and Homebrew cask, and unsigned app warnings.
+Apple Silicon disk image and Homebrew cask, and security warnings.
 These standalone options work without Python.
 
 For Linux x86_64, macOS Apple Silicon, or Windows x64 and ARM64, you can

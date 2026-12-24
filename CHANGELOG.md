@@ -34,6 +34,9 @@
 - A detail blend of an odd number of planes in single-plane slabs reserves
   enough memory. Its buffer grew during the run. The filtered values were
   correct.
+- The app in the macOS disk image has a complete ad hoc signature, so macOS can
+  offer **Open Anyway** instead of reporting that a downloaded copy is damaged.
+  The app still has no Apple Developer ID and is not notarized (#192).
 
 ## 0.15.0 - 2026-12-21
 
