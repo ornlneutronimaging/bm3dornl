@@ -248,7 +248,7 @@ jobs:
           pattern: gui-installer-windows-*
           merge-multiple: true
           path: installers
-      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           files: installers/*-setup.exe
           fail_on_unmatched_files: true
@@ -310,7 +310,7 @@ jobs:
         run: ls -la dist/
 
       - name: Upload assets to existing release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           files: dist/*
           fail_on_unmatched_files: false
