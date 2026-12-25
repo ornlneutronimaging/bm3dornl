@@ -3,7 +3,7 @@ members = ["crates/bm3d_io", "crates/bm3d_core", "crates/bm3d_python", "crates/b
 resolver = "2"
 
 [workspace.package]
-version = "0.15.0"
+version = "0.16.0"
 edition = "2024"
 
 [workspace.dependencies]

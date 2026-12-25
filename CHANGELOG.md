@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 - 2026-12-25
 
 ### Added
 
 - Install the C and C++ library with Conan 2 from an archive on the GitHub
   release, without Rust or a clone. Archives for Linux x86_64 (run with glibc
-  2.28 and 2.34), macOS ARM64, Windows x64 and Windows ARM64 (#197).
+  2.28 and 2.34), macOS ARM64, Windows x64 and Windows ARM64 (#197). The Linux
+  archive needs glibc; Conan refuses it on musl systems such as Alpine.
 - `THIRD-PARTY-NOTICES.txt` includes license texts for libraries and fonts built into
   bm3dornl. The `bm3dornl` and `bm3dornl-gui` packages on
   PyPI, the macOS app, the Windows zip and installer, and the C library with CMake
@@ -20,8 +21,9 @@
   range** stays available in the units menu.
 - Settings store the value as `plane.sigma_data`, also with **Auto** on when
   Generic or Streak is saved with **Data units** selected. 0.15.0 and earlier
-  cannot read such a file. Files without the key keep their meaning and
-  results. Region crops and batch outputs record the value and its units.
+  cannot read such a file. For Generic and Streak, files without the key keep
+  their meaning and results. Region crops and batch outputs record the value
+  and its units.
 
 ### Changed
 
@@ -39,6 +41,11 @@
 - To repeat a run with a hand-set sigma and detail below 1 from 0.15.0 or
   earlier, install the recorded version. Rust callers can set
   `Bm4dAdaptation::binned_levels` to 0.
+- **Behavior change** — the GUI's **Sigma** field for **Generic** and
+  **Streak** now starts in **Data units**. It was a fraction of the slice
+  range. To enter a fraction such as 0.05 as before, choose **Fraction of slice
+  range** in the units menu; in data units the same number can be too small to
+  filter anything.
 - BM4D run information gives the finer filter's search width as
   `fine_search_window` when a run blends both filters.
 - The BM4D memory warning also counts the larger groups that a strong hand-set
