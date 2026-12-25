@@ -1,4 +1,4 @@
-use super::{FileId, SourceAccess, Volume3D};
+use super::{FileId, SourceAccess, Volume3D, open_hdf5};
 use hdf5_metno::{Dataset, File, dataset::Layout};
 use std::{
     collections::HashSet,
@@ -236,7 +236,7 @@ impl Sources {
                 self.access = SourceAccess::NoSave;
                 continue;
             }
-            let nested = File::open(path).ok().and_then(|file| {
+            let nested = open_hdf5(&path).ok().and_then(|file| {
                 let Ok(source) = file.dataset(&dataset_name) else {
                     trace_links(&file, &dataset_name, &mut self.targets);
                     return None;

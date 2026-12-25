@@ -1,5 +1,4 @@
 use bm3d_io::VolumeWriter;
-use hdf5_metno::File as H5File;
 use ndarray::Array3;
 use std::fs::{self, File};
 use std::io::BufReader;
@@ -10,7 +9,7 @@ use std::sync::mpsc::{Receiver, channel};
 use tiff::ColorType;
 use tiff::decoder::{Decoder, DecodingResult};
 
-use super::{Detector, FileId, Volume3D};
+use super::{Detector, FileId, Volume3D, open_hdf5};
 
 /// Extract numeric chunks from a string for natural sorting.
 /// Returns a vector of (is_numeric, value) pairs where value is either
@@ -103,7 +102,7 @@ impl std::fmt::Display for DataLoadError {
 /// Load a 3D dataset from an HDF5 file.
 #[cfg(test)]
 pub fn load_hdf5_dataset(path: &Path, dataset_path: &str) -> Result<Volume3D, DataLoadError> {
-    let file = H5File::open(path).map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
+    let file = open_hdf5(path).map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
 
     let dataset = file
         .dataset(dataset_path)
@@ -170,7 +169,7 @@ fn load_hdf5_dataset_with_progress(
 ) -> Result<Volume3D, DataLoadError> {
     let source = File::open(path)?;
     let id = FileId::read(&source)?;
-    let file = H5File::open(path).map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
+    let file = open_hdf5(path).map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
     if FileId::read(&File::open(path)?)? != id {
         return Err(DataLoadError::IoError(
             "Input changed while opening HDF5 data.".into(),
@@ -598,7 +597,7 @@ pub enum Hdf5Entry {
 
 /// Build a tree structure of an HDF5 file.
 pub fn build_hdf5_tree(path: &Path) -> Result<Vec<Hdf5Entry>, DataLoadError> {
-    let file = H5File::open(path).map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
+    let file = open_hdf5(path).map_err(|e| DataLoadError::Hdf5Error(e.to_string()))?;
     build_group_tree(&file, "/")
 }
 
@@ -648,6 +647,7 @@ fn build_group_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hdf5_metno::File as H5File;
 
     #[test]
     fn test_natural_sort_simple() {
