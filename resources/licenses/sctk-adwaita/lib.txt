@@ -1,0 +1,4 @@
+src/lib.rs, function rounded_headerbar_shape
+
+This code is heavily "inspired" by https://gitlab.com/snakedye/snui/
+So technically it should be licensed under MPL-2.0, sorry about that 🥺 👉👈
