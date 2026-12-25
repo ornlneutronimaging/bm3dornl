@@ -63,9 +63,9 @@
 - The app in the macOS disk image has a complete ad hoc signature, so macOS can
   offer **Open Anyway** instead of reporting that a downloaded copy is damaged.
   The app still has no Apple Developer ID and is not notarized (#192).
-- On Linux, a browser or file manager opened from the GUI during an HDF5 save or
-  load no longer keeps that file locked until it closes. Opening the saved file
-  could fail with "unable to lock file".
+- On Linux, a program that the GUI opens during a save or load could keep the
+  HDF5 file locked until it closed. Opening the file then failed with "unable
+  to lock file".
 
 ## 0.15.0 - 2026-12-21
 

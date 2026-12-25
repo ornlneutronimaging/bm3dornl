@@ -20,22 +20,26 @@ pub(crate) fn create_hdf5(path: &Path) -> Result<File> {
 // A child that inherits the descriptor holds the HDF5 file lock until it exits.
 #[cfg(unix)]
 fn close_on_exec(file: &File) {
-    use hdf5_metno_sys::{h5f::H5Fget_vfd_handle, h5fd::H5FD_SEC2, h5p};
-    let Ok(access) = file.access_plist() else {
+    use hdf5_metno_sys::{h5f::H5Fget_vfd_handle, h5p};
+    let sec2 = hdf5_metno::plist::FileAccess::build().sec2().finish();
+    let (Ok(access), Ok(sec2)) = (file.access_plist(), sec2) else {
         return;
     };
     let mut handle = std::ptr::null_mut();
-    // SAFETY: Both identifiers are open, and the sec2 driver returns a pointer to its descriptor.
+    // SAFETY: All identifiers are open, and the sec2 driver returns a pointer to its descriptor.
     hdf5_metno::sync::sync(|| unsafe {
-        if h5p::H5Pget_driver(access.id()) == *H5FD_SEC2
-            && H5Fget_vfd_handle(file.id(), h5p::H5P_DEFAULT, &mut handle) >= 0
-            && !handle.is_null()
+        let driver = h5p::H5Pget_driver(access.id());
+        if driver < 0
+            || driver != h5p::H5Pget_driver(sec2.id())
+            || H5Fget_vfd_handle(file.id(), h5p::H5P_DEFAULT, &mut handle) < 0
+            || handle.is_null()
         {
-            libc::fcntl(
-                *handle.cast::<libc::c_int>(),
-                libc::F_SETFD,
-                libc::FD_CLOEXEC,
-            );
+            return;
+        }
+        let descriptor = *handle.cast::<libc::c_int>();
+        let flags = libc::fcntl(descriptor, libc::F_GETFD);
+        if flags >= 0 {
+            libc::fcntl(descriptor, libc::F_SETFD, flags | libc::FD_CLOEXEC);
         }
     });
 }
@@ -43,22 +47,28 @@ fn close_on_exec(file: &File) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use std::process::{Child, Command};
+
+    struct Running(Child);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
 
     #[test]
     fn a_running_child_does_not_lock_a_closed_file() {
+        let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("scan.h5");
         for open in [create_hdf5, open_hdf5] {
             let file = open(&path).unwrap();
-            let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+            let mut child = Running(Command::new("sleep").arg("60").spawn().unwrap());
             drop(file);
-            let reopened = File::open_rw(&path);
-            let running = child.try_wait();
-            let _ = child.kill();
-            let _ = child.wait();
-            assert!(matches!(running, Ok(None)), "{running:?}");
-            reopened.unwrap();
+            File::open_rw(&path).unwrap();
+            assert!(child.0.try_wait().unwrap().is_none());
         }
     }
 }
