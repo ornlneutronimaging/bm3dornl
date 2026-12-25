@@ -5,7 +5,7 @@ them names those. The source of each crate is at https://crates.io/crates/NAME/V
 
 Crates from Cargo.lock:
   crossbeam-deque 0.8.6 (MIT OR Apache-2.0)
-  crossbeam-epoch 0.9.18 (MIT OR Apache-2.0)
+  crossbeam-epoch 0.9.21 (MIT OR Apache-2.0)
   crossbeam-utils 0.8.21 (MIT OR Apache-2.0)
   either 1.15.0 (MIT OR Apache-2.0)
   matrixmultiply 0.3.10 (MIT/Apache-2.0)
@@ -35,7 +35,7 @@ Rust standard library and its dependencies:
   rustc-demangle 0.1.28
 
 ================================================================================
-Applies to: crossbeam-deque 0.8.6, crossbeam-epoch 0.9.18, crossbeam-utils 0.8.21, either 1.15.0, matrixmultiply 0.3.10, ndarray 0.17.2, num-complex 0.4.6, num-integer 0.1.46, num-traits 0.2.19, primal-check 0.3.4, rawpointer 0.2.1, rayon 1.11.0, rayon-core 1.13.0, Rust standard library 1.100.1, addr2line 0.27.1, cfg-if 1.0.4, gimli 0.34.0, hashbrown 0.17.1, object 0.39.1, rustc-demangle 0.1.28
+Applies to: crossbeam-deque 0.8.6, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.21, either 1.15.0, matrixmultiply 0.3.10, ndarray 0.17.2, num-complex 0.4.6, num-integer 0.1.46, num-traits 0.2.19, primal-check 0.3.4, rawpointer 0.2.1, rayon 1.11.0, rayon-core 1.13.0, Rust standard library 1.100.1, addr2line 0.27.1, cfg-if 1.0.4, gimli 0.34.0, hashbrown 0.17.1, object 0.39.1, rustc-demangle 0.1.28
 ================================================================================
 
                               Apache License
@@ -241,7 +241,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ================================================================================
-Applies to: crossbeam-deque 0.8.6, crossbeam-epoch 0.9.18, crossbeam-utils 0.8.21
+Applies to: crossbeam-deque 0.8.6, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.21
 ================================================================================
 
 The MIT License (MIT)

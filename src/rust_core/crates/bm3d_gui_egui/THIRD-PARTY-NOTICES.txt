@@ -58,7 +58,7 @@ Crates from Cargo.lock:
   core-graphics-types 0.1.3 (MIT OR Apache-2.0) [macOS only]
   crc32fast 1.5.0 (MIT OR Apache-2.0)
   crossbeam-deque 0.8.6 (MIT OR Apache-2.0)
-  crossbeam-epoch 0.9.18 (MIT OR Apache-2.0)
+  crossbeam-epoch 0.9.21 (MIT OR Apache-2.0)
   crossbeam-utils 0.8.21 (MIT OR Apache-2.0)
   ctrlc 3.5.2 (MIT/Apache-2.0)
   cursor-icon 1.2.0 (MIT OR Apache-2.0 OR Zlib)
@@ -86,7 +86,7 @@ Crates from Cargo.lock:
   errno 0.3.14 (MIT OR Apache-2.0) [Linux, macOS only]
   error-code 3.3.2 (BSL-1.0) [Windows x64, Windows ARM64 only]
   euclid 0.22.14 (MIT OR Apache-2.0)
-  event-listener 5.4.1 (Apache-2.0 OR MIT) [Linux only]
+  event-listener 5.4.2 (Apache-2.0 OR MIT) [Linux only]
   event-listener-strategy 0.5.4 (Apache-2.0 OR MIT) [Linux only]
   fastrand 2.3.0 (Apache-2.0 OR MIT)
   fax 0.2.7 (MIT)
@@ -100,7 +100,7 @@ Crates from Cargo.lock:
   fontique 0.11.1 (Apache-2.0 OR MIT)
   foreign-types 0.5.0 (MIT/Apache-2.0) [macOS only]
   foreign-types-shared 0.3.1 (MIT/Apache-2.0) [macOS only]
-  form_urlencoded 1.2.2 (MIT OR Apache-2.0)
+  form_urlencoded 1.2.3 (MIT OR Apache-2.0)
   futures-core 0.3.31 (MIT OR Apache-2.0) [Linux only]
   futures-io 0.3.31 (MIT OR Apache-2.0) [Linux only]
   futures-lite 2.6.1 (Apache-2.0 OR MIT) [Linux only]
@@ -138,12 +138,12 @@ Crates from Cargo.lock:
   itoa 1.0.17 (MIT OR Apache-2.0)
   khronos-egl 6.0.0 (MIT/Apache-2.0) [Linux, Windows x64, Windows ARM64 only]
   kurbo 0.13.1 (Apache-2.0 OR MIT)
-  libc 0.2.191 (MIT OR Apache-2.0)
+  libc 0.2.192 (MIT OR Apache-2.0)
   libloading 0.8.9 (ISC) [Linux, Windows x64, Windows ARM64 only]
   libm 0.2.15 (MIT)
-  libz-sys 1.1.23 (MIT OR Apache-2.0)
+  libz-sys 1.1.33 (MIT OR Apache-2.0)
   linebender_resource_handle 0.1.1 (Apache-2.0 OR MIT)
-  linux-raw-sys 0.11.0 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) [Linux only]
+  linux-raw-sys 0.12.1 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) [Linux only]
   linux-raw-sys 0.4.15 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) [Linux only]
   litemap 0.8.1 (Unicode-3.0)
   lock_api 0.4.14 (MIT OR Apache-2.0)
@@ -221,7 +221,7 @@ Crates from Cargo.lock:
   rustc-hash 2.1.1 (Apache-2.0 OR MIT)
   rustfft 6.4.1 (MIT OR Apache-2.0)
   rustix 0.38.44 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) [Linux only]
-  rustix 1.1.3 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) [Linux, macOS only]
+  rustix 1.1.7 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) [Linux, macOS only]
   same-file 1.0.6 (Unlicense/MIT)
   scoped-tls 1.0.1 (MIT/Apache-2.0) [Linux only]
   scopeguard 1.2.0 (MIT OR Apache-2.0)
@@ -229,7 +229,7 @@ Crates from Cargo.lock:
   self_cell 1.3.0 (Apache-2.0 OR GPL-2.0-only)
   serde 1.0.228 (MIT OR Apache-2.0)
   serde_core 1.0.228 (MIT OR Apache-2.0)
-  serde_json 1.0.149 (MIT OR Apache-2.0)
+  serde_json 1.0.157 (MIT OR Apache-2.0)
   serde_spanned 1.1.3 (MIT OR Apache-2.0)
   signal-hook-registry 1.4.8 (MIT OR Apache-2.0) [Linux only]
   simd-adler32 0.3.8 (MIT)
@@ -272,7 +272,7 @@ Crates from Cargo.lock:
   unicode-script 0.5.9 (MIT OR Apache-2.0)
   unicode-segmentation 1.13.3 (MIT OR Apache-2.0)
   unicode-width 0.1.14 (MIT OR Apache-2.0)
-  url 2.5.8 (MIT OR Apache-2.0)
+  url 2.5.9 (MIT OR Apache-2.0)
   utf8_iter 1.0.4 (Apache-2.0 OR MIT)
   uuid 1.19.0 (Apache-2.0 OR MIT)
   vello_common 0.2.0 (Apache-2.0 OR MIT)
@@ -1022,7 +1022,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ================================================================================
-Applies to: adler2 2.0.1, allocator-api2 0.2.22, async-channel 2.5.0, async-executor 1.13.3, async-io 2.6.0, async-lock 3.4.2, async-process 2.5.0, async-signal 0.2.13, async-task 4.7.1, atomic-waker 1.1.2, blocking 1.6.2, concurrent-queue 2.5.0, ctrlc 3.5.2, endi 1.1.1, event-listener 5.4.1, event-listener-strategy 0.5.4, fastrand 2.3.0, futures-lite 2.6.1, glow 0.17.0, itoa 1.0.17, khronos-egl 6.0.0, linux-raw-sys 0.11.0, linux-raw-sys 0.4.15, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, pin-project-lite 0.2.16, piper 0.2.4, polling 3.11.0, proc-macro2 1.0.105, quote 1.0.43, rustc-hash 1.1.0, rustc-hash 2.1.1, rustix 0.38.44, rustix 1.1.3, serde 1.0.228, serde_core 1.0.228, serde_json 1.0.149, smol_str 0.2.2, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, unicode-ident 1.0.22, x11-dl 2.21.0, zbus-lockstep 0.5.2, zmij 1.0.12, zvariant_utils 4.2.0
+Applies to: adler2 2.0.1, allocator-api2 0.2.22, async-channel 2.5.0, async-executor 1.13.3, async-io 2.6.0, async-lock 3.4.2, async-process 2.5.0, async-signal 0.2.13, async-task 4.7.1, atomic-waker 1.1.2, blocking 1.6.2, concurrent-queue 2.5.0, ctrlc 3.5.2, endi 1.1.1, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.3.0, futures-lite 2.6.1, glow 0.17.0, itoa 1.0.17, khronos-egl 6.0.0, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, pin-project-lite 0.2.16, piper 0.2.4, polling 3.11.0, proc-macro2 1.0.105, quote 1.0.43, rustc-hash 1.1.0, rustc-hash 2.1.1, rustix 0.38.44, rustix 1.1.7, serde 1.0.228, serde_core 1.0.228, serde_json 1.0.157, smol_str 0.2.2, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, unicode-ident 1.0.22, x11-dl 2.21.0, zbus-lockstep 0.5.2, zmij 1.0.12, zvariant_utils 4.2.0
 ================================================================================
 
 Permission is hereby granted, free of charge, to any
@@ -1050,7 +1050,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-Applies to: ahash 0.8.12, arrayvec 0.7.6, async-channel 2.5.0, async-executor 1.13.3, async-io 2.6.0, async-lock 3.4.2, async-process 2.5.0, async-signal 0.2.13, async-task 4.7.1, atomic-waker 1.1.2, bitflags 1.3.2, bitflags 2.13.2, blocking 1.6.2, cfg-if 1.0.4, concurrent-queue 2.5.0, core-foundation 0.9.4, core-foundation-sys 0.8.7, core-graphics 0.23.2, core-graphics-types 0.1.3, crossbeam-deque 0.8.6, crossbeam-epoch 0.9.18, crossbeam-utils 0.8.21, either 1.15.0, equivalent 1.0.2, errno 0.3.14, euclid 0.22.14, event-listener 5.4.1, event-listener-strategy 0.5.4, fastrand 2.3.0, fixedbitset 0.5.9, flate2 1.1.5, fontique 0.11.1, form_urlencoded 1.2.2, futures-lite 2.6.1, gethostname 1.1.0, glow 0.17.0, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.2, idna 1.1.0, idna_adapter 1.2.1, indexmap 2.13.0, itertools 0.15.0, khronos-egl 6.0.0, libz-sys 1.1.23, linux-raw-sys 0.11.0, linux-raw-sys 0.4.15, lock_api 0.4.14, log 0.4.35, matrixmultiply 0.3.10, ndarray 0.17.2, num-complex 0.4.6, num-integer 0.1.46, num-traits 0.2.19, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, parlance 0.1.1, percent-encoding 2.3.2, petgraph 0.8.3, piper 0.2.4, png 0.18.1, polling 3.11.0, pollster 1.0.3, primal-check 0.3.4, rawpointer 0.2.1, rayon 1.11.0, rayon-core 1.13.0, renderdoc-sys 1.1.0, rustc-hash 1.1.0, rustix 0.38.44, rustix 1.1.3, scoped-tls 1.0.1, scopeguard 1.2.0, signal-hook-registry 1.4.8, smallvec 1.16.6, smol_str 0.2.2, stable_deref_trait 1.2.1, tempfile 3.24.0, ttf-parser 0.25.1, unicode-properties 0.1.5, unicode-segmentation 1.13.3, unicode-width 0.1.14, url 2.5.8, uuid 1.19.0, weezl 0.1.12, wl-clipboard-rs 0.9.5, Rust standard library 1.100.1, addr2line 0.27.1, gimli 0.34.0, hashbrown 0.17.1, object 0.39.1, rustc-demangle 0.1.28
+Applies to: ahash 0.8.12, arrayvec 0.7.6, async-channel 2.5.0, async-executor 1.13.3, async-io 2.6.0, async-lock 3.4.2, async-process 2.5.0, async-signal 0.2.13, async-task 4.7.1, atomic-waker 1.1.2, bitflags 1.3.2, bitflags 2.13.2, blocking 1.6.2, cfg-if 1.0.4, concurrent-queue 2.5.0, core-foundation 0.9.4, core-foundation-sys 0.8.7, core-graphics 0.23.2, core-graphics-types 0.1.3, crossbeam-deque 0.8.6, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.21, either 1.15.0, equivalent 1.0.2, errno 0.3.14, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.3.0, fixedbitset 0.5.9, flate2 1.1.5, fontique 0.11.1, form_urlencoded 1.2.3, futures-lite 2.6.1, gethostname 1.1.0, glow 0.17.0, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.2, idna 1.1.0, idna_adapter 1.2.1, indexmap 2.13.0, itertools 0.15.0, khronos-egl 6.0.0, libz-sys 1.1.33, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, lock_api 0.4.14, log 0.4.35, matrixmultiply 0.3.10, ndarray 0.17.2, num-complex 0.4.6, num-integer 0.1.46, num-traits 0.2.19, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, parlance 0.1.1, percent-encoding 2.3.2, petgraph 0.8.3, piper 0.2.4, png 0.18.1, polling 3.11.0, pollster 1.0.3, primal-check 0.3.4, rawpointer 0.2.1, rayon 1.11.0, rayon-core 1.13.0, renderdoc-sys 1.1.0, rustc-hash 1.1.0, rustix 0.38.44, rustix 1.1.7, scoped-tls 1.0.1, scopeguard 1.2.0, signal-hook-registry 1.4.8, smallvec 1.16.6, smol_str 0.2.2, stable_deref_trait 1.2.1, tempfile 3.24.0, ttf-parser 0.25.1, unicode-properties 0.1.5, unicode-segmentation 1.13.3, unicode-width 0.1.14, url 2.5.9, uuid 1.19.0, weezl 0.1.12, wl-clipboard-rs 0.9.5, Rust standard library 1.100.1, addr2line 0.27.1, gimli 0.34.0, hashbrown 0.17.1, object 0.39.1, rustc-demangle 0.1.28
 ================================================================================
 
                               Apache License
@@ -1286,7 +1286,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-Applies to: allocator-api2 0.2.22, glifo 0.3.0, itoa 1.0.17, libc 0.2.191, proc-macro2 1.0.105, quote 1.0.43, rustc-hash 2.1.1, serde 1.0.228, serde_core 1.0.228, serde_json 1.0.149, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, unicode-ident 1.0.22, libc 0.2.189
+Applies to: allocator-api2 0.2.22, glifo 0.3.0, itoa 1.0.17, libc 0.2.192, proc-macro2 1.0.105, quote 1.0.43, rustc-hash 2.1.1, serde 1.0.228, serde_core 1.0.228, serde_json 1.0.157, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, unicode-ident 1.0.22, libc 0.2.189
 ================================================================================
 
                               Apache License
@@ -3567,7 +3567,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-Applies to: crossbeam-deque 0.8.6, crossbeam-epoch 0.9.18, crossbeam-utils 0.8.21
+Applies to: crossbeam-deque 0.8.6, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.21
 ================================================================================
 
 The MIT License (MIT)
@@ -5724,7 +5724,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-Applies to: error-code 3.3.2, libz-sys 1.1.23
+Applies to: error-code 3.3.2, libz-sys 1.1.33
 ================================================================================
 
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -6064,7 +6064,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-Applies to: form_urlencoded 1.2.2
+Applies to: form_urlencoded 1.2.3
 ================================================================================
 
 Copyright (c) 2013-2016 The rust-url developers
@@ -8144,7 +8144,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
 ================================================================================
-Applies to: idna 1.1.0, percent-encoding 2.3.2, url 2.5.8
+Applies to: idna 1.1.0, percent-encoding 2.3.2, url 2.5.9
 ================================================================================
 
 Copyright (c) 2013-2025 The rust-url developers
@@ -8234,7 +8234,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-Applies to: libc 0.2.191, libc 0.2.189
+Applies to: libc 0.2.192, libc 0.2.189
 ================================================================================
 
 Copyright (c) The Rust Project Developers
@@ -8544,7 +8544,7 @@ have been licensed under extremely permissive terms.
 Copyright notices are retained in src/* files where relevant.
 
 ================================================================================
-Applies to: libz-sys 1.1.23
+Applies to: libz-sys 1.1.33
 ================================================================================
 
 Copyright (c) 2014 Alex Crichton
@@ -8575,12 +8575,12 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-Applies to: libz-sys 1.1.23
+Applies to: libz-sys 1.1.33
 ================================================================================
 
 Copyright notice:
 
- (C) 1995-2022 Jean-loup Gailly and Mark Adler
+ (C) 1995-2026 Jean-loup Gailly and Mark Adler
 
   This software is provided 'as-is', without any express or implied
   warranty.  In no event will the authors be held liable for any damages
@@ -8602,7 +8602,70 @@ Copyright notice:
   jloup@gzip.org          madler@alumni.caltech.edu
 
 ================================================================================
-Applies to: libz-sys 1.1.23
+Applies to: libz-sys 1.1.33
+================================================================================
+
+This is version 2009-Jan-02 of the Info-ZIP license. The definitive version of
+this document should be available at ftp://ftp.info-
+zip.org/pub/infozip/license.html indefinitely and a copy at http://www.info-
+zip.org/pub/infozip/license.html.
+
+Copyright (c) 1990-2009 Info-ZIP. All rights reserved.
+
+For the purposes of this copyright and license, "Info-ZIP" is defined as the
+following set of individuals:
+
+    Mark Adler, John Bush, Karl Davis, Harald Denker, Jean-Michel Dubois, Jean-
+    loup Gailly, Hunter Goatley, Ed Gordon, Ian Gorman, Chris Herborth, Dirk
+    Haase, Greg Hartwig, Robert Heath, Jonathan Hudson, Paul Kienitz, David
+    Kirschbaum, Johnny Lee, Onno van der Linden, Igor Mandrichenko, Steve P.
+    Miller, Sergio Monesi, Keith Owens, George Petrov, Greg Roelofs, Kai Uwe
+    Rommel, Steve Salisbury, Dave Smith, Steven M. Schweda, Christian Spieler,
+    Cosmin Truta, Antoine Verheijen, Paul von Behren, Rich Wales, Mike White.
+
+This software is provided "as is," without warranty of any kind, express or
+implied. In no event shall Info-ZIP or its contributors be held liable for any
+direct, indirect, incidental, special or consequential damages arising out of
+the use of or inability to use this software.
+
+Permission is granted to anyone to use this software for any purpose, including
+commercial applications, and to alter it and redistribute it freely, subject to
+the above disclaimer and the following restrictions:
+
+    Redistributions of source code (in whole or in part) must retain the above
+    copyright notice, definition, disclaimer, and this list of conditions.
+
+    Redistributions in binary form (compiled executables and libraries) must
+    reproduce the above copyright notice, definition, disclaimer, and this list
+    of conditions in documentation and/or other materials provided with the
+    distribution. Additional documentation is not needed for executables where a
+    command line license option provides these and a note regarding this option
+    is in the executable's startup banner. The sole exception to this condition
+    is redistribution of a standard UnZipSFX binary (including SFXWiz) as part
+    of a self-extracting archive; that is permitted without inclusion of this
+    license, as long as the normal SFX banner has not been removed from the
+    binary or disabled.
+
+    Altered versions--including, but not limited to, ports to new operating
+    systems, existing ports with new graphical interfaces, versions with
+    modified or added functionality, and dynamic, shared, or static library
+    versions not from Info-ZIP--must be plainly marked as such and must not be
+    misrepresented as being the original source or, if binaries, compiled from
+    the original source. Such altered versions also must not be misrepresented
+    as being Info-ZIP releases--including, but not limited to, labeling of the
+    altered versions with the names "Info-ZIP" (or any variation thereof,
+    including, but not limited to, different capitalizations), "Pocket UnZip,"
+    "WiZ" or "MacZip" without the explicit permission of Info-ZIP. Such altered
+    versions are further prohibited from misrepresentative use of the Zip-Bugs
+    or Info-ZIP e-mail addresses or the Info-ZIP URL(s), such as to imply Info-
+    ZIP will provide support for the altered versions.
+
+    Info-ZIP retains the right to use the names "Info-ZIP," "Zip," "UnZip,"
+    "UnZipSFX," "WiZ," "Pocket UnZip," "Pocket Zip," and "MacZip" for its own
+    source and binary releases.
+
+================================================================================
+Applies to: libz-sys 1.1.33
 ================================================================================
 
 (C) 1995-2024 Jean-loup Gailly and Mark Adler
@@ -8626,7 +8689,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ================================================================================
-Applies to: linux-raw-sys 0.11.0, linux-raw-sys 0.4.15
+Applies to: linux-raw-sys 0.12.1, linux-raw-sys 0.4.15
 ================================================================================
 
 Short version for non-lawyers:
@@ -8660,7 +8723,7 @@ is licensed under:
 at your option.
 
 ================================================================================
-Applies to: linux-raw-sys 0.11.0, linux-raw-sys 0.4.15, rustix 0.38.44, rustix 1.1.3
+Applies to: linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, rustix 0.38.44, rustix 1.1.7
 ================================================================================
 
                                  Apache License
@@ -10781,7 +10844,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-Applies to: rustix 0.38.44, rustix 1.1.3
+Applies to: rustix 0.38.44, rustix 1.1.7
 ================================================================================
 
 Short version for non-lawyers:
