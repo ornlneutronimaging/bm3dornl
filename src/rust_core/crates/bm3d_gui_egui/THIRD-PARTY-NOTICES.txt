@@ -5648,6 +5648,22 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
+Applies to: epaint_default_fonts 0.37.0
+Copyright field in the metadata of fonts/Ubuntu-Light.ttf.
+Source: https://crates.io/crates/epaint_default_fonts/0.37.0
+================================================================================
+
+Copyright 2011 Canonical Ltd.  Licensed under the Ubuntu Font Licence 1.0
+
+================================================================================
+Applies to: epaint_default_fonts 0.37.0
+Copyright field in the metadata of fonts/NotoEmoji-Regular.ttf.
+Source: https://crates.io/crates/epaint_default_fonts/0.37.0
+================================================================================
+
+Copyright 2013 Google Inc. All Rights Reserved.
+
+================================================================================
 Applies to: equivalent 1.0.2
 ================================================================================
 

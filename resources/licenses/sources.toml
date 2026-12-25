@@ -203,3 +203,16 @@ crates = ["sctk-adwaita 0.10.1"]
 files = ["spdx/MPL-2.0.txt"]
 source = "https://github.com/spdx/license-list-data/tree/v3.29.0/text"
 note = "MPL-2.0 text, supplied because of the comment by the author in src/lib.rs on rounded_headerbar_shape. The crate declares MIT."
+
+# The copyright fields that the license files beside these fonts lack.
+[[text]]
+crates = ["epaint_default_fonts 0.37.0"]
+files = ["epaint_default_fonts/Ubuntu-Light.txt"]
+source = "https://crates.io/crates/epaint_default_fonts/0.37.0"
+note = "Copyright field in the metadata of fonts/Ubuntu-Light.ttf."
+
+[[text]]
+crates = ["epaint_default_fonts 0.37.0"]
+files = ["epaint_default_fonts/NotoEmoji-Regular.txt"]
+source = "https://crates.io/crates/epaint_default_fonts/0.37.0"
+note = "Copyright field in the metadata of fonts/NotoEmoji-Regular.ttf."
