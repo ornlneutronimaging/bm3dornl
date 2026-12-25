@@ -1,6 +1,8 @@
 mod bounds;
 pub use bounds::Bounds;
 mod detector;
+mod hdf5_file;
+pub(crate) use hdf5_file::{create_hdf5, open_hdf5};
 mod hdf5_sources;
 pub(crate) use hdf5_sources::TargetNames;
 mod identity;

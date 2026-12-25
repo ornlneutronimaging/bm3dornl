@@ -325,9 +325,8 @@ fn write_attributes(
 }
 
 fn save_as_hdf5(planes: &Planes<'_>, path: &Path, dataset_path: &str) -> Result<(), String> {
-    use hdf5_metno::File as H5File;
-
-    let file = H5File::create(path).map_err(|e| format!("Failed to create HDF5 file: {}", e))?;
+    let file =
+        crate::data::create_hdf5(path).map_err(|e| format!("Failed to create HDF5 file: {}", e))?;
 
     // Create parent groups if needed
     let parts: Vec<&str> = dataset_path.trim_start_matches('/').split('/').collect();

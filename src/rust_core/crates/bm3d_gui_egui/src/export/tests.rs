@@ -1672,6 +1672,7 @@ fn owner_unreadable_umask_still_saves_sequences() {
     use super::sequence::hooks::{self, Hook};
     use std::os::unix::fs::PermissionsExt;
     const CHILD: &str = "BM3D_TEST_UNREADABLE_CHILD";
+    let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
     if std::env::var_os(CHILD).is_none() {
         // A process-wide umask would affect unrelated tests.
         let result = std::process::Command::new("sh")
