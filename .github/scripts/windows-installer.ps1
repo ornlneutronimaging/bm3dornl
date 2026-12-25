@@ -24,6 +24,8 @@ $dir = Join-Path $env:LOCALAPPDATA 'Programs\BM3DORNL'
 $exe = Join-Path $dir 'bm3dornl.exe'
 $uninstaller = Join-Path $dir 'Uninstall.exe'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'BM3DORNL.lnk'
+$notices = Join-Path $dir 'THIRD-PARTY-NOTICES.txt'
+$nsisLicense = Join-Path $dir 'NSIS-LICENSE.txt'
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BM3DORNL'
 
 function Test-SetupExit([string]$Path, [bool]$Success) {
@@ -59,7 +61,7 @@ if ((Get-ItemProperty $key).UninstallString -ne ('"' + $uninstaller + '"')) { th
 Remove-Item -LiteralPath $uninstaller
 Test-SetupExit $installer $true
 if (!(Test-Path $uninstaller)) { throw 'Uninstaller repair failed' }
-Remove-Item -LiteralPath $exe, $uninstaller, "$dir\LICENSE.txt"
+Remove-Item -LiteralPath $exe, $uninstaller, "$dir\LICENSE.txt", $notices, $nsisLicense
 Remove-Item -LiteralPath $dir
 Test-SetupExit $installer $true
 if (!(Test-Path $exe) -or !(Test-Path $uninstaller)) { throw 'Missing folder repair failed' }
@@ -79,9 +81,22 @@ try {
     Test-SetupExit $installer $false
     if ((Get-ItemProperty $key).DisplayVersion -ne 'old') { throw 'Failed upgrade changed the version' }
 } finally { $handle.Dispose() }
+$old = "$env:SystemRoot\System32\where.exe"
+Copy-Item -LiteralPath $old -Destination $exe
+$handle = [IO.File]::Open($notices, 'Open', 'Read', 'None')
+try {
+    Test-SetupExit $installer $false
+    if ((Get-FileHash $exe).Hash -ne (Get-FileHash $old).Hash) { throw 'Failed upgrade replaced the program' }
+    if ((Get-ItemProperty $key).DisplayVersion -ne 'old') { throw 'Failed text write changed the version' }
+} finally { $handle.Dispose() }
+Set-Content $license 'upgrade marker'
+# The installed layout of 0.15.0 has neither file.
+Remove-Item -LiteralPath $notices, $nsisLicense
 Test-SetupExit $installer $true
 if ((Get-FileHash $exe).Hash -ne (Get-FileHash bm3dornl-gui.exe).Hash) { throw 'Wrong program' }
 if ((Get-FileHash $license).Hash -ne (Get-FileHash LICENSE).Hash) { throw 'Upgrade failed' }
+if ((Get-FileHash $notices).Hash -ne (Get-FileHash src/rust_core/crates/bm3d_gui_egui/THIRD-PARTY-NOTICES.txt).Hash) { throw 'Wrong notices' }
+if (!(Select-String -Path $nsisLicense -Pattern 'zlib/libpng license' -Quiet)) { throw 'Wrong NSIS license' }
 if ((Get-ItemProperty $key).DisplayVersion -ne $version) { throw 'Wrong version' }
 $link = $shell.CreateShortcut($shortcut)
 $link.TargetPath = "$env:SystemRoot\System32\whoami.exe"
@@ -97,7 +112,7 @@ try {
     if (!(Test-Path $key) -or !(Test-Path $uninstaller)) { throw 'Cannot retry removal of the uninstaller' }
 } finally { $handle.Dispose() }
 Test-SetupExit $uninstaller $true
-Assert-Absent @($exe, $uninstaller, $key, $license)
+Assert-Absent @($exe, $uninstaller, $key, $license, $notices, $nsisLicense)
 if (!(Test-Path $shortcut) -or (Get-Content $keep) -ne 'keep') { throw 'User data removed' }
 Remove-Item -LiteralPath $shortcut, $keep
 Test-SetupExit $installer $true

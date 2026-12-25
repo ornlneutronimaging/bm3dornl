@@ -1,10 +1,7 @@
 Third-party code linked into bm3d_capi
 
-This list covers all of these targets. One target may link only part of it.
-  x86_64-unknown-linux-gnu
-  aarch64-apple-darwin
-  x86_64-pc-windows-msvc
-  aarch64-pc-windows-msvc
+This list covers Linux, macOS, Windows x64, Windows ARM64. A crate linked only on some of
+them names those. The source of each crate is at https://crates.io/crates/NAME/VERSION.
 
 Crates from Cargo.lock:
   crossbeam-deque 0.8.6 (MIT OR Apache-2.0)
@@ -26,15 +23,15 @@ Crates from Cargo.lock:
 
 Rust standard library and its dependencies:
   Rust standard library 1.100.1
-  addr2line 0.27.1
-  adler2 2.0.1
+  addr2line 0.27.1 [Linux, macOS only]
+  adler2 2.0.1 [Linux, macOS only]
   cfg-if 1.0.4
-  gimli 0.34.0
+  gimli 0.34.0 [Linux, macOS only]
   hashbrown 0.17.1
-  libc 0.2.189
-  memchr 2.8.3
-  miniz_oxide 0.9.1
-  object 0.39.1
+  libc 0.2.189 [Linux, macOS only]
+  memchr 2.8.3 [Linux, macOS only]
+  miniz_oxide 0.9.1 [Linux, macOS only]
+  object 0.39.1 [Linux, macOS only]
   rustc-demangle 0.1.28
 
 ================================================================================

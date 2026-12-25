@@ -1,0 +1,218 @@
+# `standard`: upstream publishes no text, so this is the standard one of the declared license.
+# `note`: a line printed above the source.
+
+[[text]]
+crates = [
+    "accesskit 0.25.2",
+    "accesskit_atspi_common 0.21.1",
+    "accesskit_consumer 0.39.2",
+    "accesskit_macos 0.27.2",
+    "accesskit_unix 0.24.1",
+    "accesskit_windows 0.35.2",
+    "accesskit_winit 0.34.2",
+]
+files = [
+    "accesskit/LICENSE-APACHE",
+    "accesskit/LICENSE-MIT",
+    "accesskit/LICENSE.chromium",
+    "accesskit/AUTHORS",
+]
+source = "https://github.com/AccessKit/accesskit/tree/f3026222559c7f5f46d8f25cb7404de68eb149f0"
+
+[[text]]
+crates = ["clipboard-win 5.4.1"]
+files = ["clipboard-win/LICENSE"]
+source = "https://github.com/DoumanAsh/clipboard-win/tree/3b27cf2bfd1adcfa6e0264eb51c1025ddaf0f342"
+
+[[text]]
+crates = [
+    "ecolor 0.37.0",
+    "eframe 0.37.0",
+    "egui 0.37.0",
+    "egui-wgpu 0.37.0",
+    "egui-winit 0.37.0",
+    "egui_system_font_provider 0.37.0",
+    "emath 0.37.0",
+    "epaint 0.37.0",
+    "epaint_default_fonts 0.37.0",
+]
+files = ["egui/LICENSE-APACHE", "egui/LICENSE-MIT"]
+source = "https://github.com/emilk/egui/tree/0.37.0"
+
+[[text]]
+crates = ["egui_plot 0.38.0"]
+files = ["egui_plot/LICENSE-APACHE", "egui_plot/LICENSE-MIT"]
+source = "https://github.com/emilk/egui_plot/tree/a00773ed9361b98109faa15575f150c7466cac93"
+
+[[text]]
+crates = ["hdf5-metno 0.15.3", "hdf5-metno-sys 0.12.7"]
+files = ["hdf5-rust/LICENSE-APACHE", "hdf5-rust/LICENSE-MIT"]
+source = "https://github.com/metno/hdf5-rust/tree/87bbee754bbc4b04d07c842bdc2e7f0528bba3b9"
+
+[[text]]
+crates = ["hdf5-metno-types 0.11.1"]
+files = ["hdf5-rust/LICENSE-APACHE", "hdf5-rust/LICENSE-MIT"]
+source = "https://github.com/metno/hdf5-rust/tree/15683e2dda465c50304b6192acb01a645212548e"
+
+[[text]]
+crates = ["profiling 1.0.17"]
+files = ["profiling/LICENSE-APACHE", "profiling/LICENSE-MIT"]
+source = "https://github.com/aclysma/profiling/tree/740d74c82212f1f0584cfa5c6d884c5ab5367101"
+
+[[text]]
+crates = ["spirv 0.4.0+sdk-1.4.341.0"]
+files = ["spirv/LICENSE"]
+source = "https://github.com/gfx-rs/rspirv/tree/8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4"
+
+[[text]]
+crates = ["block2 0.5.1", "objc-sys 0.3.5", "objc2 0.5.2"]
+files = ["objc2/LICENSE.txt"]
+source = "https://github.com/madsmtm/objc2/tree/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2"
+
+[[text]]
+crates = ["objc2-app-kit 0.2.2", "objc2-foundation 0.2.2"]
+files = ["objc2/LICENSE.txt"]
+source = "https://github.com/madsmtm/objc2/tree/e282618be4c3a3b9542957e0c8540e9588472ce8"
+
+# The upstream file names the licenses of these crates and links to their texts.
+[[text]]
+crates = [
+    "objc2-app-kit 0.3.2",
+    "objc2-core-foundation 0.3.2",
+    "objc2-core-graphics 0.3.2",
+    "objc2-core-text 0.3.2",
+    "objc2-foundation 0.3.2",
+    "objc2-io-kit 0.3.2",
+    "objc2-metal 0.3.2",
+    "objc2-quartz-core 0.3.2",
+    "objc2-uniform-type-identifiers 0.3.2",
+]
+files = ["objc2/LICENSE.md"]
+source = "https://github.com/madsmtm/objc2/tree/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+
+[[text]]
+crates = ["objc2-encode 4.1.0"]
+files = ["objc2/LICENSE.md"]
+source = "https://github.com/madsmtm/objc2/tree/8d214f5477365ffcbcbb7de058c86ed9a518efb7"
+
+[[text]]
+crates = ["block2 0.6.2"]
+files = ["objc2/LICENSE.md"]
+source = "https://github.com/madsmtm/objc2/tree/b4167b582b2f75f9a1be75495c41b765344fd03c"
+
+[[text]]
+crates = ["objc2 0.6.5"]
+files = ["objc2/LICENSE.md"]
+source = "https://github.com/madsmtm/objc2/tree/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df"
+
+[[text]]
+crates = ["dispatch2 0.3.0"]
+files = ["objc2/LICENSE.md"]
+source = "https://github.com/madsmtm/objc2/tree/e68410e22a2d29d5f37a0b4c1b7e8e194808eade"
+
+[[text]]
+crates = [
+    "block2 0.6.2",
+    "dispatch 0.2.0",
+    "objc2 0.6.5",
+    "objc2-encode 4.1.0",
+    "objc2-foundation 0.3.2",
+]
+files = ["spdx/MIT.txt"]
+source = "https://github.com/spdx/license-list-data/tree/v3.29.0/text"
+standard = true
+
+[[text]]
+crates = [
+    "dispatch2 0.3.0",
+    "objc2-app-kit 0.3.2",
+    "objc2-core-foundation 0.3.2",
+    "objc2-core-graphics 0.3.2",
+    "objc2-core-text 0.3.2",
+    "objc2-io-kit 0.3.2",
+    "objc2-metal 0.3.2",
+    "objc2-quartz-core 0.3.2",
+    "objc2-uniform-type-identifiers 0.3.2",
+]
+files = ["spdx/Apache-2.0.txt"]
+source = "https://github.com/spdx/license-list-data/tree/v3.29.0/text"
+standard = true
+
+# The Cantarell Regular 0.05 font in this crate.
+[[text]]
+crates = ["sctk-adwaita 0.10.1"]
+files = ["cantarell/COPYING"]
+source = "https://github.com/GNOME/cantarell-fonts/tree/0.0.5"
+
+# The header of ext/hdf5/src/uthash.h in this crate.
+[[text]]
+crates = ["hdf5-metno-src 0.10.5"]
+files = ["uthash/LICENSE"]
+source = "https://github.com/troydhanson/uthash/tree/v2.3.0"
+
+# winit uses bindings generated from blur.xml, which is under the LGPL. The crate ships that text.
+[[text]]
+crates = ["wayland-protocols-plasma 0.3.10"]
+files = ["wayland-protocols-plasma/blur.txt"]
+source = "https://crates.io/crates/wayland-protocols-plasma/0.3.10"
+
+# Terms and holders that these crates state only in their source files. For the Wayland crates
+# these are the protocols found in the Linux program.
+[[text]]
+crates = ["cursor-icon 1.2.0"]
+files = ["cursor-icon/lib.txt"]
+source = "https://crates.io/crates/cursor-icon/1.2.0"
+
+[[text]]
+crates = ["winit 0.30.13"]
+files = ["winit/keyboard.txt"]
+source = "https://crates.io/crates/winit/0.30.13"
+
+[[text]]
+crates = ["wayland-client 0.31.12"]
+files = ["wayland-protocols/wayland-client.txt"]
+source = "https://crates.io/crates/wayland-client/0.31.12"
+
+[[text]]
+crates = ["wayland-protocols 0.32.10"]
+files = ["wayland-protocols/wayland-protocols.txt"]
+source = "https://crates.io/crates/wayland-protocols/0.32.10"
+
+[[text]]
+crates = ["wayland-protocols-wlr 0.3.10"]
+files = ["wayland-protocols/wayland-protocols-wlr.txt"]
+source = "https://crates.io/crates/wayland-protocols-wlr/0.3.10"
+
+[[text]]
+crates = ["harfrust 0.12.0"]
+files = ["harfrust/unicode_emoji_table.txt"]
+source = "https://crates.io/crates/harfrust/0.12.0"
+
+[[text]]
+crates = ["sctk-adwaita 0.10.1"]
+files = ["sctk-adwaita/lib.txt"]
+source = "https://crates.io/crates/sctk-adwaita/0.10.1"
+
+[[text]]
+crates = ["harfrust 0.12.0"]
+files = ["spdx/Unicode-3.0.txt"]
+source = "https://github.com/spdx/license-list-data/tree/v3.29.0/text"
+
+[[text]]
+crates = ["sctk-adwaita 0.10.1"]
+files = ["spdx/MPL-2.0.txt"]
+source = "https://github.com/spdx/license-list-data/tree/v3.29.0/text"
+note = "MPL-2.0 text, supplied because of the comment by the author in src/lib.rs on rounded_headerbar_shape. The crate declares MIT."
+
+# The copyright fields that the license files beside these fonts lack.
+[[text]]
+crates = ["epaint_default_fonts 0.37.0"]
+files = ["epaint_default_fonts/Ubuntu-Light.txt"]
+source = "https://crates.io/crates/epaint_default_fonts/0.37.0"
+note = "Copyright field in the metadata of fonts/Ubuntu-Light.ttf."
+
+[[text]]
+crates = ["epaint_default_fonts 0.37.0"]
+files = ["epaint_default_fonts/NotoEmoji-Regular.txt"]
+source = "https://crates.io/crates/epaint_default_fonts/0.37.0"
+note = "Copyright field in the metadata of fonts/NotoEmoji-Regular.ttf."

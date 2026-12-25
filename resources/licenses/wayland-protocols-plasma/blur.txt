@@ -1,0 +1,7 @@
+plasma-wayland-protocols/src/protocols/blur.xml
+winit uses bindings generated from blur.xml.
+
+SPDX-FileCopyrightText: 2015 Martin Gräßlin
+SPDX-FileCopyrightText: 2015 Marco Martin
+
+SPDX-License-Identifier: LGPL-2.1-or-later
