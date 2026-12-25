@@ -55,8 +55,8 @@
 
 - Opening a crafted HDF5 file in the GUI or a batch run could crash the program
   or run code from the file (RUSTSEC-2026-0719). It affected files that hold an
-  enum type wider than 8 bytes. The file list now shows such data as "unknown
-  type", and loading it reports an error. If you open files from sources you do
+  enum type wider than 8 bytes. The update makes reading these unsupported types
+  safe: loading such data reports an error. If you open files from sources you do
   not trust, update from 0.15.0 or earlier. The GUI bundles HDF5 2.3 in place of
   2.2.
 

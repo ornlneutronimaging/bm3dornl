@@ -755,7 +755,16 @@ mod tests {
         };
         assert_eq!(shape, &[1, 1, 1]);
         assert_eq!(dtype, "unknown type");
-        assert!(load_hdf5_dataset(&path, "/wide").is_err());
+        let (done, total) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let cancel = AtomicBool::new(false);
+        let result = load_hdf5_dataset_with_progress(&path, "/wide", &done, &total, &cancel);
+        let error = result.err().unwrap().to_string();
+        assert!(
+            error.contains("Invalid size of integer datatype"),
+            "{error}"
+        );
+        assert_eq!(total.load(Ordering::Relaxed), 1);
+        assert_eq!(done.load(Ordering::Relaxed), 0);
     }
 
     /// The block-wise progress loader must return exactly what the
