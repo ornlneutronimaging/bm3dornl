@@ -32,7 +32,7 @@ Runners: `windows-latest` (Windows Server 2025, VS 2026) for x64 and `windows-11
 (Windows 11) for ARM64. The Linux GUI still builds with `threadsafe` on, and its clippy
 and tests pass.
 
-These results are from builds with `hdf5-metno-src` 0.10.5 (HDF5 2.2.0).
+The GUI results are from builds with `hdf5-metno-src` 0.10.6 (HDF5 2.3.0).
 
 CI runners have no interactive desktop, so opening a window, the GPU path and real
 HDF5 files are checked by hand (test checklist below).
@@ -49,7 +49,7 @@ Only two dependencies compile C code; everything else is pure Rust.
 | `rfd` 0.18 | ok | ok | Native Win32 file dialogs via windows-rs. |
 | `tiff`, `image` (png) | ok | ok | Pure Rust. |
 | `libz-sys` (via `hdf5-metno-sys`, `zlib` feature) | ok | ok | Set `LIBZ_SYS_STATIC=1` and `ZLIB_NO_VCPKG=1`. libz-sys tries vcpkg first on Windows, even with `LIBZ_SYS_STATIC`. |
-| `hdf5-metno-src` 0.10.6 (HDF5 2.3.0, CMake, `static`) | not checked | not checked | 0.10.5 (HDF5 2.2.0) was ok on both. Needs CMake and the MSVC tools for the target. Built natively, which avoids HDF5's `try_run` cross-compile problems. `threadsafe` must stay off on Windows. |
+| `hdf5-metno-src` 0.10.6 (HDF5 2.3.0, CMake, `static`) | ok | ok | Needs CMake and the MSVC tools for the target. Built natively, which avoids HDF5's `try_run` cross-compile problems. `threadsafe` must stay off on Windows. |
 
 ## The HDF5 change
 

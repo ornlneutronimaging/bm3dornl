@@ -1,7 +1,7 @@
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-// A child inherits the descriptor, and so the lock, of any HDF5 file open when it starts.
+// An inherited descriptor can keep the file locked after the parent closes its copy.
 fn one_at_a_time() -> MutexGuard<'static, ()> {
     static RUNNING: Mutex<()> = Mutex::new(());
     RUNNING.lock().unwrap_or_else(PoisonError::into_inner)

@@ -1,7 +1,9 @@
 use hdf5_metno::{File, Result};
 use std::path::Path;
 
-/// Open an HDF5 file for reading without passing it to child processes.
+/// Open an HDF5 file for reading.
+///
+/// On Unix with the sec2 driver, it tries to keep child processes from inheriting the file.
 pub(crate) fn open_hdf5(path: &Path) -> Result<File> {
     let file = File::open(path)?;
     #[cfg(unix)]
@@ -9,7 +11,9 @@ pub(crate) fn open_hdf5(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-/// Create or truncate an HDF5 file without passing it to child processes.
+/// Create or truncate an HDF5 file.
+///
+/// On Unix with the sec2 driver, it tries to keep child processes from inheriting the file.
 pub(crate) fn create_hdf5(path: &Path) -> Result<File> {
     let file = File::create(path)?;
     #[cfg(unix)]
@@ -17,7 +21,7 @@ pub(crate) fn create_hdf5(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-// A child that inherits the descriptor holds the HDF5 file lock until it exits.
+// An inherited descriptor can keep the file locked after the parent closes its copy.
 #[cfg(unix)]
 fn close_on_exec(file: &File) {
     use hdf5_metno_sys::{h5f::H5Fget_vfd_handle, h5p};
