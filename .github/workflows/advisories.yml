@@ -1,0 +1,37 @@
+name: Dependency Advisories
+
+on:
+  pull_request:
+    branches: [next, qa, main]
+    paths:
+      - .github/workflows/advisories.yml
+      - src/rust_core/.cargo/audit.toml
+      - src/rust_core/Cargo.lock
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Check known advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VERSION: 0.23.0
+      SHA256: b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install cargo-audit
+        run: |
+          name=cargo-audit-x86_64-unknown-linux-gnu-v$VERSION
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/audit.tgz" \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v$VERSION/$name.tgz"
+          echo "$SHA256  $RUNNER_TEMP/audit.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/audit.tgz" -C "$RUNNER_TEMP" --strip-components=1 "$name/cargo-audit"
+      # Vulnerabilities fail the job. Unmaintained, unsound and yanked crates are only listed.
+      - name: Check Cargo.lock
+        working-directory: src/rust_core
+        run: $RUNNER_TEMP/cargo-audit audit

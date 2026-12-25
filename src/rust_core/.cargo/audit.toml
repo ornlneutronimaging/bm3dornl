@@ -1,0 +1,3 @@
+# An accepted advisory needs its ID here and a comment with the reason.
+[advisories]
+ignore = []
