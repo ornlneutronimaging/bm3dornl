@@ -25,13 +25,12 @@ Archive                                         Tested with
 On Linux the newest glibc symbol in the shared library is 2.28, and programs using
 the shared and the static library ran in a manylinux_2_28 container. Conan cannot
 detect an older glibc: the install succeeds, and linking or starting your program may
-fail. In a native build with neither ``os.libc`` nor ``tools.gnu:host_triplet`` set,
-Conan asks ``ldd`` for the C library. It refuses the archive on musl systems such as
-Alpine, and where ``ldd`` does not identify glibc. On a glibc system without ``ldd``,
-set ``tools.gnu:host_triplet``, for example to ``x86_64-linux-gnu``. When you
-cross-build for musl, name it there or in ``os.libc``, because Conan cannot see it
-otherwise. The macOS archive targets macOS 11. On Windows, Conan accepts Visual Studio
-2017 and newer, but only 2026 has been tested.
+fail. In a native build without ``tools.gnu:host_triplet``, Conan asks ``ldd`` for the C
+library. It refuses the archive on musl systems such as Alpine, and where ``ldd`` does
+not identify glibc. On a glibc system without ``ldd``, set ``tools.gnu:host_triplet``,
+for example to ``x86_64-linux-gnu``. When you cross-build for musl, name it there,
+because Conan cannot see it otherwise. The macOS archive targets macOS 11. On Windows,
+Conan accepts Visual Studio 2017 and newer, but only 2026 has been tested.
 
 You need these tools:
 

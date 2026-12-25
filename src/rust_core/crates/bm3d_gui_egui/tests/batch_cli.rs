@@ -1,7 +1,7 @@
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-// A child that inherits the descriptor of a locked HDF5 file keeps the file locked.
+// An inherited descriptor can keep the file locked after the parent closes its copy.
 fn one_at_a_time() -> MutexGuard<'static, ()> {
     static RUNNING: Mutex<()> = Mutex::new(());
     RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
