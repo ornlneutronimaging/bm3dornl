@@ -45,9 +45,14 @@ files = ["egui_plot/LICENSE-APACHE", "egui_plot/LICENSE-MIT"]
 source = "https://github.com/emilk/egui_plot/tree/a00773ed9361b98109faa15575f150c7466cac93"
 
 [[text]]
-crates = ["hdf5-metno 0.15.3", "hdf5-metno-sys 0.12.7"]
+crates = ["hdf5-metno 0.15.5"]
 files = ["hdf5-rust/LICENSE-APACHE", "hdf5-rust/LICENSE-MIT"]
-source = "https://github.com/metno/hdf5-rust/tree/87bbee754bbc4b04d07c842bdc2e7f0528bba3b9"
+source = "https://github.com/metno/hdf5-rust/tree/333564911b3a08fe03675a6a9ef4c3d668ca1ce9"
+
+[[text]]
+crates = ["hdf5-metno-sys 0.12.8"]
+files = ["hdf5-rust/LICENSE-APACHE", "hdf5-rust/LICENSE-MIT"]
+source = "https://github.com/metno/hdf5-rust/tree/91096944d577cc203edc13ad2df13311b3bc14c8"
 
 [[text]]
 crates = ["hdf5-metno-types 0.11.1"]
@@ -146,7 +151,7 @@ source = "https://github.com/GNOME/cantarell-fonts/tree/0.0.5"
 
 # The header of ext/hdf5/src/uthash.h in this crate.
 [[text]]
-crates = ["hdf5-metno-src 0.10.5"]
+crates = ["hdf5-metno-src 0.10.6"]
 files = ["uthash/LICENSE"]
 source = "https://github.com/troydhanson/uthash/tree/v2.3.0"
 

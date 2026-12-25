@@ -721,6 +721,43 @@ mod tests {
         assert!(read_hdf5_slab(&strings.as_reader(), 0..1).is_err());
     }
 
+    #[test]
+    fn enum_wider_than_eight_bytes_is_listed_as_unknown() {
+        use hdf5_metno_sys::{h5d::*, h5p::H5P_DEFAULT, h5s::*, h5t::*};
+        let _guard = crate::HDF5_OR_SPAWN.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.h5");
+        let file = H5File::create(&path).unwrap();
+        // SAFETY: Each identifier is checked before use, and the member value has 16 bytes.
+        hdf5_metno::sync::sync(|| unsafe {
+            let base = H5Tcopy(*H5T_STD_I32LE);
+            assert!(base >= 0 && H5Tset_size(base, 16) >= 0);
+            assert!(H5Tset_precision(base, 128) >= 0);
+            let wide = H5Tenum_create(base);
+            let member = [1_u8; 16];
+            assert!(wide >= 0 && H5Tget_size(wide) == 16);
+            assert!(H5Tenum_insert(wide, c"one".as_ptr(), member.as_ptr().cast()) >= 0);
+            let space = H5Screate_simple(3, [1, 1, 1].as_ptr(), std::ptr::null());
+            assert!(space >= 0);
+            let (name, plist) = (c"wide".as_ptr(), H5P_DEFAULT);
+            let dataset = H5Dcreate2(file.id(), name, wide, space, plist, plist, plist);
+            assert!(dataset >= 0);
+            H5Dclose(dataset);
+            H5Sclose(space);
+            H5Tclose(wide);
+            H5Tclose(base);
+        });
+        drop(file);
+
+        let entries = build_hdf5_tree(&path).unwrap();
+        let [Hdf5Entry::Dataset { shape, dtype, .. }] = entries.as_slice() else {
+            panic!("expected one dataset");
+        };
+        assert_eq!(shape, &[1, 1, 1]);
+        assert_eq!(dtype, "unknown type");
+        assert!(load_hdf5_dataset(&path, "/wide").is_err());
+    }
+
     /// The block-wise progress loader must return exactly what the
     /// whole-array reader returns — including when the slice count is not a
     /// multiple of the block — and count every slice into the progress
