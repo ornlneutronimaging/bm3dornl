@@ -1,4 +1,11 @@
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+// A child inherits the descriptor, and so the lock, of any HDF5 file open when it starts.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static RUNNING: Mutex<()> = Mutex::new(());
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn command(dir: &std::path::Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bm3dornl-gui"));
@@ -11,6 +18,7 @@ fn command(dir: &std::path::Path) -> Command {
 
 #[test]
 fn redirected_streams_and_status_reach_the_caller_without_a_window() {
+    let _guard = one_at_a_time();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let settings = dir.join("settings.toml");
@@ -73,6 +81,7 @@ fn redirected_streams_and_status_reach_the_caller_without_a_window() {
 #[test]
 fn a_closed_reader_does_not_interrupt_filtering_or_change_exit_status() {
     use std::process::Stdio;
+    let _guard = one_at_a_time();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let settings = dir.join("settings.toml");
@@ -115,6 +124,7 @@ fn a_closed_reader_does_not_interrupt_filtering_or_change_exit_status() {
 
 #[test]
 fn unfiltered_slices_are_explained_in_the_batch_output() {
+    let _guard = one_at_a_time();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let input = dir.join("input.tif");
@@ -167,6 +177,7 @@ fn unfiltered_slices_are_explained_in_the_batch_output() {
 #[test]
 fn dry_run_skips_the_output_write_check() {
     use std::os::unix::fs::PermissionsExt;
+    let _guard = one_at_a_time();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let input = dir.join("input.tif");
