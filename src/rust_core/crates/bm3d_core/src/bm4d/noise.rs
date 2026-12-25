@@ -1742,7 +1742,7 @@ fn weighted_cell_mean(
             }
         }
     }
-    (den > 0.0).then(|| num / den)
+    (den > 0.0).then_some(num / den)
 }
 
 /// Smooth valid cells with a [1, 2, 1] kernel per axis and fill the rest from neighbors.
