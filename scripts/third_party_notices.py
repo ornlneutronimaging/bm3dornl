@@ -30,7 +30,7 @@ LICENSE_FILE = re.compile(r"(un)?licen[cs]e|copying|copyright|notice|[ou]fl\b", 
 SOURCE_CODE = {".rs", ".c", ".h", ".cpp", ".py"}
 FONTS = {".ttf", ".otf", ".woff", ".woff2"}
 NOT_LINKED = {"tests", "examples", "benches"}
-# Shorter files only point to a license.
+# Shorter files may hold only a copyright notice or a pointer to a license.
 SHORTEST_LICENSE = 600
 STD_FEATURES = "backtrace,panic-unwind"
 
