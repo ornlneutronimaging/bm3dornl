@@ -330,7 +330,7 @@ Crates from Cargo.lock:
   xkeysym 0.2.1 (MIT OR Apache-2.0 OR Zlib) [Linux only]
   yeslogic-fontconfig-sys 6.0.2 (MIT) [Linux only]
   yoke 0.8.1 (Unicode-3.0)
-  zbus 5.19.0 (MIT) [Linux only]
+  zbus 5.19.1 (MIT) [Linux only]
   zbus-lockstep 0.5.2 (MIT) [Linux only]
   zbus_names 4.3.5 (MIT) [Linux only]
   zbus_xml 5.2.1 (MIT) [Linux only]
@@ -16626,7 +16626,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-Applies to: zbus 5.19.0, zbus_names 4.3.5, zbus_xml 5.2.1, zvariant 5.15.1
+Applies to: zbus 5.19.1, zbus_names 4.3.5, zbus_xml 5.2.1, zvariant 5.15.1
 ================================================================================
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
