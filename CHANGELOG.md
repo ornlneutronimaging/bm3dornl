@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Behavior change** — `bm3d_ring_artifact_removal` returns float32 for
+  integer and boolean 3D stacks in single-scale streak and generic mode, as it
+  already did for 2D input, multiscale and Fourier-SVD. The result used to be
+  converted back to the input type. For integers that cut off fractions, and in
+  unsigned types it turned results of -1 or below into values near the type's
+  maximum, 65535 for uint16. For booleans every result other than zero became
+  true. Results equal those of the same stack converted to float32 first.
+  `fourier_svd_removal` changes in the same way. Filter integer and boolean
+  stacks again if you kept results from an earlier version.
+- The result of a uint8 or uint16 stack takes four or two times the memory of
+  the input. Code that needs integers must round and clip the result itself.
+  Assigning it into an integer array still cuts off fractions and can wrap.
+- float32 and float64 stacks keep their values. In single-scale streak and
+  generic mode they also keep their type. Multiscale and Fourier-SVD stacks
+  return float32, as before.
+
 ## 0.16.0 - 2026-12-25
 
 ### Added
