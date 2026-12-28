@@ -29,7 +29,8 @@ def fourier_svd_removal(
     ----------
     sinogram : np.ndarray
         Two-dimensional sinogram. Float32 and float64 use matching backends.
-        Other dtypes are processed as float32.
+        Other dtypes are processed as float32, which rounds integers above
+        2**24 in magnitude to the nearest float32 value.
     fft_alpha : float, optional
         Weight given to detected vertical-frequency energy. Higher values make
         that energy influence the removal threshold more strongly. Set 0.0 to
@@ -41,13 +42,14 @@ def fourier_svd_removal(
     Returns
     -------
     np.ndarray
-        Destriped sinogram with the input shape and dtype. Other dtypes
-        are converted back to their original dtype.
+        Destriped sinogram with the input shape. Floating-point input keeps
+        its dtype. Integer and boolean input gives float32.
     """
     if sinogram.ndim != 2:
         raise ValueError(f"Input must be 2D array, got shape {sinogram.shape}")
 
     input_dtype = sinogram.dtype
+    output_dtype = np.float32 if input_dtype.kind in "biu" else input_dtype
 
     # Check dimensions
     rows, cols = sinogram.shape
@@ -55,7 +57,7 @@ def fourier_svd_removal(
         logger.warning(
             "Image too small for Fourier-SVD streak removal. Returning input."
         )
-        return sinogram.copy()
+        return sinogram.astype(output_dtype, order="C")
 
     # Dispatch based on dtype
     if input_dtype == np.float32:
@@ -73,4 +75,4 @@ def fourier_svd_removal(
         logger.info(f"Converting input from {input_dtype} to float32 for processing")
         sino_f32 = sinogram.astype(np.float32)
         result = fourier_svd_removal_rust(sino_f32, fft_alpha, notch_width)
-        return result.astype(input_dtype)
+        return result.astype(output_dtype, copy=False)

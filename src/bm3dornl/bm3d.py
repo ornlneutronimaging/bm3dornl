@@ -68,7 +68,8 @@ def bm3d_ring_artifact_removal(
 
     A two-dimensional input runs entirely in Rust. Python batches a
     three-dimensional input across Rust kernels. Values are converted to
-    contiguous float32 before Rust processing.
+    contiguous float32 before Rust processing. Integers above 2**24 in
+    magnitude are rounded to the nearest float32 value.
 
     Parameters
     ----------
@@ -153,7 +154,8 @@ def bm3d_ring_artifact_removal(
     -------
     np.ndarray
         Denoised data with the input shape. Single-scale generic and streak
-        stacks use the input dtype. Other results use float32.
+        stacks keep a floating-point input dtype. All other results, including
+        those of integer and boolean stacks, are float32.
 
     Raises
     ------
@@ -276,14 +278,20 @@ def bm3d_ring_artifact_removal(
         search_step = 1 if mode == "generic" else step_size
 
     # 1. Global Stats (Min/Max)
-    d_min = float(sinogram.min())
-    d_max = float(sinogram.max())
+    d_min = sinogram.min()
+    d_max = sinogram.max()
+    output_dtype = sinogram.dtype
+    if output_dtype.kind in "biu":
+        output_dtype = np.dtype(np.float32)
+        # Bounds must round like the pixels, which integers above 2**24 do.
+        d_min, d_max = np.float32(d_min), np.float32(d_max)
+    d_min, d_max = float(d_min), float(d_max)
 
     if mode == "streak" and psd_width <= 0:
         raise ValueError("psd_width must be > 0")
 
     # Output allocation
-    output_result = np.empty_like(sinogram)
+    output_result = np.empty_like(sinogram, dtype=output_dtype)
 
     n_slices = sinogram.shape[0]
 
