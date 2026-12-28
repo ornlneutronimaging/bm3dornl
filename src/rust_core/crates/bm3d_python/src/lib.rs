@@ -1000,6 +1000,34 @@ pub fn fourier_svd_removal_py_f64<'py>(
 }
 
 // ============================================================================
+// Missing Pixels
+// ============================================================================
+
+/// Return a copy of a 2D sinogram (f32) with NaN filled from the valid views of each column.
+#[pyfunction]
+#[pyo3(name = "fill_nan_rust")]
+pub fn fill_nan_py<'py>(
+    py: Python<'py>,
+    sinogram: PyReadonlyArray2<'py, f32>,
+) -> Bound<'py, PyArray2<f32>> {
+    let mut image = standard_layout(sinogram.as_array()).into_owned();
+    bm3d_core::gaps::fill_nan(&mut image);
+    image.to_pyarray(py)
+}
+
+/// Return a copy of a 2D sinogram (f64) with NaN filled from the valid views of each column.
+#[pyfunction]
+#[pyo3(name = "fill_nan_rust_f64")]
+pub fn fill_nan_py_f64<'py>(
+    py: Python<'py>,
+    sinogram: PyReadonlyArray2<'py, f64>,
+) -> Bound<'py, PyArray2<f64>> {
+    let mut image = standard_layout(sinogram.as_array()).into_owned();
+    bm3d_core::gaps::fill_nan(&mut image);
+    image.to_pyarray(py)
+}
+
+// ============================================================================
 // Noise Estimation
 // ============================================================================
 
@@ -1303,6 +1331,7 @@ fn bm3d_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(multiscale_bm3d_streak_removal_2d, m)?)?;
     m.add_function(wrap_pyfunction!(fourier_svd_removal_py, m)?)?;
     m.add_function(wrap_pyfunction!(estimate_noise_sigma_py, m)?)?;
+    m.add_function(wrap_pyfunction!(fill_nan_py, m)?)?;
 
     // f64 (double precision) functions
     m.add_function(wrap_pyfunction!(bm3d_hard_thresholding_f64, m)?)?;
@@ -1320,6 +1349,7 @@ fn bm3d_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(multiscale_bm3d_streak_removal_2d_f64, m)?)?;
     m.add_function(wrap_pyfunction!(fourier_svd_removal_py_f64, m)?)?;
     m.add_function(wrap_pyfunction!(estimate_noise_sigma_py_f64, m)?)?;
+    m.add_function(wrap_pyfunction!(fill_nan_py_f64, m)?)?;
 
     Ok(())
 }

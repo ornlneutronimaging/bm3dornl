@@ -29,6 +29,19 @@
 - float32 and float64 stacks keep their values. In single-scale streak and
   generic mode they also keep their type. Multiscale and Fourier-SVD stacks
   return float32, as before.
+- **Behavior change** — NaN in a Python sinogram or stack marks a missing
+  pixel in every mode and in `fourier_svd_removal`. It is filled from the valid
+  views of its column before filtering and is NaN again in the result. One NaN
+  used to switch off the scaling of a whole single-scale stack, so a
+  `sigma_random` set by hand filtered every slice far too weakly or too
+  strongly. Pixels near a NaN stayed without denoising, Fourier-SVD returned
+  the whole slice as NaN, and multiscale could replace NaN with a number.
+  Filter such data again if you kept results from an earlier version. Data
+  without NaN gives the same result.
+- In streak mode with estimated noise, a wide region of NaN can make the rest
+  of its slice less clean, because the filled pixels enter the estimate.
+- A single-scale stack that holds both NaN and infinity stops with the same
+  error as one that holds only infinity. It used to run without scaling.
 
 ## 0.16.0 - 2026-12-25
 
