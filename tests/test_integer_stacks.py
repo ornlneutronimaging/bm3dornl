@@ -3,10 +3,10 @@
 import numpy as np
 import pytest
 
-from bm3dornl import bm3d_ring_artifact_removal
+from bm3dornl import bm3d_ring_artifact_removal, bm3d_rust
 from bm3dornl.fourier_svd import fourier_svd_removal
 
-INTEGERS = [np.uint8, np.uint16, np.int16, np.uint32]
+INTEGERS = [np.uint8, np.uint16, np.int16, np.uint32, np.int64]
 MODES = [
     {},
     {"sigma_random": 0.1},
@@ -42,6 +42,16 @@ def test_integer_stack_equals_float32_stack(dtype, kwargs):
     assert np.any(actual != np.rint(actual))
 
 
+@pytest.mark.parametrize("kwargs", MODES)
+def test_boolean_stack_equals_float32_stack(kwargs):
+    stack = low_counts(np.bool_)
+    assert 0 < stack.mean() < 1
+    assert_same_float32(
+        bm3d_ring_artifact_removal(stack, batch_size=2, **kwargs),
+        bm3d_ring_artifact_removal(stack.astype(np.float32), batch_size=2, **kwargs),
+    )
+
+
 @pytest.mark.parametrize("dtype", INTEGERS)
 def test_values_below_zero_do_not_wrap(dtype):
     stack = low_counts(dtype)
@@ -70,6 +80,28 @@ def test_integers_above_the_exact_float32_range_round_first(mode):
     )
 
 
+@pytest.mark.parametrize("dtype", [np.uint32, np.int64])
+@pytest.mark.parametrize("mode", ["streak", "generic"])
+def test_bounds_round_like_the_pixels(monkeypatch, dtype, mode):
+    steps = np.random.default_rng(4).integers(0, 2, (2, 24, 32), dtype=dtype)
+    stack = steps + dtype(16_777_217)
+    assert (stack.min(), stack.max()) == (16_777_217, 16_777_218)
+    kernel = bm3d_rust.filter_stack
+    bounds = []
+
+    def record(images, limits, *args, **kwargs):
+        bounds.append(limits)
+        return kernel(images, limits, *args, **kwargs)
+
+    monkeypatch.setattr(bm3d_rust, "filter_stack", record)
+    kwargs = {"mode": mode, "sigma_random": 0.05}
+    assert_same_float32(
+        bm3d_ring_artifact_removal(stack, **kwargs),
+        bm3d_ring_artifact_removal(stack.astype(np.float32), **kwargs),
+    )
+    assert bounds == [(16_777_216.0, 16_777_218.0)] * 2
+
+
 @pytest.mark.parametrize("kwargs", MODES[:3])
 def test_floating_stack_keeps_its_dtype(kwargs):
     stack = low_counts(np.float32)
@@ -80,7 +112,7 @@ def test_floating_stack_keeps_its_dtype(kwargs):
     np.testing.assert_array_equal(double, single)
 
 
-@pytest.mark.parametrize("dtype", INTEGERS)
+@pytest.mark.parametrize("dtype", [*INTEGERS, np.bool_])
 @pytest.mark.parametrize("rows", [96, 8])
 def test_fourier_svd_removal_returns_float32_for_integers(dtype, rows):
     image = low_counts(dtype)[0, :rows]
