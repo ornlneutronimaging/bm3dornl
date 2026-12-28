@@ -1049,8 +1049,9 @@ pub fn estimate_noise_sigma_py_f64(sinogram: PyReadonlyArray2<'_, f64>) -> PyRes
 
 /// Multi-scale BM3D streak removal for 2D sinograms (f32 precision).
 ///
-/// This function wraps single-scale BM3D in a coarse-to-fine pyramid
-/// for handling wide streaks.
+/// This function wraps single-scale BM3D in a coarse-to-fine pyramid. It
+/// reduces narrow stripes, and wider ones in some still scenes. Wide bands can
+/// remain when the object moves with the angle.
 ///
 /// Parameters
 /// ----------

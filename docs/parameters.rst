@@ -287,6 +287,7 @@ Multiscale Mode (Experimental)
 .. warning::
 
    Multiscale mode is experimental. It may over-process regular sinograms.
+   Wide bands can stay in the result when the object moves with the angle.
 
 .. list-table::
    :header-rows: 1
@@ -297,7 +298,8 @@ Multiscale Mode (Experimental)
      - Description
    * - ``multiscale``
      - ``False``
-     - Enable multi-scale BM3D for wide streaks. Only works with ``mode="streak"``.
+     - Enable multi-scale BM3D. Only works with ``mode="streak"``. See
+       :ref:`which stripes it reduces <multiscale-limits>`.
    * - ``num_scales``
      - ``None``
      - Override automatic scale selection. ``None`` uses
@@ -308,6 +310,21 @@ Multiscale Mode (Experimental)
    * - ``debin_iterations``
      - ``30``
      - Iterations used to expand each binned correction to the original width.
+
+.. _multiscale-limits:
+
+Which stripes it reduces
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Multiscale mode reduces narrow stripes. In some still scenes, such as a flat
+field with little noise, it also removes part of wider bands. When the object
+moves with the angle, as in most scans, wide bands can stay almost as strong
+as after single-scale processing: the coarse levels skip columns whose values
+vary with the angle. The filter gives no warning.
+
+Compare the input, the result and their difference before you rely on it for
+wide bands. A larger ``num_scales`` does not remove this limit and can leave
+stronger stripes.
 
 Walls and nearby stripes
 ~~~~~~~~~~~~~~~~~~~~~~~~

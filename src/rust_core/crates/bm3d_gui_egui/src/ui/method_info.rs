@@ -129,11 +129,12 @@ const MULTISCALE_STREAK_INFO: MethodInfo = MethodInfo {
          detector axis.",
         "Process coarse-to-fine: run Streak-mode BM3D at each scale and propagate the \
          denoised residual to the next finer level.",
-        "Debin with cubic spline interpolation so that wide streaks captured at coarse \
-         scales are removed at full resolution.",
+        "Debin the coarse corrections with cubic spline interpolation and add them to the \
+         next finer level.",
     ],
-    use_when: "Wide ring artifacts that single-scale BM3D cannot capture within one patch. \
-               Slower than Streak; increase Scales for wider streaks.",
+    use_when: "Experimental. Narrow stripes, and wider ones in some scenes where the object \
+               stays still. Wide bands can stay when the object moves with the angle: check \
+               the Difference panel. Slower than Streak.",
     sources: &[
         "src/rust_core/crates/bm3d_core/src/multiscale.rs",
         "src/rust_core/crates/bm3d_core/src/orchestration.rs",

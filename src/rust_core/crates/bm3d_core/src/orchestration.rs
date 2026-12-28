@@ -87,7 +87,7 @@ pub enum RingRemovalMode {
     #[default]
     Streak,
     /// Multi-scale BM3D with streak pre-subtraction.
-    /// Handles wide streaks via pyramid processing.
+    /// Wide bands can remain when the object moves with the angle.
     MultiscaleStreak,
     /// Fourier-SVD algorithm.
     /// Uses FFT-guided energy detection with rank-1 SVD for streak removal.

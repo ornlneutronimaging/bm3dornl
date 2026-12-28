@@ -240,6 +240,8 @@ sigma is in log units, which are the input units for Attenuation data. With
 automatic **Scales**, planes under 80 pixels wide have no coarse scale. The
 method then runs Streak on the logged plane, and sigma is a fraction of that
 plane's range.
+The method reduces narrow stripes. Wide bands can stay when the object moves
+with the angle; see :ref:`which stripes it reduces <multiscale-limits>`.
 **Fourier-SVD** does not use sigma. **BM4D** always takes sigma in input units.
 
 Test a region

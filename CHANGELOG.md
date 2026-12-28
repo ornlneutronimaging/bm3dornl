@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The README, the documentation, the docstrings and the GUI no longer promise
+  that Multiscale removes wide streaks. It reduces narrow stripes, and wider
+  ones in some scenes where the object stays still. Wide bands can stay when
+  the object moves with the angle, as in most scans. The filter is unchanged.
+
 ## 0.16.0 - 2026-12-25
 
 ### Added
