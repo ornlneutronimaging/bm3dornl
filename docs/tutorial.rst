@@ -194,6 +194,10 @@ Pass a three-dimensional array to process a sinogram stack:
         batch_size=32,  # Control memory usage
     )
 
+Integer stacks give a float32 result, so fractions and values below zero are
+kept. Integers above 2\ :sup:`24` in magnitude are rounded to the nearest
+float32 value first. float32 and float64 stacks keep their type.
+
 Evaluating Results
 ------------------
 
