@@ -422,7 +422,7 @@ impl Bm3dParameters {
         (
             Some(RingRemovalMode::MultiscaleStreak),
             "Multiscale Streak",
-            "Wide ring artifacts",
+            "Narrow stripes; wide bands can stay (experimental)",
         ),
         (
             Some(RingRemovalMode::Streak),
@@ -543,9 +543,10 @@ impl Bm3dParameters {
 
         ui.horizontal(|ui| {
             ui.label("Scales:").on_hover_text(
-                "Number of pyramid scales for multi-scale processing.\n\
-                 0 = Auto (recommended): automatically determines based on image width.\n\
-                 Higher values handle wider streaks but are slower.",
+                "Number of coarse pyramid levels.\n\
+                 0 = Auto (recommended): up to three levels, chosen by the image width.\n\
+                 1 to 6 set the number of levels.\n\
+                 More levels can take longer and can leave wide bands.",
             );
             if ui
                 .add(egui::DragValue::new(&mut self.num_scales).range(0..=6))

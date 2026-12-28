@@ -126,7 +126,8 @@ def bm3d_ring_artifact_removal(
         ``(1, 1, 1)`` disables it. Generic stacks validate shape. Multiscale
         and Fourier-SVD ignore it. ``None`` estimates the map per slice.
     multiscale : bool, optional
-        Enable multiscale processing for wide streaks. Default: ``False``.
+        Enable experimental multiscale processing. It reduces narrow stripes,
+        and wider ones in some scenes. Wide bands can stay. Default: ``False``.
     num_scales : int | None, optional
         Override the multiscale depth. ``None`` selects
         ``min(3, max(0, floor(log2(width / 40))))``.

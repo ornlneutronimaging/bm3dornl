@@ -12,7 +12,8 @@ This pure Rust crate implements block-matching and three-dimensional filtering
 - **BM4D:** Denoise reconstructed volumes across all three axes.
 - **Generic float support:** Use `f32` or `f64` through the `Bm3dFloat` trait.
 - **Streak removal:** Target vertical artifacts in neutron and X-ray imaging.
-- **Multiscale processing:** Process streaks wider than one scale can capture.
+- **Multiscale processing (experimental):** Reduce narrow stripes, and wider ones in
+  some scenes. Wide bands can stay.
 - **Fourier-SVD method:** Combine frequency detection with rank-one matrix decomposition.
 - **Parallel processing:** Use Rayon and integral-image block matching.
 
@@ -53,7 +54,7 @@ let denoised = bm3d_ring_artifact_removal(image.view(), RingRemovalMode::Streak,
 
 - `bm4d::bm4d_denoise` - Denoise a 3D volume
 - `bm3d_ring_artifact_removal` - Denoise a 2D image or remove sinogram streaks
-- `multiscale_bm3d_streak_removal` - Multiscale processing for wide streaks
+- `multiscale_bm3d_streak_removal` - Multiscale streak removal (experimental)
 
 ### Configuration
 
