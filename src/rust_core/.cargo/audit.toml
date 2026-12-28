@@ -1,6 +1,3 @@
 # An accepted advisory needs its ID here and a comment with the reason.
 [advisories]
-ignore = [
-    # zbus reaches only the Linux app.
-    "RUSTSEC-2026-0724",
-]
+ignore = []
