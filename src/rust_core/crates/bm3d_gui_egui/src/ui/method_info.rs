@@ -132,9 +132,9 @@ const MULTISCALE_STREAK_INFO: MethodInfo = MethodInfo {
         "Debin the coarse corrections with cubic spline interpolation and add them to the \
          next finer level.",
     ],
-    use_when: "Experimental. Narrow stripes, and wider ones in some scenes where the object \
-               stays still. Wide bands can stay when the object moves with the angle: check \
-               the Difference panel. Slower than Streak.",
+    use_when: "Experimental. Narrow stripes, and wider ones in some scenes. Wide bands can \
+               stay: compare Original, Processed and Difference, because a band that stays is \
+               not visible in Difference. Slower than Streak.",
     sources: &[
         "src/rust_core/crates/bm3d_core/src/multiscale.rs",
         "src/rust_core/crates/bm3d_core/src/orchestration.rs",

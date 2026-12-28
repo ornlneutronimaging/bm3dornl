@@ -11,7 +11,7 @@
 //! 2. Processing coarse-to-fine, propagating denoised residuals
 //! 3. Using cubic spline interpolation for debinning
 //!
-//! Wide bands can remain when the object moves with the angle.
+//! Wide bands can remain, for example where a column varies strongly over the views.
 
 use crate::utils::compute_1d_median_filter;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
@@ -858,8 +858,8 @@ fn compute_mad_internal<F: Bm3dFloat>(data: ArrayView2<F>) -> F {
 /// Multi-scale BM3D streak removal for 2D sinograms.
 ///
 /// This function wraps single-scale BM3D in a coarse-to-fine pyramid. It
-/// reduces narrow stripes, and wider ones in some still scenes. Wide bands can
-/// remain when the object moves with the angle.
+/// reduces narrow stripes, and wider ones in some scenes. Wide bands can
+/// remain, for example where a column varies strongly over the views.
 ///
 /// # Algorithm
 ///

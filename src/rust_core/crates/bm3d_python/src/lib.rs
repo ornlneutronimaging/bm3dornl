@@ -1050,13 +1050,14 @@ pub fn estimate_noise_sigma_py_f64(sinogram: PyReadonlyArray2<'_, f64>) -> PyRes
 /// Multi-scale BM3D streak removal for 2D sinograms (f32 precision).
 ///
 /// This function wraps single-scale BM3D in a coarse-to-fine pyramid. It
-/// reduces narrow stripes, and wider ones in some still scenes. Wide bands can
-/// remain when the object moves with the angle.
+/// reduces narrow stripes, and wider ones in some scenes. Wide bands can
+/// remain, for example where a column varies strongly over the views.
 ///
 /// Parameters
 /// ----------
 /// sinogram : numpy.ndarray
-///     Input 2D sinogram (H × W), dtype float32. Assumes log-transformed data.
+///     Input 2D sinogram (H × W), dtype float32. Linear transmission data by default.
+///     Log-transformed data needs `log_domain_input=True`.
 /// num_scales : int, optional
 ///     Override automatic scale calculation. If None, uses floor(log2(width/40)).
 /// filter_strength : float, optional
@@ -1076,6 +1077,9 @@ pub fn estimate_noise_sigma_py_f64(sinogram: PyReadonlyArray2<'_, f64>) -> PyRes
 /// search_step : int, optional
 ///     Stride between candidate positions in the block-matching search.
 ///     Default: None (step_size at every scale)
+/// log_domain_input : bool, optional
+///     Set to True for log-transformed input. This skips the internal logarithm and
+///     exponential. Default: False
 ///
 /// Returns
 /// -------
@@ -1181,7 +1185,8 @@ pub fn multiscale_bm3d_streak_removal_2d<'py>(
 
 /// Multi-scale BM3D streak removal for 2D sinograms (f64 precision).
 ///
-/// See `multiscale_bm3d_streak_removal_2d` for full documentation.
+/// The input is linear transmission data by default. Log-transformed data needs
+/// `log_domain_input=True`. See `multiscale_bm3d_streak_removal_2d` for full documentation.
 #[pyfunction]
 #[pyo3(signature = (
     sinogram,

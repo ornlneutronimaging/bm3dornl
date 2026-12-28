@@ -6,8 +6,11 @@
 
 - The README, the documentation, the docstrings and the GUI no longer promise
   that Multiscale removes wide streaks. It reduces narrow stripes, and wider
-  ones in some scenes where the object stays still. Wide bands can stay when
-  the object moves with the angle, as in most scans. The filter is unchanged.
+  ones in some scenes. Wide bands can stay, also when nothing moves: the coarse
+  levels skip groups with a column that varies strongly over the views. The
+  filter is unchanged.
+- The docstrings of the multiscale functions in `bm3d_rust` say that the input
+  is linear transmission data unless `log_domain_input=True`.
 
 ## 0.16.0 - 2026-12-25
 

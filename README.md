@@ -24,8 +24,7 @@ The library provides a Python API backed by Rust. Features include:
 - **Generic denoising** reduces white noise in each image plane.
 - **Streak removal** targets vertical detector artifacts.
 - **Multiscale processing** (experimental) reduces narrow stripes, and wider
-  ones in some scenes where the object stays still. Wide bands can stay when
-  the object moves with the angle.
+  ones in some scenes. Wide bands can stay.
 - **Fourier-SVD** combines frequency detection with rank-one matrix decomposition.
 - **Stack processing** batches three-dimensional sinogram data.
 - **Rust processing** accelerates block matching and transforms.
@@ -151,7 +150,7 @@ denoised = bm3d_ring_artifact_removal(
 )
 
 # Multi-scale BM3D (experimental, v0.7.0+): reduces narrow stripes; wide bands
-# can stay when the object moves with the angle
+# can stay
 denoised = bm3d_ring_artifact_removal(
     sinogram,
     mode="streak",
@@ -324,7 +323,7 @@ Parameter Reference
 | `search_step` | `None` | Stride between candidate positions in the block-matching search. `None` uses 1 (every position) in generic mode and `step_size` in streak and multiscale modes. |
 | `batch_size` | `32` | Batch size for stack processing |
 | `streak_sigma_smooth` | `3.0` | Smoothing for streak mode (streak mode only) |
-| `multiscale` | `False` | Enable multi-scale processing (experimental). It reduces narrow stripes, and wider ones in some still scenes; wide bands can stay when the object moves with the angle |
+| `multiscale` | `False` | Enable multi-scale processing (experimental). It reduces narrow stripes, and wider ones in some scenes; wide bands can stay |
 | `num_scales` | `None` | Number of scales (`None` selects it automatically) |
 | `filter_strength` | `1.0` | Filtering strength multiplier for multi-scale |
 | `debin_iterations` | `30` | Cubic-spline expansion iterations for multiscale corrections |

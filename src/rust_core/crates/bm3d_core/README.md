@@ -13,8 +13,7 @@ This pure Rust crate implements block-matching and three-dimensional filtering
 - **Generic float support:** Use `f32` or `f64` through the `Bm3dFloat` trait.
 - **Streak removal:** Target vertical artifacts in neutron and X-ray imaging.
 - **Multiscale processing (experimental):** Reduce narrow stripes, and wider ones in
-  some scenes where the object stays still. Wide bands can stay when the object moves
-  with the angle.
+  some scenes. Wide bands can stay.
 - **Fourier-SVD method:** Combine frequency detection with rank-one matrix decomposition.
 - **Parallel processing:** Use Rayon and integral-image block matching.
 
