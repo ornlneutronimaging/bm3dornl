@@ -322,43 +322,6 @@ alone when one column in it varies strongly over the views. A moving object
 edge or strong pixel noise can cause such variation. The filter gives no
 warning.
 
-The table shows how much of a band's depth stayed in one test on synthetic
-data: 480 views, 720 columns, 5,000 counts, 1% column gain noise and bands of
-5%, mean of two noise seeds.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 25 25 25 25
-
-   * - Scene and band width
-     - Single scale
-     - Multiscale, automatic scales
-     - Multiscale, ``num_scales=5``
-   * - Moving object, 4 pixels
-     - 0.30
-     - 0.31
-     - 0.31
-   * - Moving object, 16 pixels
-     - 0.78
-     - 0.79
-     - 0.79
-   * - Centered still disc, 4 pixels
-     - 0.31
-     - 0.33
-     - 0.83
-   * - Centered still disc, 16 pixels
-     - 0.77
-     - 0.77
-     - 0.97
-   * - Flat field, 4 pixels
-     - 0.22
-     - 0.16
-     - 0.16
-   * - Flat field, 16 pixels
-     - 0.79
-     - 0.52
-     - 0.52
-
 Compare the input and the result as well as their difference. A band that
 stays does not appear in the difference.
 
