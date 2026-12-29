@@ -236,7 +236,8 @@ streaks in the copied slices are not removed.
 NaN marks :ref:`missing pixels <missing-pixels>` with every method except
 **BM4D** and with every sigma setting. The filter fills them, and they are NaN
 again in the result. A note gives the number of NaN pixels in the processed
-slices. BM4D stops and names the first one.
+slices. BM4D stops with an error. In region and batch runs the error gives the
+position of the first NaN or infinite value.
 
 **Multiscale Streak** has no units menu. It works on the logarithm of
 Transmission data, where one SD in data units has no single equivalent. Its

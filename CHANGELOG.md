@@ -46,11 +46,13 @@
   without denoising, Fourier-SVD saved whole slices of NaN and Multiscale
   Streak replaced NaN with a number, all without a warning. Process such files
   again. BM4D and the C library still refuse NaN.
-- In single-scale modes, columns without a valid pixel do not enter the noise
-  estimate. Beside a wide region of NaN the result can still be less clean than
-  without it. On synthetic data, streak mode was less clean than in 0.16.0 in
-  two cases: where the region ended within about 15 columns of a sharp object
-  border, and where 60% or more of the columns in the middle were missing.
+- In single-scale modes, columns without a valid pixel do not enter the
+  automatic noise estimate. Beside a wide region of NaN the result can still be
+  less clean than without it. On synthetic data, these cases were less clean
+  than in 0.16.0: streak mode with 20% NaN columns split between both edges,
+  where the region ended 10 columns from a sharp object border, streak mode with
+  60% and 70% in the middle, and Multiscale with 5% and 20% split between both
+  edges.
 - A single-scale stack that holds both NaN and infinity stops with the same
   error as one that holds only infinity. It used to run without scaling.
 - On macOS and Linux, turning error logs off in the GUI could fail with

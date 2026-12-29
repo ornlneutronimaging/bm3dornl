@@ -289,8 +289,11 @@ Missing pixels
 NaN marks a missing pixel in every mode and in
 :func:`~bm3dornl.fourier_svd.fourier_svd_removal`. It is filled from the valid
 views of its column before filtering, or from the neighboring columns if the
-column has none. The result is NaN at the same places. In single-scale modes,
-columns without a valid pixel do not enter the noise estimate.
+column has none. The result is NaN at the same places.
+
+The automatic noise estimate of the single-scale modes leaves out columns
+without a valid pixel. Local noise maps and Multiscale can still use filled
+values.
 
 Valid columns beside a wide gap can be less clean than without the gap, most of
 all where a sharp object border lies close to it.

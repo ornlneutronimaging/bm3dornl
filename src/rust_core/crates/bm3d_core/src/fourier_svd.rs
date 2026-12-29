@@ -262,7 +262,7 @@ pub fn fourier_svd_removal<F: Bm3dFloat>(
     if !gaps.any() {
         return remove_streaks(sinogram, fft_alpha, notch_width);
     }
-    // Keeps valid columns in the majority of every median window.
+    // Caps each gap below half a median window, because filled columns hold no streak detail.
     let columns = gaps.columns(MEDIAN_WINDOW / 2);
     let mut image = sinogram.select(Axis(1), &columns);
     gaps.fill(&mut image);
