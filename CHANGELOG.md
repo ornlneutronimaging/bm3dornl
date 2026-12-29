@@ -39,6 +39,13 @@
   Filter such data again if you kept results from an earlier version. Data
   without NaN gives the same result. The image and stack filters of the
   `bm3d_core` crate treat NaN in the same way.
+- **Behavior change** — The GUI and batch runs treat NaN like the Python
+  functions with Generic, Streak, Multiscale Streak and Fourier-SVD, for every
+  sigma setting, and a note gives the number of NaN pixels. A sigma in data
+  units used to stop the run. With Auto or a fraction, pixels near a NaN stayed
+  without denoising, Fourier-SVD saved whole slices of NaN and Multiscale
+  Streak replaced NaN with a number, all without a warning. Process such files
+  again. BM4D and the C library still refuse NaN.
 - In single-scale modes, columns without a valid pixel do not enter the noise
   estimate. Beside a wide region of NaN the result can still be less clean than
   without it. On synthetic data, streak mode was less clean than in 0.16.0 in

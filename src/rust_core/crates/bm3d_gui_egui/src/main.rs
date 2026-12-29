@@ -162,8 +162,8 @@ fn is_tiff(path: &std::path::Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
 }
 
-/// Warn under a result about slices that its sigma left unfiltered.
-pub(crate) fn unfiltered_slices_notes(ui: &mut egui::Ui, result: &Volume3D, prefix: &str) {
+/// Warn under a result about slices left unfiltered and about NaN pixels.
+pub(crate) fn slice_notes(ui: &mut egui::Ui, result: &Volume3D, prefix: &str) {
     for note in result.slice_counts.notes() {
         ui.colored_label(ui::colors::warning(ui), format!("⚠ {prefix}{note}"));
     }
@@ -791,7 +791,7 @@ impl App {
                     ProcessingState::Completed => "",
                     _ => "Last result · ",
                 };
-                unfiltered_slices_notes(ui, result, prefix);
+                slice_notes(ui, result, prefix);
             }
             let error = self.bm3d_params.validation_error(self.volume.as_ref());
             let can_process = error.is_none() && self.can_start_job();

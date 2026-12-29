@@ -223,9 +223,8 @@ These rules apply to data units:
   The filter would replace so small a value with an estimate.
 - **Constant slice:** Copied. A range of 1e-10 data units or less counts as
   constant, as it does in the filter.
-- **NaN or infinite values:** The run stops and names the slice, counted
-  from 1. The filter would skip the pixels around each NaN without warning.
-  A fraction run does not check for these values.
+- **Infinite values:** The run stops and names the slice, counted from 1.
+  A fraction run does not check for them.
 - **Log-transformed data:** Sigma is still in the units of the loaded
   values, so for attenuation data enter the SD of the attenuation.
 
@@ -233,6 +232,11 @@ After a run, a note counts the slices that sigma left unfiltered, gives the
 reason and says whether to lower or raise sigma. It stays with the result
 until another run completes. Constant slices are not counted. With Streak,
 streaks in the copied slices are not removed.
+
+NaN marks :ref:`missing pixels <missing-pixels>` with every method except
+**BM4D** and with every sigma setting. The filter fills them, and they are NaN
+again in the result. A note gives the number of NaN pixels in the processed
+slices. BM4D stops and names the first one.
 
 **Multiscale Streak** has no units menu. It works on the logarithm of
 Transmission data, where one SD in data units has no single equivalent. Its
