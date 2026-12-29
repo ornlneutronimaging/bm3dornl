@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.17.0 - 2026-12-28
+## 0.17.0 - 2026-12-29
 
 ### Changed
 
@@ -48,11 +48,15 @@
   again. BM4D and the C library still refuse NaN.
 - In single-scale modes, columns without a valid pixel do not enter the
   automatic noise estimate. Beside a wide region of NaN the result can still be
-  less clean than without it. On synthetic data, these cases were less clean
-  than in 0.16.0: streak mode with 20% NaN columns split between both edges,
-  where the region ended 10 columns from a sharp object border, streak mode with
-  60% and 70% in the middle, and Multiscale with 5% and 20% split between both
-  edges.
+  less clean than without it. On synthetic images with values from about 0.4 to
+  1, these shares of NaN columns gave a larger rms error than 0.16.0:
+  - Streak, 19 to 28% split between both edges, where the region ends close to a
+    sharp object border. Largest loss at 25%: 0.0126 instead of 0.0092.
+  - Streak, 60 to 70% in the middle. Largest loss at 65%: 0.0183 instead of
+    0.0124. With sigma set by hand, both ranges start one percentage point lower.
+  - Multiscale, 4 to 6% and 22 to 29% split between both edges. Largest loss at
+    23%: 0.0210 instead of 0.0144. That is also worse than the unfiltered image,
+    0.0158.
 - A single-scale stack that holds both NaN and infinity stops with the same
   error as one that holds only infinity. It used to run without scaling.
 - On macOS and Linux, turning error logs off in the GUI could fail with
