@@ -53,6 +53,8 @@
   border, and where 60% or more of the columns in the middle were missing.
 - A single-scale stack that holds both NaN and infinity stops with the same
   error as one that holds only infinity. It used to run without scaling.
+- On macOS and Linux, turning error logs off in the GUI could fail with
+  "Diagnostics are busy" while the program was starting another one.
 
 ## 0.16.0 - 2026-12-25
 
