@@ -1,6 +1,6 @@
 use crate::{
     Bm3dConfig, Bm3dFloat, Bm3dKernelConfig, Bm3dMode, Bm3dPlans, RingRemovalMode,
-    estimate_noise_sigma,
+    gaps::Gaps,
     pipeline::{KernelScratchPool, run_bm3d_step_with_scratch},
     streak::{streak_profile, streak_profile_and_restoration},
 };
@@ -81,6 +81,8 @@ impl<'a, F: Bm3dFloat> StackFilter<'a, F> {
     /// Filter one single-scale stack plane using the global intensity bounds.
     ///
     /// Bounds and profile weights use double precision before conversion to the pixel type.
+    /// NaN marks missing pixels, which the bounds must leave out. They are filled before
+    /// filtering and are NaN again in the result.
     ///
     /// # Errors
     /// Accepts only streak and generic modes. Returns an error for other modes,
@@ -99,6 +101,8 @@ impl<'a, F: Bm3dFloat> StackFilter<'a, F> {
         }
         base.validate()?;
         crate::pipeline::check_image_size(image.nrows(), image.ncols(), base.patch_size)?;
+        let gaps = Gaps::find(image.view());
+        gaps.fill(&mut image);
         let lo = F::from_f64_c(bounds.0);
         let range = F::from_f64_c(bounds.1 - bounds.0);
         if bounds.1 > bounds.0 {
@@ -145,7 +149,7 @@ impl<'a, F: Bm3dFloat> StackFilter<'a, F> {
         };
         let sigma = F::from_f64_c(base.sigma_random);
         let config = Bm3dKernelConfig {
-            sigma_random: resolve_sigma(sigma, || estimate_noise_sigma(image.view())),
+            sigma_random: resolve_sigma(sigma, || gaps.noise_sigma(image.view())),
             patch_size: base.patch_size,
             step_size: base.step_size,
             search_window: base.search_window,
@@ -180,6 +184,7 @@ impl<'a, F: Bm3dFloat> StackFilter<'a, F> {
             }
             result.mapv_inplace(|v| v * range + lo);
         }
+        gaps.restore(&mut result);
         Ok(result)
     }
 }

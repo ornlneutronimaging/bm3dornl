@@ -17,6 +17,7 @@ use crate::utils::compute_1d_median_filter;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, s};
 
 use crate::float_trait::Bm3dFloat;
+use crate::gaps::Gaps;
 use crate::orchestration::{Bm3dConfig, RingRemovalMode, bm3d_ring_artifact_removal};
 use crate::pipeline::check_image_size;
 
@@ -912,6 +913,15 @@ pub fn multiscale_bm3d_streak_removal_with_plans<F: Bm3dFloat>(
     config.validate()?;
     let (rows, cols) = sinogram.dim();
     check_image_size(rows, cols, config.bm3d_config.patch_size)?;
+
+    let gaps = Gaps::find(sinogram);
+    if gaps.any() {
+        let mut filled = sinogram.to_owned();
+        gaps.fill(&mut filled);
+        let mut output = multiscale_bm3d_streak_removal_with_plans(filled.view(), config, plans)?;
+        gaps.restore(&mut output);
+        return Ok(output);
+    }
 
     if config.log_domain_input {
         return multiscale_denoise_log_domain(sinogram, config, plans);

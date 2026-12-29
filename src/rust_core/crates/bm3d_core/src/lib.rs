@@ -13,7 +13,7 @@ pub mod bm4d;
 pub mod filtering;
 pub mod float_trait;
 pub mod fourier_svd;
-pub mod gaps;
+mod gaps;
 pub mod multiscale;
 pub mod noise_estimation;
 pub mod orchestration;

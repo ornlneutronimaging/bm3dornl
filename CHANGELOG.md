@@ -37,9 +37,13 @@
   strongly. Pixels near a NaN stayed without denoising, Fourier-SVD returned
   the whole slice as NaN, and multiscale could replace NaN with a number.
   Filter such data again if you kept results from an earlier version. Data
-  without NaN gives the same result.
-- In streak mode with estimated noise, a wide region of NaN can make the rest
-  of its slice less clean, because the filled pixels enter the estimate.
+  without NaN gives the same result. The image and stack filters of the
+  `bm3d_core` crate treat NaN in the same way.
+- In single-scale modes, columns without a valid pixel do not enter the noise
+  estimate. Beside a wide region of NaN the result can still be less clean than
+  without it. On synthetic data, streak mode was less clean than in 0.16.0 in
+  two cases: where the region ended within about 15 columns of a sharp object
+  border, and where 60% or more of the columns in the middle were missing.
 - A single-scale stack that holds both NaN and infinity stops with the same
   error as one that holds only infinity. It used to run without scaling.
 

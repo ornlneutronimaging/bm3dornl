@@ -281,6 +281,23 @@ Advanced Parameters
      - Optional local noise map for single-scale streak stacks. Generic
        stacks check its shape but use scalar noise.
 
+.. _missing-pixels:
+
+Missing pixels
+--------------
+
+NaN marks a missing pixel in every mode and in
+:func:`~bm3dornl.fourier_svd.fourier_svd_removal`. It is filled from the valid
+views of its column before filtering, or from the neighboring columns if the
+column has none. The result is NaN at the same places. In single-scale modes,
+columns without a valid pixel do not enter the noise estimate.
+
+Valid columns beside a wide gap can be less clean than without the gap, most of
+all where a sharp object border lies close to it.
+
+Infinity does not mark a missing pixel. Single-scale stacks that contain it
+stop with an error. ``bm4d_denoise`` and the C library refuse NaN and infinity.
+
 Multiscale Mode (Experimental)
 ------------------------------
 
