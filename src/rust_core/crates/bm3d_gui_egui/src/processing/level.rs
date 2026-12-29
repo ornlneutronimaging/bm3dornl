@@ -20,18 +20,21 @@ impl Level {
     /// # Errors
     ///
     /// Returns an error if `sigma` is not positive and finite, or if a value or
-    /// the gray range of `slice` is not finite.
+    /// the gray range of `slice` is infinite. NaN is skipped.
     pub(super) fn of(slice: ArrayView2<f32>, sigma: f32) -> Result<Self, String> {
         if !(sigma > 0.0 && sigma.is_finite()) {
             return Err("Sigma must be positive and finite.".into());
         }
         let (mut min, mut max) = (f32::INFINITY, f32::NEG_INFINITY);
         for &v in slice {
-            if !v.is_finite() {
-                return Err(NONFINITE.into());
+            if v.is_infinite() {
+                return Err(INFINITE.into());
             }
             min = min.min(v);
             max = max.max(v);
+        }
+        if min > max {
+            return Ok(Self::Constant);
         }
         let range = max - min;
         if !range.is_finite() {
@@ -51,15 +54,17 @@ impl Level {
     }
 }
 
-pub(super) const NONFINITE: &str = "The image contains a NaN or infinite value.";
+pub(super) const INFINITE: &str = "The image contains an infinite value.";
 
-/// What a sigma in data units did with the slices of a result.
+/// What a run did with the slices of its input.
 #[derive(Default)]
 pub struct SliceCounts {
     pub filtered: usize,
     pub constant: usize,
     pub sigma_too_large: usize,
     pub sigma_too_small: usize,
+    /// NaN pixels in all slices.
+    pub missing: usize,
     /// The method also removes streaks from the slices it filters.
     pub removes_streaks: bool,
 }
@@ -74,7 +79,7 @@ impl SliceCounts {
         self.filtered == 0 && self.constant + self.unchanged() > 0
     }
 
-    /// One message for each reason that sigma left slices unfiltered.
+    /// One message for each reason that sigma left slices unfiltered and one for NaN pixels.
     pub fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
         for (count, problem, step) in [
@@ -98,6 +103,16 @@ impl SliceCounts {
             } else {
                 " Streaks in these slices were not removed."
             });
+        }
+        if self.missing > 0 {
+            let (pixels, stay) = match self.missing {
+                1 => ("pixel", "It stays"),
+                _ => ("pixels", "They stay"),
+            };
+            notes.push(format!(
+                "{} NaN {pixels} in the processed slices. {stay} NaN in the result.",
+                self.missing
+            ));
         }
         notes
     }
@@ -138,6 +153,15 @@ mod tests {
     }
 
     #[test]
+    fn nan_does_not_count_for_the_range() {
+        let mut slice = image(0.0, 8.0);
+        slice[[3, 4]] = f32::NAN;
+        assert_eq!(Level::of(slice.view(), 2.0), Ok(Level::Fraction(0.25)));
+        slice.fill(f32::NAN);
+        assert_eq!(Level::of(slice.view(), 2.0), Ok(Level::Constant));
+    }
+
+    #[test]
     fn invalid_levels_and_images_are_refused() {
         for sigma in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             for max in [7.0, 9.0] {
@@ -145,10 +169,10 @@ mod tests {
                 assert!(error.contains("positive and finite"), "{sigma}: {error}");
             }
         }
-        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for bad in [f32::INFINITY, f32::NEG_INFINITY] {
             let mut slice = image(0.0, 1.0);
             slice[[3, 4]] = bad;
-            assert_eq!(Level::of(slice.view(), 0.1), Err(NONFINITE.into()));
+            assert_eq!(Level::of(slice.view(), 0.1), Err(INFINITE.into()));
         }
         let extremes = ndarray::array![[f32::MIN, f32::MAX], [0.0, 1.0]];
         assert_eq!(

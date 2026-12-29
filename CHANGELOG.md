@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 - 2026-12-28
 
 ### Changed
 
@@ -37,11 +37,26 @@
   strongly. Pixels near a NaN stayed without denoising, Fourier-SVD returned
   the whole slice as NaN, and multiscale could replace NaN with a number.
   Filter such data again if you kept results from an earlier version. Data
-  without NaN gives the same result.
-- In streak mode with estimated noise, a wide region of NaN can make the rest
-  of its slice less clean, because the filled pixels enter the estimate.
+  without NaN gives the same result. The image and stack filters of the
+  `bm3d_core` crate treat NaN in the same way.
+- **Behavior change** — The GUI and batch runs treat NaN like the Python
+  functions with Generic, Streak, Multiscale Streak and Fourier-SVD, for every
+  sigma setting, and a note gives the number of NaN pixels. A sigma in data
+  units used to stop the run. With Auto or a fraction, pixels near a NaN stayed
+  without denoising, Fourier-SVD saved whole slices of NaN and Multiscale
+  Streak replaced NaN with a number, all without a warning. Process such files
+  again. BM4D and the C library still refuse NaN.
+- In single-scale modes, columns without a valid pixel do not enter the
+  automatic noise estimate. Beside a wide region of NaN the result can still be
+  less clean than without it. On synthetic data, these cases were less clean
+  than in 0.16.0: streak mode with 20% NaN columns split between both edges,
+  where the region ended 10 columns from a sharp object border, streak mode with
+  60% and 70% in the middle, and Multiscale with 5% and 20% split between both
+  edges.
 - A single-scale stack that holds both NaN and infinity stops with the same
   error as one that holds only infinity. It used to run without scaling.
+- On macOS and Linux, turning error logs off in the GUI could fail with
+  "Diagnostics are busy" while the program was starting another one.
 
 ## 0.16.0 - 2026-12-25
 

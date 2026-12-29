@@ -4,12 +4,7 @@ import numpy as np
 import logging
 
 try:
-    from .bm3d_rust import (
-        fill_nan_rust,
-        fill_nan_rust_f64,
-        fourier_svd_removal_rust,
-        fourier_svd_removal_rust_f64,
-    )
+    from .bm3d_rust import fourier_svd_removal_rust, fourier_svd_removal_rust_f64
 except ImportError:
     logging.warning("bm3d_rust module not found. Fourier-SVD will fail.")
     fourier_svd_removal_rust = None
@@ -66,16 +61,6 @@ def fourier_svd_removal(
             "Image too small for Fourier-SVD streak removal. Returning input."
         )
         return sinogram.astype(output_dtype, order="C")
-
-    missing = np.isnan(sinogram)
-    if missing.any():
-        if input_dtype == np.float64:
-            filled = fill_nan_rust_f64(sinogram)
-        else:
-            filled = fill_nan_rust(sinogram.astype(np.float32))
-        output = fourier_svd_removal(filled, fft_alpha, notch_width)
-        output[missing] = np.nan
-        return output.astype(output_dtype, copy=False)
 
     # Dispatch based on dtype
     if input_dtype == np.float32:

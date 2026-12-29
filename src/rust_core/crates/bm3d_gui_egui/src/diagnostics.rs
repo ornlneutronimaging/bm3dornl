@@ -30,6 +30,16 @@ struct Diagnostics {
     problem: Mutex<Option<&'static str>>,
 }
 
+#[derive(Debug)]
+struct MarkerLock(Handle);
+
+impl Drop for MarkerLock {
+    fn drop(&mut self) {
+        // A child process holds a copy of the descriptor, and so the lock, between fork and exec.
+        let _ = self.0.as_file().unlock();
+    }
+}
+
 fn data_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let base = env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -165,35 +175,40 @@ impl Diagnostics {
             .is_some_and(|s| self.shared_token().as_deref() == Some(&s))
     }
 
-    fn recording_permit(&self, session: &Arc<str>) -> io::Result<Option<Handle>> {
+    fn recording_permit(&self, session: &Arc<str>) -> io::Result<Option<MarkerLock>> {
         if !self.current(session) || self.shared_token().as_deref() != Some(session) {
             return Ok(None);
         }
         self.lock_for_recording(session, File::open(self.marker())?)
     }
 
-    fn lock_for_recording(&self, session: &Arc<str>, marker: File) -> io::Result<Option<Handle>> {
+    fn lock_for_recording(
+        &self,
+        session: &Arc<str>,
+        marker: File,
+    ) -> io::Result<Option<MarkerLock>> {
         // A panic must never wait for a lock.
-        marker.try_lock_shared()?;
-        let locked = Handle::from_file(marker)?;
+        let locked = MarkerLock(Handle::from_file(marker)?);
+        locked.0.as_file().try_lock_shared()?;
         let current = self.shared_token().as_deref() == Some(session)
-            && locked == Handle::from_path(self.marker())?
+            && locked.0 == Handle::from_path(self.marker())?
             && self.current(session);
         Ok(current.then_some(locked))
     }
 
-    fn lock_for_opt_out(&self, token: &str) -> io::Result<Handle> {
+    fn lock_for_opt_out(&self, token: &str) -> io::Result<MarkerLock> {
         let path = self.marker();
         // An exclusive NFS lock requires a writable descriptor.
         let file = File::options().read(true).write(true).open(&path)?;
-        let marker = Handle::from_file(file)?;
-        marker.as_file().try_lock()?;
+        let marker = MarkerLock(Handle::from_file(file)?);
+        marker.0.as_file().try_lock()?;
         let mut locked_token = String::new();
         marker
+            .0
             .as_file()
             .take(MARKER_LEN + 1)
             .read_to_string(&mut locked_token)?;
-        if locked_token != token || marker != Handle::from_path(path)? {
+        if locked_token != token || marker.0 != Handle::from_path(path)? {
             return Err(io::Error::other("Diagnostics setting changed"));
         }
         Ok(marker)

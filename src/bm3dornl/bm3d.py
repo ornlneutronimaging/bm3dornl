@@ -197,11 +197,6 @@ def bm3d_ring_artifact_removal(
 
     def filter_image(image):
         sinogram_f32 = np.ascontiguousarray(image, dtype=np.float32)
-        missing = np.isnan(sinogram_f32)
-        if missing.any():
-            output = filter_image(bm3d_rust.fill_nan_rust(sinogram_f32))
-            output[missing] = np.nan
-            return output
         if multiscale:
             return bm3d_rust.multiscale_bm3d_streak_removal_2d(
                 sinogram_f32,
@@ -289,8 +284,7 @@ def bm3d_ring_artifact_removal(
     # 1. Global Stats (Min/Max)
     d_min = sinogram.min()
     d_max = sinogram.max()
-    has_nan = np.isnan(d_min)
-    if has_nan:
+    if np.isnan(d_min):
         d_min = np.fmin.reduce(sinogram, axis=None)
         d_max = np.fmax.reduce(sinogram, axis=None)
     output_dtype = sinogram.dtype
@@ -345,13 +339,8 @@ def bm3d_ring_artifact_removal(
                 def callback(done, total, start=i):
                     _progress_cb(start + done, n_slices)
 
-            chunk = np.ascontiguousarray(sinogram[i:end], dtype=np.float32)
-            if has_nan:
-                missing = np.isnan(chunk)
-                chunk = np.stack([bm3d_rust.fill_nan_rust(image) for image in chunk])
-
             output_result[i:end] = bm3d_rust.filter_stack(
-                chunk,
+                np.ascontiguousarray(sinogram[i:end], dtype=np.float32),
                 (d_min, d_max),
                 mode == "streak",
                 sigma_random=sigma_random,
@@ -369,8 +358,6 @@ def bm3d_ring_artifact_removal(
                 sigma_map=chunk_map,
                 progress_callback=callback,
             )
-            if has_nan:
-                output_result[i:end][missing] = np.nan
     finally:
         if _progress_bar is not None:
             _progress_bar.close()

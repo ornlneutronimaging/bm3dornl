@@ -332,7 +332,6 @@ fn process_volume_worker(
         slice_axis,
         sigma_data,
     } = filter;
-    let nonfinite = input.first_nonfinite_slice(slice_axis);
     let first_slice = input.first_slice(slice_axis);
     if mode != RingRemovalMode::FourierSvd
         && let Err(error) = check_plane_size(
@@ -372,9 +371,11 @@ fn process_volume_worker(
         ProcessingProgress::Error(format!("Failed to process slice {number}: {error}"))
     };
     if sigma_data.is_some()
-        && let Some(index) = nonfinite
+        && let Some(index) = input
+            .axis_iter(Axis(slice_axis))
+            .position(|slice| slice.iter().any(|v| v.is_infinite()))
     {
-        let _ = tx.send(slice_error(index, level::NONFINITE.into()));
+        let _ = tx.send(slice_error(index, level::INFINITE.into()));
         return;
     }
 
@@ -414,6 +415,7 @@ fn process_volume_worker(
         let slice_2d = input.index_axis(Axis(slice_axis), slice_idx);
 
         slice_buffer.assign(&slice_2d);
+        counts.missing += slice_buffer.iter().filter(|v| v.is_nan()).count();
         let slice_view = slice_buffer.view();
 
         if let Some(sigma) = sigma_data {
@@ -803,9 +805,10 @@ mod tests {
     }
 
     #[test]
-    fn data_sigma_stops_at_nonfinite_slices_and_a_fraction_does_not() {
-        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+    fn data_sigma_stops_at_infinite_slices_and_a_fraction_does_not() {
+        for bad in [f32::INFINITY, f32::NEG_INFINITY] {
             let mut data = counts(1, &[60000.0; 4]);
+            data[[3, 0, 5]] = f32::NAN;
             data[[3, 2, 5]] = bad;
             let mut params = data_params(RingRemovalMode::Generic, 1);
             for input in [Volume3D::from_input(data.clone()), Volume3D::new(data)] {
@@ -824,7 +827,7 @@ mod tests {
                 };
                 let crop = input.crop(clean).unwrap();
                 assert!(run(&crop, params.plane_filter()).is_ok());
-                assert!(error.contains("NaN or infinite"), "{error}");
+                assert!(error.contains("infinite value"), "{error}");
             }
             let mut app = crate::App {
                 bm3d_params: data_params(RingRemovalMode::Generic, 1),
@@ -842,6 +845,52 @@ mod tests {
             assert!(format!("{:?}", app.error).contains(step));
             params.sigma_units = crate::ui::SigmaUnits::Fraction;
             assert!(run(&Volume3D::from_input(data), params.plane_filter()).is_ok());
+        }
+    }
+
+    #[test]
+    fn nan_pixels_are_counted_and_filled_for_every_method_and_noise_setting() {
+        use crate::ui::SigmaUnits;
+        let mut data = counts(1, &[60000.0, 5000.0, 60000.0, 60000.0]);
+        data[[3, 0, 5]] = f32::NAN;
+        data[[4, 1, 5]] = f32::NAN;
+        data.index_axis_mut(Axis(1), 2).fill(f32::NAN);
+        let missing = 2 + 20 * 24;
+        for mode in [
+            RingRemovalMode::Generic,
+            RingRemovalMode::Streak,
+            RingRemovalMode::MultiscaleStreak,
+            RingRemovalMode::FourierSvd,
+        ] {
+            for (auto, units) in [
+                (true, SigmaUnits::Fraction),
+                (false, SigmaUnits::Fraction),
+                (false, SigmaUnits::Data),
+            ] {
+                let mut params = data_params(mode, 1);
+                params.auto_sigma = auto;
+                params.sigma_units = units;
+                let mut app = crate::App {
+                    bm3d_params: params,
+                    ..Default::default()
+                };
+                app.setup_volume(Volume3D::from_input(data.clone()));
+                app.start_processing(None, true);
+                finish(&mut app);
+                let note = format!(
+                    "{missing} NaN pixels in the processed slices. They stay NaN in the result."
+                );
+                assert!(
+                    warnings(&mut app).contains(&note),
+                    "{mode:?} {auto} {units:?}"
+                );
+                let result = app.processed_volume.unwrap();
+                for (before, after) in data.iter().zip(result.raw_data()) {
+                    assert_eq!(before.is_nan(), after.is_nan(), "{mode:?} {auto} {units:?}");
+                }
+                let changed = |z: usize, x: usize| result.raw_data()[[z, 0, x]] != data[[z, 0, x]];
+                assert!((2..5).any(|z| changed(z, 4)), "{mode:?} {auto} {units:?}");
+            }
         }
     }
 

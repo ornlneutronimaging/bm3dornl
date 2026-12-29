@@ -146,16 +146,6 @@ impl Volume3D {
         self.offset[axis]
     }
 
-    /// Index along `axis` of the first nonfinite input voxel, when it lies in this crop.
-    pub fn first_nonfinite_slice(&self, axis: usize) -> Option<usize> {
-        let position = self.first_nonfinite?;
-        (0..3)
-            .all(|a| {
-                (self.offset[a]..self.offset[a] + self.original_shape[a]).contains(&position[a])
-            })
-            .then(|| position[axis] - self.offset[axis])
-    }
-
     /// Get the original shape [D0, D1, D2].
     pub fn original_shape(&self) -> [usize; 3] {
         self.original_shape

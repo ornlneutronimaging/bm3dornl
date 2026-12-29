@@ -18,9 +18,10 @@
 //! - `notch_width`: Gaussian notch filter width in frequency domain (default: 2.0)
 
 use crate::float_trait::Bm3dFloat;
+use crate::gaps::Gaps;
 use crate::transforms;
 use crate::utils::{compute_1d_median_filter, estimate_robust_sigma};
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
@@ -199,6 +200,9 @@ const MIN_INFORMATIVE_COLUMNS: usize = 16;
 /// fraction of the input's total energy.
 const MAX_STREAK_ENERGY_FRACTION: f64 = 0.1;
 
+/// Width of the median filter that separates streak detail from structure.
+const MEDIAN_WINDOW: usize = 51;
+
 /// Apply the magnitude gate: mask = 1 / (1 + (|x|/thresh)^6), streak = x * mask.
 ///
 /// Detail below the threshold is treated as streak (removed by the caller);
@@ -246,7 +250,32 @@ fn gate_v_streak<F: Bm3dFloat>(
 /// The gate keeps detail below its threshold as streak and protects detail
 /// above it as structure. It is 3x a MAD-based scale of `v_detail`. MAD is the
 /// median of the absolute deviations.
+///
+/// NaN marks missing pixels. They are filled from valid views of the same column, or from
+/// neighboring columns, before filtering and are NaN again in the result.
 pub fn fourier_svd_removal<F: Bm3dFloat>(
+    sinogram: ArrayView2<F>,
+    fft_alpha: F,
+    notch_width: F,
+) -> Array2<F> {
+    let gaps = Gaps::find(sinogram);
+    if !gaps.any() {
+        return remove_streaks(sinogram, fft_alpha, notch_width);
+    }
+    // Caps each gap below half a median window, because filled columns hold no streak detail.
+    let columns = gaps.columns(MEDIAN_WINDOW / 2);
+    let mut image = sinogram.select(Axis(1), &columns);
+    gaps.fill(&mut image);
+    image = remove_streaks(image.view(), fft_alpha, notch_width);
+    let mut output = Array2::zeros(sinogram.dim());
+    for (column, &c) in image.columns().into_iter().zip(&columns) {
+        output.column_mut(c).assign(&column);
+    }
+    gaps.restore(&mut output);
+    output
+}
+
+fn remove_streaks<F: Bm3dFloat>(
     sinogram: ArrayView2<F>,
     fft_alpha: F,
     notch_width: F,
@@ -262,7 +291,7 @@ pub fn fourier_svd_removal<F: Bm3dFloat>(
     // 2. Filter v (Horizontal Profile)
     let v_slice = v.as_slice().unwrap();
     // v is owned Array1, so it is contiguous.
-    let v_smooth_vec = compute_1d_median_filter(v_slice, 51);
+    let v_smooth_vec = compute_1d_median_filter(v_slice, MEDIAN_WINDOW);
     let v_smooth = Array1::from(v_smooth_vec);
     let v_detail = &v - &v_smooth;
 

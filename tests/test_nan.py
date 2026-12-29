@@ -69,3 +69,43 @@ def test_fourier_svd_removal_keeps_nan_and_dtype(dtype):
     output = fourier_svd_removal(image)
     assert output.dtype == dtype
     np.testing.assert_array_equal(np.isnan(output), np.isnan(image))
+
+
+def moving_disk(seed):
+    """Transmission of a disk that moves over the views, and the same with gain errors and noise."""
+    rng = np.random.default_rng(seed)
+    x = np.linspace(-1, 1, 256)
+    center = 0.25 * np.cos(np.linspace(0, np.pi, 180))[:, None]
+    disk = np.sqrt(np.clip(0.2 - (x - center) ** 2, 0, None))
+    truth = np.exp(-0.9 * np.sqrt(np.clip(0.52 - x**2, 0, None)) - disk)
+    noisy = truth * rng.normal(1, 0.02, 256) + rng.normal(0, 0.01, truth.shape)
+    return truth, noisy.astype(np.float32)
+
+
+@pytest.mark.parametrize(
+    "remove",
+    [
+        bm3d_ring_artifact_removal,
+        lambda image: bm3d_ring_artifact_removal(image[None])[0],
+        lambda image: bm3d_ring_artifact_removal(image, mode="fourier_svd"),
+        fourier_svd_removal,
+        lambda image: fourier_svd_removal(image.astype(np.float64)),
+    ],
+    ids=["streak", "streak-stack", "fourier-svd", "svd-f32", "svd-f64"],
+)
+@pytest.mark.parametrize("columns", [slice(64, 192), slice(0, 80)])
+def test_wide_gap_cleans_the_rest_like_complete_data(remove, columns):
+    truth, image = moving_disk(3)
+    valid = np.ones(256, bool)
+    valid[columns] = False
+
+    def error(result):
+        return np.sqrt(np.mean((result - truth)[:, valid] ** 2))
+
+    complete = error(remove(image))
+    gapped = image.copy()
+    gapped[:, columns] = np.nan
+    result = remove(gapped)
+    np.testing.assert_array_equal(np.isnan(result), ~np.tile(valid, (180, 1)))
+    assert complete < 0.9 * error(image)
+    assert error(result) < 1.1 * complete

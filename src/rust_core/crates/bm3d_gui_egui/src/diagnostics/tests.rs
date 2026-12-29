@@ -115,7 +115,7 @@ fn opt_out_locks_a_writable_marker_without_creating_or_truncating_it() {
     let token = settings.shared_token().unwrap();
     assert!(settings.lock_for_opt_out("stale").is_err());
     let lock = settings.lock_for_opt_out(&token).unwrap();
-    let mut file = lock.as_file();
+    let mut file = lock.0.as_file();
     assert_eq!(file.metadata().unwrap().len(), MARKER_LEN);
     file.rewind().unwrap();
     file.write_all(token.as_bytes()).unwrap();
@@ -194,6 +194,22 @@ fn a_busy_writer_cannot_block_opt_out() {
     assert!(other.active());
     local.set_enabled(false).unwrap();
     assert!(!other.active());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_descriptor_inherited_by_a_child_does_not_keep_the_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = Diagnostics::load(temp.path().to_owned());
+    settings.set_enabled(true).unwrap();
+    let permit = settings
+        .recording_permit(&settings.session().unwrap())
+        .unwrap()
+        .unwrap();
+    let inherited = permit.0.as_file().try_clone().unwrap();
+    drop(permit);
+    settings.set_enabled(false).unwrap();
+    drop(inherited);
 }
 
 #[test]

@@ -16,7 +16,7 @@ use ndarray::{Array2, ArrayView1, ArrayView2};
 use std::time::Instant;
 
 use crate::float_trait::Bm3dFloat;
-use crate::noise_estimation::estimate_noise_sigma;
+use crate::gaps::Gaps;
 use crate::pipeline::{
     Bm3dKernelConfig, Bm3dMode, check_image_size, check_step_size, run_bm3d_step,
 };
@@ -421,6 +421,8 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
         };
         (d_min, d_max, range, eps, z_norm)
     });
+    let gaps = Gaps::find(sinogram);
+    gaps.fill(&mut z_norm);
 
     // Pyramid levels supply a horizontal PSD and rely on unrestricted pre-subtraction.
     let shrink_streak = matches!(
@@ -496,11 +498,13 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
             }
         } else if mode == RingRemovalMode::FourierSvd {
             // Fourier-SVD Streak Removal
+            gaps.restore(&mut z_norm);
             z_norm = crate::fourier_svd::fourier_svd_removal(
                 z_norm.view(),
                 config.fft_alpha,
                 config.notch_width,
             );
+            gaps.fill(&mut z_norm);
         }
     });
 
@@ -508,7 +512,7 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
     // If sigma_random is effectively 0, estimate from data.
     let sigma_random = timed!(profile_timing, sigma_estimate_ns, {
         if auto_sigma {
-            estimate_noise_sigma(z_norm.view())
+            gaps.noise_sigma(z_norm.view())
         } else {
             config.sigma_random
         }
@@ -562,7 +566,7 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
     })?;
 
     // Step 8: Denormalize to original range
-    let output = timed!(profile_timing, denormalize_ns, {
+    let mut output = timed!(profile_timing, denormalize_ns, {
         if range > eps {
             if let Some(ref rest) = streak_restoration {
                 let nz_cols: Vec<(usize, F)> = rest
@@ -593,6 +597,7 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
             Array2::from_elem(yhat_final.raw_dim(), d_min)
         }
     });
+    gaps.restore(&mut output);
 
     if profile_timing {
         let total_ms = total_started
@@ -626,6 +631,9 @@ pub(crate) fn bm3d_ring_artifact_removal_with_psd<F: Bm3dFloat>(
 /// 3. In streak modes, subtracts the unrestricted streak profile when there are more than two views
 /// 4. Runs two-pass BM3D: Hard Threshold → Wiener
 /// 5. Adds any weak-column restoration, then denormalizes the output
+///
+/// NaN marks missing pixels. They are filled from valid views of the same column, or from
+/// neighboring columns, before filtering and are NaN again in the result.
 ///
 /// # Arguments
 ///
@@ -1381,7 +1389,7 @@ mod tests {
                 false,
             );
             let sigma_psd = construct_psd(cfg.patch_size, cfg.psd_width, None);
-            let sigma_random = estimate_noise_sigma(z_norm.view());
+            let sigma_random = crate::estimate_noise_sigma(z_norm.view());
             let plans = crate::pipeline::Bm3dPlans::new(cfg.patch_size, cfg.max_matches);
             let hard_cfg = Bm3dKernelConfig {
                 sigma_random,
